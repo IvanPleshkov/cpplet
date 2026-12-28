@@ -1,0 +1,36 @@
+// lexically_normal keeps the separator of a last name that falls away or had
+// one, lexically_relative counts names and not characters, and `/ ""` leaves a
+// separator ([fs.path.generic]/6, [fs.path.gen], [fs.path.append]).
+#include <cstdio>
+#include <filesystem>
+#include <string>
+using std::filesystem::path;
+int main() {
+    const char* normal[][2] = {
+        {"", ""}, {".", "."}, {"..", ".."}, {"/", "/"}, {"./", "."}, {"../", ".."}, {"a", "a"}, {"a/", "a/"},
+        {"a/.", "a/"}, {"a/..", "."}, {"a/../", "."}, {"a/b/..", "a/"}, {"a/b/../", "a/"}, {"a/b/../c/", "a/c/"},
+        {"a/./b", "a/b"}, {"a//b///c", "a/b/c"}, {"/..", "/"}, {"/../a", "/a"}, {"/a/..", "/"}, {"/a/b/..", "/a/"},
+        {"../..", "../.."}, {"../../a/..", "../.."}, {"a/../..", ".."}, {"a/../../b", "../b"}, {"a/b/c/../..", "a/"},
+        {"./a", "a"}, {"a..", "a.."}, {"a../..", "."}, {"a/.../", "a/.../"}, {"foo/.///bar/../", "foo/"},
+    };
+    int n = 0;
+    for (const auto& [from, to] : normal) {
+        ++n;
+        if (path(from).lexically_normal().string() != to) { std::printf("%s gives %s\n", from, path(from).lexically_normal().c_str()); return 50; }
+    }
+    const char* relative[][3] = {
+        {"/a/d", "/a/b/c", "../../d"}, {"/a/b/c", "/a/d", "../b/c"}, {"a/b/c", "a", "b/c"}, {"a/b/c", "a/b/c/x/y", "../.."},
+        {"a/b/c", "a/b/c", "."}, {"a/b", "c/d", "../../a/b"}, {"a/b", "/a/b", ""}, {"a/b/c/", "a/b", "c/"},
+        {"a/./b", "a", "./b"}, {"a", "..", ""}, {"a/b", ".", "a/b"},
+    };
+    for (const auto& [p, base, to] : relative)
+        if (path(p).lexically_relative(base).string() != to) { std::printf("%s from %s gives %s\n", p, base, path(p).lexically_relative(base).c_str()); return 51; }
+    if (path("a").lexically_proximate("/b") != path("a") || path("/a/d").lexically_proximate("/a/b") != path("../d")) return 52;
+    if ((path("a") / "").string() != "a/" || (path("a/") / "").string() != "a/" || (path("") / "").string() != "") return 53;
+    if ((path("a") / "/b").string() != "/b" || (path("a") / "b").string() != "a/b") return 54;
+    path p("a");
+    p /= p;
+    p /= "";
+    if (p.string() != "a/a/") return 55;
+    return 42;
+}

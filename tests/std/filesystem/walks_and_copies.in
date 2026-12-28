@@ -1,0 +1,29 @@
+// #1502: paths that come from a function, a directory that is walked, a file that
+// is copied, each with its `error_code` form.
+#include <filesystem>
+#include <fstream>
+#include <random>
+#include <string>
+#include <system_error>
+namespace fs = std::filesystem;
+fs::path to_path(const std::string& s) { return fs::path(s); }
+int main() {
+    std::error_code ec;
+    if (fs::current_path().empty()) return 50;
+    if (!fs::exists("/tmp") || fs::exists(to_path("/no_such_directory"))) return 51;
+    const fs::path dir = fs::temp_directory_path() / ("cpplet_walk_" + std::to_string(std::random_device{}()));
+    if (!fs::create_directory(dir)) return 52;
+    const fs::path a = dir / "a.txt", b = dir / "b.txt";
+    { std::ofstream o(a); o << "hi"; }
+    if (!fs::copy_file(a, b) || fs::file_size(b) != 2) return 53;
+    if (fs::copy_file(a, b, ec) || !ec) return 54;
+    int files = 0;
+    for (const auto& e : fs::directory_iterator(dir, ec)) files += e.path().extension() == ".txt";
+    if (files != 2) return 55;
+    fs::directory_iterator none(dir / "no", ec);
+    if (!ec || none != fs::directory_iterator()) return 56;
+    fs::remove(a);
+    fs::remove(b);
+    if (!fs::remove(dir) || fs::exists(dir)) return 57;
+    return 42;
+}

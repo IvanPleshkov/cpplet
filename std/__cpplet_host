@@ -50,6 +50,18 @@ extern "C" std::ptrdiff_t __cpplet_fs_canonical(const char* p, std::size_t len,
 extern "C" std::ptrdiff_t __cpplet_fs_absolute(const char* p, std::size_t len,
                                                 char* buf, std::size_t cap);
 
+// A negated error number where they fail. `what`: 0 `permissions * 16 + type`,
+// 1 that of a symbolic link itself, 2 the number of hard links, 3 capacity,
+// 4 free and 5 available bytes of the file system.
+extern "C" std::int64_t __cpplet_fs_inspect(const char* p, std::size_t len, int what);
+// `what`: 0 are they the same file, 1 hard link `q` to `p`, 2 symbolic link,
+// 3 one to a directory, 4 size `value`, 5 permissions `value & 0xffff` by the
+// `perm_options` `value >> 16`, 6 last write time in Unix seconds.
+extern "C" std::int64_t __cpplet_fs_perform(int what, const char* p, std::size_t plen,
+                                             const char* q, std::size_t qlen, std::int64_t value);
+extern "C" std::ptrdiff_t __cpplet_fs_read_symlink(const char* p, std::size_t len,
+                                                    char* buf, std::size_t cap);
+
 // Directory iteration: null when the directory cannot be opened.
 extern "C" __cpplet_DIR* __cpplet_fs_dir_open(const char* p, std::size_t len);
 // The next entry's name into `buf[0, cap)`: its full length (0 = the end).

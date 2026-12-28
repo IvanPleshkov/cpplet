@@ -1,0 +1,46 @@
+2 101011
+"a""d""nothing"
+read_symlink 22 g
+read_symlink threw 22 a|
+111 ss 2 g
+11011
+0 eq 2 g
+eq threw 2 x|y
+again 17 g
+hard 2 g
+hard threw 2 x|hx
+"a"
+18446744073709551615 count 2 g
+2
+resize 2 g
+600 644 640 700 perm 0 s
+perm 2 g
+750 
+10
+1
+1
+1 space 2 g
+dir a broken d ha la lb ld like
+rec a broken d d/b d/e d/e/c ha la lb ld like
+follow a broken d d/b d/e d/e/c ha la lb ld ld/b ld/e ld/e/c like
+skip a:0 broken:0 d:0 ha:0 la:0 lb:0 ld:0 like:0
+pop d/b d/e d/e/c
+dir threw 2 none|
+rec threw 20 a|
+1 open 2 g
+11
+11
+0
+201
+02
+1
+0
+3
+1
+same 17 g
+onto file 21 g
+copied d2/b d2/e d2/e/c
+flat d3/b
+links of dir 21 g
+dirs d5/e
+10

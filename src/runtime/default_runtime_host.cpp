@@ -371,6 +371,70 @@ std::int64_t DefaultRuntimeHost::fs_absolute(std::string_view path,
     return copy_out(p.string(), buf, cap);
 }
 
+std::int64_t DefaultRuntimeHost::fs_inspect(std::string_view path, int what) {
+    std::error_code ec;
+    const fs::path p = to_path(path);
+    std::int64_t answer = 0;
+    if (what <= 1) {
+        const fs::file_status st = what == 0 ? fs::status(p, ec) : fs::symlink_status(p, ec);
+        answer = static_cast<std::int64_t>(static_cast<unsigned>(st.permissions()) & 07777u) * 16
+            + encode_file_type(st.type());
+        if (!ec && st.type() == fs::file_type::not_found) return -ENOENT;
+    } else if (what == 2) {
+        answer = static_cast<std::int64_t>(fs::hard_link_count(p, ec));
+    } else {
+        const fs::space_info s = fs::space(p, ec);
+        answer = static_cast<std::int64_t>(what == 3 ? s.capacity : what == 4 ? s.free : s.available);
+    }
+    return ec ? -static_cast<std::int64_t>(ec.value()) : answer;
+}
+
+std::int64_t DefaultRuntimeHost::fs_perform(int what, std::string_view path,
+                                            std::string_view other, std::int64_t value) {
+    std::error_code ec;
+    const fs::path p = to_path(path), q = to_path(other);
+    std::int64_t answer = 0;
+    switch (what) {
+    case 0: answer = fs::equivalent(p, q, ec) ? 1 : 0; break;
+    case 1: fs::create_hard_link(p, q, ec); break;
+    case 2: fs::create_symlink(p, q, ec); break;
+    case 3: fs::create_directory_symlink(p, q, ec); break;
+    case 4:
+        if (path_is_liveness_object(std::string(path))) return -EACCES;   // #2560
+        fs::resize_file(p, static_cast<std::uintmax_t>(value), ec);
+        break;
+    case 5: {
+        const int how = static_cast<int>(value >> 16);
+        fs::perm_options options = how & 2 ? fs::perm_options::add
+            : how & 4 ? fs::perm_options::remove : fs::perm_options::replace;
+        if (how & 8) options |= fs::perm_options::nofollow;
+        fs::permissions(p, static_cast<fs::perms>(static_cast<unsigned>(value & 07777)), options, ec);
+        break;
+    }
+    case 6: {
+        // Through "now", as `fs_last_write_time` above.
+        using namespace std::chrono;
+        const std::int64_t file_now =
+            duration_cast<seconds>(fs::file_time_type::clock::now().time_since_epoch()).count();
+        const std::int64_t system_now =
+            duration_cast<seconds>(system_clock::now().time_since_epoch()).count();
+        fs::last_write_time(p, fs::file_time_type(duration_cast<fs::file_time_type::duration>(
+                                   seconds(file_now + (value - system_now)))), ec);
+        break;
+    }
+    default: return -EINVAL;
+    }
+    return ec ? -static_cast<std::int64_t>(ec.value()) : answer;
+}
+
+std::int64_t DefaultRuntimeHost::fs_read_symlink(std::string_view path,
+                                                 char* buf, std::int64_t cap) {
+    std::error_code ec;
+    const fs::path p = fs::read_symlink(to_path(path), ec);
+    if (ec) return -static_cast<std::int64_t>(ec.value());
+    return copy_out(p.string(), buf, cap);
+}
+
 // File I/O. The host implementation uses `std::FILE*` rather than
 // `std::fstream` because the streaming layer's text/binary mode and
 // translation logic isn't observable through our intrinsics (which

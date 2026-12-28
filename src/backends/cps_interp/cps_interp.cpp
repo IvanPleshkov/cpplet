@@ -4272,6 +4272,9 @@ private:
         case Intrinsic::FsCurrentPathSet:
         case Intrinsic::FsCanonical:
         case Intrinsic::FsAbsolute:
+        case Intrinsic::FsInspect:
+        case Intrinsic::FsPerform:
+        case Intrinsic::FsReadSymlink:
         case Intrinsic::FsDirOpen:
         case Intrinsic::FsDirNext:
         case Intrinsic::FsDirClose:
@@ -4449,6 +4452,31 @@ private:
             buf.resize(static_cast<std::size_t>(got < (std::int64_t)buf.size()
                                                    ? got : buf.size()));
             out.payload = Wide::from_i64(write_str(buf, args[2], args[3]));
+            return true;
+        }
+        case Intrinsic::FsInspect: {
+            if (args.size() < 3) return false;
+            out.payload = Wide::from_i64(
+                host->fs_inspect(read_str(args[0], args[1]), static_cast<int>(to_int(args[2]))));
+            return true;
+        }
+        case Intrinsic::FsPerform: {
+            if (args.size() < 6) return false;
+            out.payload = Wide::from_i64(
+                host->fs_perform(static_cast<int>(to_int(args[0])), read_str(args[1], args[2]),
+                                 read_str(args[3], args[4]), to_int(args[5])));
+            return true;
+        }
+        case Intrinsic::FsReadSymlink: {
+            if (args.size() < 4) return false;
+            std::string buf(static_cast<std::size_t>(to_int(args[3])), '\0');
+            const std::int64_t got = host->fs_read_symlink(
+                read_str(args[0], args[1]), buf.data(), static_cast<std::int64_t>(buf.size()));
+            if (got >= 0) {
+                if (got < static_cast<std::int64_t>(buf.size())) buf.resize(static_cast<std::size_t>(got));
+                write_str(buf, args[2], args[3]);
+            }
+            out.payload = Wide::from_i64(got);
             return true;
         }
         case Intrinsic::FsAbsolute: {

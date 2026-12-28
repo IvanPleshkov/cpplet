@@ -1,0 +1,88 @@
+// The functions of files that were stubs or guessed: links (`is_symlink` was false
+// for every link, `symlink_status` followed it), `equivalent`, `hard_link_count`,
+// `resize_file`, `permissions`, `space`, the setter of `last_write_time`, the
+// iterators that throw, take `directory_options` and do not walk into a linked
+// directory, and `copy` with the options about links. The lines are those of
+// g++ and clang++.
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <random>
+#include <string>
+#include <vector>
+namespace fs = std::filesystem;
+fs::path root;
+std::string rel(const fs::path& p) { return p.lexically_relative(root).string(); }
+void err(const char* what, const std::error_code& ec) { std::cout << what << ' ' << ec.value() << ' ' << (ec.category() == std::generic_category() ? "g" : "s") << '\n'; }
+template<class F> void thrown(const char* what, F f) {
+    try { f(); std::cout << what << " no\n"; }
+    catch (const fs::filesystem_error& e) { std::cout << what << " threw " << e.code().value() << ' ' << rel(e.path1()) << '|' << (e.path2().empty() ? "" : rel(e.path2())) << '\n'; }
+}
+void list(const char* what, std::vector<std::string> v) { std::sort(v.begin(), v.end()); std::cout << what; for (auto& s : v) std::cout << ' ' << s; std::cout << '\n'; }
+void write(const fs::path& p, const char* t) { std::ofstream(p) << t; }
+int main() {
+    std::error_code ec;
+    root = fs::temp_directory_path() / ("cpplet_fs_" + std::to_string(std::random_device{}()));
+    fs::create_directories(root / "d" / "e");
+    write(root / "a", "hello"); write(root / "d" / "b", "bb"); write(root / "d" / "e" / "c", "c");
+    // links
+    fs::create_symlink("a", root / "la"); fs::create_directory_symlink("d", root / "ld"); fs::create_symlink("nothing", root / "broken");
+    fs::create_hard_link(root / "a", root / "ha");
+    std::cout << fs::hard_link_count(root / "a") << ' ' << fs::is_symlink(root / "la") << fs::is_symlink(root / "a") << fs::is_symlink(root / "broken") << fs::exists(root / "broken") << fs::is_regular_file(root / "la") << fs::is_directory(root / "ld") << '\n';
+    std::cout << fs::read_symlink(root / "la") << fs::read_symlink(root / "ld") << fs::read_symlink(root / "broken") << '\n';
+    fs::read_symlink(root / "a", ec); err("read_symlink", ec);
+    thrown("read_symlink", [] { fs::read_symlink(root / "a"); });
+    std::cout << int(fs::symlink_status(root / "la").type() == fs::file_type::symlink) << int(fs::status(root / "la").type() == fs::file_type::regular) << int(fs::symlink_status(root / "none", ec).type() == fs::file_type::not_found) << ' '; err("ss", ec);
+    std::cout << fs::equivalent(root / "a", root / "ha") << fs::equivalent(root / "a", root / "la") << fs::equivalent(root / "a", root / "d" / "b") << fs::equivalent(root / "d", root / "ld") << fs::equivalent(root / "d" / ".." / "a", root / "a") << '\n';
+    std::cout << fs::equivalent(root / "x", root / "y", ec) << ' '; err("eq", ec);
+    thrown("eq", [] { fs::equivalent(root / "x", root / "y"); });
+    fs::create_symlink("a", root / "la", ec); err("again", ec);
+    fs::create_hard_link(root / "x", root / "hx", ec); err("hard", ec);
+    thrown("hard", [] { fs::create_hard_link(root / "x", root / "hx"); });
+    fs::copy_symlink(root / "la", root / "lb"); std::cout << fs::read_symlink(root / "lb") << '\n';
+    std::cout << fs::hard_link_count(root / "none", ec) << ' '; err("count", ec);
+    // sizes and permissions
+    fs::resize_file(root / "a", 2); std::cout << fs::file_size(root / "ha") << '\n';
+    fs::resize_file(root / "none", 2, ec); err("resize", ec);
+    fs::permissions(root / "a", fs::perms::owner_read | fs::perms::owner_write);
+    auto show = [](const fs::path& p) { std::cout << std::oct << unsigned(fs::status(p).permissions()) << std::dec << ' '; };
+    show(root / "a");
+    fs::permissions(root / "a", fs::perms::group_read | fs::perms::others_read, fs::perm_options::add); show(root / "a");
+    fs::permissions(root / "a", fs::perms::others_all, fs::perm_options::remove); show(root / "a");
+    fs::permissions(root / "a", fs::perms::owner_all, ec); show(root / "a"); err("perm", ec);
+    fs::permissions(root / "none", fs::perms::owner_all, ec); err("perm", ec);
+    fs::permissions(root / "d", fs::perms(0750)); fs::create_directory(root / "like", root / "d"); show(root / "like"); std::cout << '\n';
+    fs::file_status st(fs::file_type::regular, fs::perms(0640)); st.type(fs::file_type::directory); st.permissions(fs::perms(0600)); std::cout << (st == fs::file_status(fs::file_type::directory, fs::perms(0600))) << (st == fs::file_status(fs::file_type::directory)) << '\n';
+    auto t = fs::last_write_time(root / "a"); fs::last_write_time(root / "a", t - std::chrono::hours(5));
+    auto gone = t - fs::last_write_time(root / "a"); std::cout << (gone > std::chrono::minutes(299) && gone < std::chrono::minutes(301)) << '\n';
+    fs::space_info sp = fs::space(root); std::cout << (sp.capacity > 0 && sp.free <= sp.capacity && sp.available <= sp.free) << '\n';
+    std::cout << (fs::space(root / "none", ec).capacity == std::uintmax_t(-1)) << ' '; err("space", ec);
+    // walks
+    std::vector<std::string> v;
+    for (const auto& e : fs::directory_iterator(root)) v.push_back(rel(e.path())); list("dir", v); v.clear();
+    for (const auto& e : fs::recursive_directory_iterator(root)) v.push_back(rel(e.path())); list("rec", v); v.clear();
+    for (const auto& e : fs::recursive_directory_iterator(root, fs::directory_options::follow_directory_symlink)) v.push_back(rel(e.path())); list("follow", v); v.clear();
+    for (fs::recursive_directory_iterator i(root), end; i != end; ++i) { if (i->path().filename() == "d") i.disable_recursion_pending(); v.push_back(rel(i->path()) + ":" + std::to_string(i.depth())); } list("skip", v); v.clear();
+    for (fs::recursive_directory_iterator i(root / "d"), end; i != end;) { v.push_back(rel(i->path())); if (i.depth() == 1) i.pop(); else ++i; } list("pop", v); v.clear();
+    thrown("dir", [] { fs::directory_iterator i(root / "none"); }); thrown("rec", [] { fs::recursive_directory_iterator i(root / "a"); });
+    fs::directory_iterator none(root / "none", ec); std::cout << (none == fs::directory_iterator()) << ' '; err("open", ec);
+    fs::directory_iterator one(root / "d"), two = one; std::cout << (one == two) << (one->path() == two->path()) << '\n';
+    { fs::directory_iterator three = one; one = fs::directory_iterator(); std::cout << (three != one) << !three->path().empty() << '\n'; }
+    auto past = *two++; std::cout << past.path().empty() << '\n';
+    fs::directory_entry de(root / "a"); std::cout << de.hard_link_count() << de.is_symlink() << fs::directory_entry(root / "la").is_symlink() << '\n';
+    // copies
+    fs::copy(root / "la", root / "c1"); std::cout << fs::is_symlink(root / "c1") << fs::file_size(root / "c1") << '\n';
+    fs::copy(root / "la", root / "c2", fs::copy_options::copy_symlinks); std::cout << fs::is_symlink(root / "c2") << '\n';
+    fs::copy(root / "la", root / "c3", fs::copy_options::skip_symlinks); std::cout << fs::exists(root / "c3") << '\n';
+    fs::copy(root / "a", root / "c4", fs::copy_options::create_hard_links); std::cout << fs::hard_link_count(root / "a") << '\n';
+    fs::copy(root / "a", root / "c5", fs::copy_options::create_symlinks); std::cout << (fs::read_symlink(root / "c5") == root / "a") << '\n';
+    fs::copy(root / "a", root / "ha", ec); err("same", ec);
+    fs::copy(root / "d", root / "a", ec); err("onto file", ec);
+    fs::copy(root / "d", root / "d2", fs::copy_options::recursive); for (const auto& e : fs::recursive_directory_iterator(root / "d2")) v.push_back(rel(e.path())); list("copied", v); v.clear();
+    fs::copy(root / "d", root / "d3"); for (const auto& e : fs::recursive_directory_iterator(root / "d3")) v.push_back(rel(e.path())); list("flat", v); v.clear();
+    fs::copy(root / "d", root / "d4", fs::copy_options::create_symlinks, ec); err("links of dir", ec);
+    fs::copy(root / "d", root / "d5", fs::copy_options::recursive | fs::copy_options::directories_only); for (const auto& e : fs::recursive_directory_iterator(root / "d5")) v.push_back(rel(e.path())); list("dirs", v); v.clear();
+    std::cout << (fs::remove_all(root) > 10) << fs::exists(root) << '\n';
+    return 42;
+}

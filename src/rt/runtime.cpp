@@ -665,6 +665,13 @@ int cpl_fs_current_path_set(const char* p, std::int64_t n) { return host().fs_cu
 std::int64_t cpl_fs_canonical(const char* p, std::int64_t n, char* buf, std::int64_t cap) {
     return host().fs_canonical(view(p, n), buf, room(buf, cap));
 }
+std::int64_t cpl_fs_inspect(const char* p, std::int64_t n, int what) { return host().fs_inspect(view(p, n), what); }
+std::int64_t cpl_fs_perform(int what, const char* p, std::int64_t n, const char* q, std::int64_t m, std::int64_t value) {
+    return host().fs_perform(what, view(p, n), view(q, m), value);
+}
+std::int64_t cpl_fs_read_symlink(const char* p, std::int64_t n, char* buf, std::int64_t cap) {
+    return host().fs_read_symlink(view(p, n), buf, room(buf, cap));
+}
 std::int64_t cpl_fs_absolute(const char* p, std::int64_t n, char* buf, std::int64_t cap) {
     return host().fs_absolute(view(p, n), buf, room(buf, cap));
 }

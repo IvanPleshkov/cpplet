@@ -52,6 +52,12 @@ public:
     std::int64_t fs_current_path_get(char* buf, std::int64_t cap) override;
     bool         fs_current_path_set(std::string_view path) override;
 
+    std::int64_t fs_inspect(std::string_view path, int what) override;
+    std::int64_t fs_perform(int what, std::string_view path, std::string_view other,
+                            std::int64_t value) override;
+    std::int64_t fs_read_symlink(std::string_view path,
+                                 char* buf, std::int64_t cap) override;
+
     std::int64_t fs_canonical(std::string_view path,
                               char* buf, std::int64_t cap) override;
     std::int64_t fs_absolute(std::string_view path,

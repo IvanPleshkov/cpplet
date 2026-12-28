@@ -174,6 +174,28 @@ public:
     virtual bool fs_current_path_set(std::string_view path) = 0;
 
     // -----------------------------------------------------------------
+    // Filesystem — what the functions above do not tell. Each answers a
+    // negated error number (`errno`) where it fails.
+    // -----------------------------------------------------------------
+    // `what`: 0 the status of the file, `permissions * 16 + type` with the
+    // types of `fs_file_type`; 1 that of a symbolic link itself; 2 the number
+    // of hard links; 3, 4, 5 the capacity of its file system, the bytes
+    // that are free there and those the program can have.
+    virtual std::int64_t fs_inspect(std::string_view path, int what) = 0;
+    // `what`: 0 is `path` the same file as `other` (1 or 0)? A new name
+    // `other` for `path`: 1 a hard link, 2 a symbolic one, 3 one to a
+    // directory. 4 give the file the size `value`; 5 the permissions
+    // `value & 0xffff`, `value >> 16` being the `std::filesystem::
+    // perm_options` (1 replace, 2 add, 4 remove, 8 of the link itself);
+    // 6 the last write time `value`, in Unix seconds.
+    virtual std::int64_t fs_perform(int what, std::string_view path,
+                                    std::string_view other,
+                                    std::int64_t value) = 0;
+    // As `fs_canonical`: what the symbolic link `path` holds.
+    virtual std::int64_t fs_read_symlink(std::string_view path,
+                                         char* buf, std::int64_t cap) = 0;
+
+    // -----------------------------------------------------------------
     // Filesystem — path resolution.
     // -----------------------------------------------------------------
     // canonical/absolute: write the resolved path into `buf[..cap]`,
