@@ -258,6 +258,17 @@ bool Lowerer::slice_to_base_subobject(IrNodePtr& expr, TypePtr target_t,
     return true;
 }
 
+void Lowerer::report_inaccessible_operator(const Node& op, const Function& target) {
+    const Declaration* const member = op.resolved_decl;
+    if (constexpr_if_depth_ != 0 || !target.owning_class || !member || member->kind != DeclKind::Function
+        || member->name != target.name || !member->owning_scope || op.children.empty()) return;
+    const NodePtr& object = op.is_reversed_operands ? op.children.back() : op.children.front();
+    const NodePtr type = object ? infer_operand_type(*object, st_, current_scope_, &reg_) : nullptr;
+    const Declaration* const cls = type ? class_decl_for_type(*type, st_, current_scope_, &reg_) : nullptr;
+    if (!cls || !member_provably_inaccessible(*cls, *cls, *member, access_scope())) return;
+    report_lowering_error(diag_loc(op), "call to inaccessible member '" + std::string(member->name) + "'");
+}
+
 // Build a `Call` to `target` for the operator-overload form of a
 // BinaryOp. Member operators consume LHS as `this` and RHS as the
 // single parameter; free operators take both sides as call args.
@@ -1617,6 +1628,7 @@ IrNodePtr Lowerer::lower_binary_operands(const Node& n) {
         // compiler never instantiates keeps the IR it always had. The
         // flushed diagnostic rejects the program if it IS called.
     }
+    if (target) report_inaccessible_operator(n, *target);
     // `obj .* mp` / `ptr ->* mp` on a pointer to DATA member (#611).
     // `.*` is not overloadable at all and `->*` only is for class
     // operands, so this sits behind the target lookup: a pinned
@@ -3255,6 +3267,7 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
     } else {
         target = resolve_unary_op_target(n);
     }
+    if (target) report_inaccessible_operator(n, *target);
     // Lazy operand lowering (CB-205): when a class-operator target
     // is pinned but its owning class doesn't actually match the
     // operand's IR type, fall back to the built-in lowering path
@@ -5302,6 +5315,7 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
         const auto bound = callsite_target_.find(NodeKey{&n});
         Function* multi = bound != callsite_target_.end() ? bound->second : resolve_subscript_target(n);
         if (multi && multi->params.size() != idx_ast.size() + (multi->is_static ? 0u : 1u)) multi = nullptr;
+        if (multi) report_inaccessible_operator(n, *multi);
         bool multi_ambig = false;
         if (!multi)
             multi = find_method(probe->class_def, "operator[]",
@@ -5390,6 +5404,7 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
         method = resolve_subscript_target(n);
     }
     if (method) {
+        report_inaccessible_operator(n, *method);
         IrNodePtr recv = lower_expr(*n.children[0]);
         // D3 — lowered UN-decayed: `pass_arg` below does the
         // `to_rvalue` and needs the value category intact.

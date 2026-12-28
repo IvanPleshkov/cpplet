@@ -4025,6 +4025,8 @@ private:
                                     bool always_placeholder);
     // #1147 — the same report for a deleted non-constructor member.
     void report_deleted_call_pick(const Node& site, const Function& fn);
+    // `x @ y` calls a member `operator@` that is private where the expression stands.
+    void report_inaccessible_operator(const Node& op, const Function& target);
 
     IrNodePtr build_class_brace_init_block(const Node& var_decl_ast, Variable* v_ptr, const Node& args_holder);
     // #1369 / #1174 — [except.ctor]/3 for the member-wise brace

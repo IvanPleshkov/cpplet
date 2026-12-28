@@ -1,0 +1,40 @@
+// #3428: a member operator that is private is no better outside its class than `f()` is ([class.access]/1).
+#include <compare>
+class N {
+    int v = 40;
+    int operator+(int x) const { return v + x; }
+    bool operator==(const N&) const = default;
+    auto operator<=>(const N&) const = default;
+    int operator[](int i) const { return i; }
+    int operator()(int i) const { return i; }
+    N& operator++() { ++v; return *this; }
+    N operator++(int) { return *this; }
+    int operator*() const { return v; }
+    bool operator!() const { return false; }
+    N& operator+=(int x) { v += x; return *this; }
+    template <class T> int operator-(T) const { return 2; }
+public:
+    int use() { N o; return *this + 1 + o[1] + (*this)(1) + *o + (o == *this) + (o - 1); }
+    struct In { int go(N& n) { return n + 2; } };
+};
+template <class T> int add(T& t) { return t + 1; }
+int main() {
+    N w, x;
+    const N c;
+    int r = w + 1;
+    r = c + 1;
+    r = w == x;
+    r = w != x;
+    r = w < x;
+    r = w[1];
+    r = w(1);
+    ++w;
+    w++;
+    r = *w;
+    r = !w;
+    w += 1;
+    r = w - 1;
+    r = add(w);
+    N::In in;
+    return w.use() + in.go(w) + r;
+}

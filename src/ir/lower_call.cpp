@@ -8489,6 +8489,7 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
     if (call_ast.children.size() < 2) return;
     const Node& args = *call_ast.children[1];
     if (args.kind != NodeKind::ArgList) return;
+    if (call_out.callee && call_out.callee->name == "operator()") report_inaccessible_operator(call_ast, *call_out.callee);
     // For reference-typed parameters, pass the argument as a
     // `Value*` binding (AddrOf of the lvalue) so the callee shares
     // storage with the caller. Non-reference params keep the
