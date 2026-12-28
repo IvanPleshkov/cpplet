@@ -2202,6 +2202,7 @@ FoldedValue eval_with_effects(const Node& e, ConstexprFrame& frame, int depth, c
 
 // `e` without its value: a statement, a left operand of `,`, what is behind `(void)`.
 bool run_for_effects(const Node& e, ConstexprFrame& frame, int depth, const EvalCtx& ctx) {
+    if (e.kind == NodeKind::StringLit) return true;   // `static_cast<void>("text")`
     if (e.children.empty() || !e.children[0] || e.resolved_decl) return eval(e, depth, ctx).kind != FoldedValue::None;
     if (e.kind == NodeKind::ParenExpr) return run_for_effects(*e.children[0], frame, depth, ctx);
     if (e.kind == NodeKind::CommaExpr)

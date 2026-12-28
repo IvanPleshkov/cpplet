@@ -1,0 +1,30 @@
+// `enum { K = ((void)0, 4) };`: a conversion to `void` is a constant left operand of a comma (#3246).
+
+namespace p0 {
+enum { K = ((void)0, 4) };
+enum { L = (void(0), 5) };
+constexpr int m = ((void)0, 6);
+static_assert(((void)0, true)); static_assert((static_cast<void>("text"), true));
+char arr[((void)0, 3)];
+int run() {
+  if (K != 4) return 50;
+  if (L != 5) return 51;
+  if (m != 6) return 52;
+  if (sizeof arr != 3) return 53;
+  return 42;
+}
+}
+
+namespace p1 {
+constexpr int chk(int v) { return v; }
+template<int N> struct T { static constexpr int v = N; };
+enum E { A = (chk(0), 7), B = ((void)A, A + 1), C = (static_cast<void>(chk(3)), 9) };
+struct F { int b : ((void)0, 5); };
+int run() { int r[(void(chk(1)), 2)] = {1, 2}; switch (r[1]) { case ((void)1, 2): break; default: return 50; } if (T<((void)0, 6)>::v != 6) return 51; if (A != 7 || B != 8 || C != 9) return 52; F f{-3}; return f.b == -3 ? 42 : 53; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    return 42;
+}
