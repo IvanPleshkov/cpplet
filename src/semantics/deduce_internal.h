@@ -245,7 +245,7 @@ NodePtr substitute_member_ret(const Declaration& member,
 NodePtr answer_instance_member_alias_leaf(const Node& t, SymbolTable& st,
                                           const Scope* scope,
                                           const InstanceRegistry* registry);
-NodePtr synth_function_type(const Declaration& d, const Node& expr);
+NodePtr synth_function_type(const Declaration& d, const Node& expr, SymbolTable* st);
 bool is_the_operand_itself(const Node& type, const Node& e);
 NodePtr member_operator_call(const Node& e, std::string_view name);
 void stamp_member_fn_quals_from_decl(Node& fnt, const Declaration& d);

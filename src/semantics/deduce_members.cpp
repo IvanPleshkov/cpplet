@@ -797,7 +797,7 @@ NodePtr substitute_member_ret(const Declaration& member,
 // `FunctionType(ret_type, params)`. Shared by `infer_type`'s NameRef
 // leg (`auto fp = freefunc;`) and its QualifiedName leg
 // (`&S::get` — #828). Returns null when `d` is not a function.
-NodePtr synth_function_type(const Declaration& d, const Node& expr) {
+NodePtr synth_function_type(const Declaration& d, const Node& expr, SymbolTable* st) {
     if (!d.ast_node
         || (d.ast_node->kind != NodeKind::FuncDef
             && d.ast_node->kind != NodeKind::FuncDecl)
@@ -811,6 +811,19 @@ NodePtr synth_function_type(const Declaration& d, const Node& expr) {
     // Propagate the function's exception spec onto its FunctionType —
     // needed for [conv.fctptr] ranking in the overload picker.
     fnt->is_noexcept = d.ast_node->is_noexcept;
+    // `noexcept(sizeof(T) == 1)` of an instance: no pass has put the value on the function yet.
+    // (Within a condition the types of the functions that it names are not asked for theirs.)
+    static thread_local bool in_a_condition = false;
+    const Node* const spec = st && !in_a_condition ? semantics::exception_spec_of(*d.ast_node) : nullptr;
+    if (spec && spec->keyword_id == KeywordId::Invalid && spec->children.size() == 1 && spec->children[0]) {
+        const Scope* const scope = d.introduced_scope ? d.introduced_scope : d.owning_scope;
+        const struct Within {
+            Within() { in_a_condition = true; }
+            ~Within() { in_a_condition = false; }
+        } within;
+        if (const auto value = semantics::evaluate_exception_condition(*spec->children[0], *st, scope))
+            fnt->is_noexcept = *value;
+    }
     fnt->children.push_back(deep_copy(*d.ast_node->children[0]));
     // Parameter names and default arguments are not part of a function
     // type. Preserve the type slot even when it is itself a NameRef
@@ -883,7 +896,7 @@ NodePtr closure_pointer_type(const Node& type, const Node& src,
     const Scope* body = class_member_scope(cls);
     const auto* hit = body ? body->find_direct(std::string_view("operator()")) : nullptr;
     if (!hit || hit->size() != 1 || !(*hit)[0] || (*hit)[0]->is_template) return nullptr;
-    NodePtr ft = synth_function_type(*(*hit)[0], src);
+    NodePtr ft = synth_function_type(*(*hit)[0], src, &st);
     if (!ft) return nullptr;
     if (type_contains_auto_anchor(*ft->children[0])) {
         NodePtr ret = infer_auto_return_type(*(*hit)[0]->ast_node, st,
@@ -990,7 +1003,9 @@ const Declaration* addressed_member_decl(const Node& operand) {
 
 }  // namespace deduce_internal
 
-NodePtr function_type_of(const Declaration& function, const Node& at) { return synth_function_type(function, at); }
+NodePtr function_type_of(const Declaration& function, const Node& at) {
+    return synth_function_type(function, at, nullptr);
+}
 
 // #2076 — the #935 / #731 alias-chain splice of a member function's
 // return slot, factored out of `infer_type`'s by-name method pick so the

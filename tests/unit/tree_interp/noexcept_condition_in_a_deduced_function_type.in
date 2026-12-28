@@ -1,0 +1,34 @@
+// #3442 — the exception specification `noexcept(sizeof(T) == 1)` of an instance is a part of the type that a function
+// template deduces from its name, for a specialization over `noexcept(B)` too.
+template <class T> void g(T) noexcept(sizeof(T) == 1) {}
+template <class T> constexpr bool small = sizeof(T) < 4;
+template <class T> int h(T, T) noexcept(small<T>) { return 0; }
+template <class T> struct Is { static constexpr int v = 0; };
+template <class R, class... A, bool B> struct Is<R (*)(A...) noexcept(B)> { static constexpr int v = B ? 1 : 2; };
+template <class T> struct Plain { static constexpr int v = 0; };
+template <class R, class... A> struct Plain<R (*)(A...)> { static constexpr int v = 2; };
+template <class R, class... A> struct Plain<R (*)(A...) noexcept> { static constexpr int v = 1; };
+template <class T> int id(T) { return Is<T>::v; }
+template <class T> int plain(T) { return Plain<T>::v; }
+template <class R, class... A> int over(R (*)(A...)) { return 2; }
+template <class R, class... A> int over(R (*)(A...) noexcept) { return 1; }
+template <class T> struct C {
+    static void s(T) noexcept(sizeof(T) == 1) {}
+    static void both() noexcept(noexcept(s(T()))) {}
+};
+template <class T> int in_template() { return id(g<T>) * 10 + plain(&g<T>); }
+int main() {
+    if (id(g<char>) != 1) return 50;
+    if (id(g<int>) != 2) return 51;
+    if (id(&g<char>) != 1 || id(&g<int>) != 2) return 52;
+    if (id(h<short>) != 1 || id(h<long>) != 2) return 53;
+    if (plain(g<char>) != 1 || plain(g<int>) != 2) return 54;
+    if (id(C<char>::s) != 1 || id(&C<int>::s) != 2) return 55;
+    if (in_template<char>() != 11 || in_template<int>() != 22) return 56;
+    auto p = g<char>;
+    auto q = &g<int>;
+    if (id(p) != 1 || id(q) != 2 || Is<decltype(&g<char>)>::v != 1 || Is<decltype(&g<int>)>::v != 2) return 57;
+    if (over(g<char>) != 1 || over(g<int>) != 2) return 58;
+    if (id(C<char>::both) != 1 || id(&C<int>::both) != 2) return 59;
+    return 42;
+}

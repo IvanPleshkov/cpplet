@@ -559,7 +559,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
             // type-id.
             if (const Declaration* d = expr.resolved_decl) {
                 if (d->kind == DeclKind::Function && !d->template_decl_node) {
-                    if (NodePtr fnt = synth_function_type(*d, expr)) {
+                    if (NodePtr fnt = synth_function_type(*d, expr, &st)) {
                         return fnt;
                     }
                 }
@@ -772,7 +772,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 // `auto fp = freefunc;` deduce `void(*)()` once the
                 // standard array/function decay applies in
                 // resolve_auto.
-                if (NodePtr fnt = synth_function_type(*d, expr)) return fnt;
+                if (NodePtr fnt = synth_function_type(*d, expr, &st)) return fnt;
             }
             return nullptr;
         }
@@ -828,7 +828,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 // viable `operator<<(__ostream&, __ostream_manip)` and
                 // degraded to the built-in `<<` — the newline was
                 // silently dropped. #1118.
-                if (NodePtr fnt = synth_function_type(*d, expr)) return fnt;
+                if (NodePtr fnt = synth_function_type(*d, expr, &st)) return fnt;
             }
             return nullptr;
         }
@@ -1073,7 +1073,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                     // rather than in the QualifiedName leg so no other
                     // caller's "infer_type answered null" contract
                     // shifts underneath it.
-                    inner_ty = synth_function_type(*member, expr);
+                    inner_ty = synth_function_type(*member, expr, &st);
                 }
                 if (inner_ty && !member) {
                     // #2675 — `&e` points to the object `e` DESIGNATES,
