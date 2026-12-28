@@ -2766,6 +2766,13 @@ struct Module {
     // `drop_unreferenced_instance_bodies`, like the check above). Today:
     // `new T[n]` of a class with no default constructor.
     std::vector<UntypedSite> deferred_error_sites;
+    // The bounds of arrays, widths of bit-fields, operands of `alignas` and values of enumerators that the lowering could
+    // not compute. The driver asks the backend for them, and lowers again (`semantics::fold_unread_constants_with_backend`).
+    struct UnreadConstant {
+        const ::Node* written;   // an address alone: the node can be gone
+        IrNodePtr value;
+    };
+    std::vector<UnreadConstant> unread_constants;
     // #951 — every input path in argv order, so a non-zero
     // `IrNode::tu_index` can be turned back into a file name. Index
     // `i` is TU `i + 1`, matching `stamp_tu_index`'s 1-based stamp.

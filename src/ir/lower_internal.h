@@ -1170,6 +1170,7 @@ public:
                     if (inst->tree->kind == NodeKind::ClassDecl && !inst->explicit_specialization)
                         module_->static_asserts[made].instance = inst->tree.get();
             }
+            lower_unread_constants();   // like them; an object that only one of these names gets its initializer below
             lower_bodies();
             while (complete_pending_special_members()) lower_bodies();
         };
@@ -1418,6 +1419,10 @@ private:
                                 const Node* declared_ast);
     // The width as a constant; -1 when unreachable (#785 layout).
     std::int64_t bit_field_width(const Node& width);
+    // `e` has to be a constant, and nothing here computes it: the backend is asked, and `error`, of the body that is
+    // being lowered or of a class, stays if it has no value either (`unless_reported`: and nothing else is said there).
+    void note_unread_constant(const Node& e, const char* error, bool unless_reported = true);
+    void lower_unread_constants();
     // #785 — the alignment an `alignas(…)` argument (the ParenExpr /
     // ParenGroup node) requests; 0 = none / not evaluable.
     std::int64_t alignas_value(const Node& paren);
@@ -8962,6 +8967,10 @@ private:
     // #2578 — array bounds already reported as not a constant (lower_type
     // runs on one declarator many times; one error each).
     std::unordered_set<const Node*> unfoldable_bounds_reported_;
+    struct Unread { const Node* written; NodePtr expr; Scope* scope; bool is_enumerator; };
+    std::vector<Unread> unread_;   // for `lower_unread_constants`, when every function is there
+    std::size_t unread_lowered_ = 0;
+    std::size_t unread_met_ = 0;   // how often one was met: a class with one in a member has no layout yet
     // #2124 — the TU path the pipeline's `fold_intrinsics` passes fold
     // `__builtin_FILE()` against; the late-instantiation funnel folds
     // the instances it births against the same one.

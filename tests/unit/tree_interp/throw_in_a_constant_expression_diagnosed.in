@@ -3,10 +3,10 @@
 // with a value, or ended the program at run time.
 consteval int ce(int k) { if (k > 0) throw 0; return 1; }
 constexpr int cx(int k) { return k > 0 ? throw k : 3; }
+struct Wide { int width : cx(1); };
 struct S {
     int v;
-    int width : cx(1);
-    constexpr S(int k) : v(k), width(0) { if (k < 0) throw 1; }
+    constexpr S(int k) : v(k) { if (k < 0) throw 1; }
 };
 constexpr int global = cx(1);
 constexpr S object(-1);

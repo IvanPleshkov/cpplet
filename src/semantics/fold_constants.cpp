@@ -9986,7 +9986,85 @@ bool fold_enum_calls(Node& n, ir::Module& module, ir::ConstantEvaluator& backend
     return changed;
 }
 
+// Does `e` read a variable whose value only the running program has?
+bool reads_a_run_time_variable(const Node& e) {
+    if (e.kind == NodeKind::SizeofExpr || e.kind == NodeKind::SizeofType || e.kind == NodeKind::DecltypeExpr
+        || e.kind == NodeKind::NoexceptExpr || e.kind == NodeKind::LambdaExpr) return false;
+    const Declaration* const d = e.resolved_decl;
+    if (e.kind == NodeKind::NameRef && d && d->kind == DeclKind::Variable && !d->is_constexpr && d->ast_node
+        && is_run_time_variable(*d->ast_node)) return true;
+    return std::any_of(e.children.begin(), e.children.end(),
+                       [](const NodePtr& c) { return c && reads_a_run_time_variable(*c); });
+}
+
+// Does `value` call a function that no constant expression may call?
+bool calls_a_run_time_function(const ir::IrNode& value) {
+    if (const ir::Function* const f = value.callee)
+        if (f->never_constant || (!f->is_constexpr && !f->is_consteval && !f->implicitly_declared
+                                  && !(f->ast_back && f->ast_back->is_defaulted)
+                                  && !(f->owning_class && f->owning_class->name.substr(0, 9) == "__lambda_")))
+            return true;
+    return std::any_of(value.children.begin(), value.children.end(),
+                       [](const ir::IrNodePtr& c) { return c && calls_a_run_time_function(*c); });
+}
+
+// Has `value` a variable of the function around it? There is none when the backend is asked, and it reads as zero.
+bool reads_a_variable_from_outside(const ir::IrNode& value) {
+    std::unordered_set<const ir::Variable*> own, read;
+    const std::function<void(const ir::IrNode&)> walk = [&](const ir::IrNode& n) {
+        if (n.var_ref) (n.kind == ir::IrKind::VarRef ? read : own).insert(n.var_ref);
+        for (const auto& c : n.children)
+            if (c) walk(*c);
+    };
+    walk(value);
+    return std::any_of(read.begin(), read.end(), [&](const ir::Variable* v) { return !own.count(v); });
+}
+
+using UnreadConstants = std::unordered_map<const Node*, const ir::IrNode*>;
+
+bool fold_unread_constants(Node& n, const UnreadConstants& unread, InstanceRegistry& registry,
+                           ir::Module& module, ir::ConstantEvaluator& backend) {
+    bool changed = false;
+    for (NodePtr& slot : n.children) {
+        if (!slot) continue;
+        const auto found = unread.find(slot.get());
+        if (found == unread.end()) {
+            changed = fold_unread_constants(*slot, unread, registry, module, backend) || changed;
+            continue;
+        }
+        const ir::IrNode& ir = *found->second;
+        if (never_constant_in(*slot) || non_constant_call_in(*slot, module, 0) || reads_a_run_time_variable(*slot)
+            || calls_a_run_time_function(ir) || reads_a_variable_from_outside(ir)) continue;
+        NodePtr value;
+        try {
+            value = value_to_literal(backend.evaluate_expr(ir), *slot, module.target.info, ir.type);
+        } catch (const std::exception&) {   // not a constant
+        }
+        // A width or an alignment below zero stays an error, a bound that is not above it, too.
+        if (!value || (n.kind != NodeKind::Enumerator && value->kind == NodeKind::IntegerLit
+                       && value->int_value < (n.kind == NodeKind::ArrayType ? 1 : 0)))
+            continue;
+        registry.retire(std::move(slot));
+        slot = std::move(value);
+        changed = true;
+    }
+    return changed;
+}
+
 } // namespace
+
+bool fold_unread_constants_with_backend(Node& root, InstanceRegistry& registry,
+                                        ir::Module& module, ir::ConstantEvaluator& backend) {
+    UnreadConstants unread;
+    for (const auto& constant : module.unread_constants)
+        if (constant.value) unread.emplace(constant.written, constant.value.get());
+    if (unread.empty()) return false;
+    bool changed = fold_unread_constants(root, unread, registry, module, backend);
+    for (const auto& inst : registry.entries())
+        if (inst && !inst->pruned && inst->tree)
+            changed = fold_unread_constants(*inst->tree, unread, registry, module, backend) || changed;
+    return changed;
+}
 
 bool fold_enum_constants_with_backend(Node& root, InstanceRegistry& registry,
                                       ir::Module& module, ir::ConstantEvaluator& backend,

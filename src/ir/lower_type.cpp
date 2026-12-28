@@ -1022,24 +1022,16 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                 }
                 if (v && *v > 0 && *v <= 0xffffffffLL) {
                     size = static_cast<std::uint32_t>(*v);
-                } else if ((!v || *v < 0) && !t.children[1]->is_dependent
-                           && unfoldable_bounds_reported_.insert(t.children[1].get()).second) {
+                } else if (!v || *v < 0) {
                     // #2578 — a bound that is not a constant this lowering can
                     // evaluate (or a negative one) is NEVER a silent extent
                     // 0: `sizeof(char[f(2)])` read 0 and every element access
                     // trapped. An error in a body the program uses (a VLA's
                     // runtime extent is not modelled either; its object was
                     // refused only when it ran).
-                    Module::UntypedSite s;
-                    const DiagnosticLocation loc = diag_loc(*t.children[1]);
-                    s.line = loc.line;
-                    s.column = loc.column;
-                    s.tu_index = loc.tu_index;
-                    s.fn = current_fn_;
-                    s.text = v ? "array bound is negative"
-                               : "array bound is not an integral constant expression"
-                                 " cpplet can evaluate";
-                    module_->deferred_error_sites.push_back(std::move(s));
+                    note_unread_constant(*t.children[1], v ? "array bound is negative"
+                                                           : "array bound is not an integral constant expression"
+                                                             " cpplet can evaluate", false);
                 }
             }
             return a.array_of(elem, size);

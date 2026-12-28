@@ -125,7 +125,26 @@ TypePtr Lowerer::enumerator_type(const Declaration& d, std::int64_t value) {
 IrNodePtr Lowerer::enumerator_constant(const Declaration& d, const Node& src) {
     const std::optional<std::int64_t> v =
         semantics::enumerator_value(d, module_->target.info);
-    if (!v) return placeholder(src, "enumerator: value does not fold");
+    if (!v) {
+        // Its own value, or that of one before it. An enumerator is not declared in its own value, nor in one before
+        // it ([basic.scope.pdecl]/3), but the name can be bound to it.
+        std::unordered_set<std::string_view> undeclared;
+        const std::function<bool(const Node&)> names_one = [&](const Node& e) {
+            const Declaration* const named = e.kind == NodeKind::NameRef ? e.resolved_decl : nullptr;
+            return (named && named->kind == DeclKind::Enumerator && named->enum_decl_node == d.enum_decl_node
+                    && undeclared.count(e.text))
+                || std::any_of(e.children.begin(), e.children.end(), [&](const NodePtr& c) { return c && names_one(*c); });
+        };
+        if (d.enum_decl_node)
+            for (std::size_t i = d.enum_decl_node->children.size(); i-- > 0;) {
+                const Node* const part = d.enum_decl_node->children[i].get();
+                if (!part || part->kind != NodeKind::Enumerator || !part->children[0]) continue;
+                undeclared.insert(part->children[0]->text);
+                const Node* const value = ast_helpers::child_at(*part, 1);
+                if (value && value->kind != NodeKind::IntegerLit && !names_one(*value)) note_unread_constant(*value, nullptr);
+            }
+        return placeholder(src, "enumerator: value does not fold");
+    }
     auto out = make_node(IrKind::IntConst, src);
     out->int_value = *v;
     out->type = enumerator_type(d, *v);
@@ -3450,6 +3469,10 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 flatten_for_layout(ft);
             }
             std::int64_t bytes = sizeof_of_type(operand_type);
+            // `char b[g(7)]` has the extent 0 until the backend has given its value.
+            if (!unread_.empty())
+                for (TypePtr t = operand_type; t && t->kind == TypeKind::Array; t = t->array.elem)
+                    if (!t->array.size) bytes = -1;
             if (bytes < 0) return placeholder(n, "sizeof: type size unknown");
             if (n.keyword_id == KeywordId::Alignof) {
                 // #785 — `alignof` is the layout model's ALIGNMENT, not

@@ -6274,7 +6274,7 @@ private:
         if (!judges_constant_ || is_function_place(p)) return;
         if (p.btype() && is_empty_class(p.btype())) return;   // its copy reads nothing
         const GlobalVar* const g = variable_at(p.gaddr());
-        if (g && g->never_constant)
+        if (g && (g->never_constant || g->declared_only))   // `extern const int n;` has no value here
             boom(what + (" `" + std::string(g->name)) + "`, which is not constexpr, in a constant expression");
     }
     // A binary operation with a byte-address operand ([expr.add],

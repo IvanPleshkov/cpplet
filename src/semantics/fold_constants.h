@@ -721,6 +721,12 @@ bool fold_template_arg_constants_with_backend(Node& root, SymbolTable& st,
                                                ir::ConstantEvaluator& backend,
                                                Diagnostics& diag);
 
+// The bounds, widths, alignments and enumerators that the lowering could not compute (`Module::unread_constants`):
+// `char m[g(7)]` where `g` has a local reference. The backend's value takes their place. True: the program has to be
+// lowered again.
+bool fold_unread_constants_with_backend(Node& root, InstanceRegistry& registry,
+                                        ir::Module& module, ir::ConstantEvaluator& backend);
+
 // Evaluate constexpr calls in enumerator initializers after function bodies
 // exist. Arithmetic and enum identity still go through enumerator_value.
 bool fold_enum_constants_with_backend(Node& root, InstanceRegistry& registry,

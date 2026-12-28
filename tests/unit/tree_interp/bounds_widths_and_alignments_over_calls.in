@@ -1,0 +1,94 @@
+// The bound of an array, the width of a bit-field and the operand of `alignas` where only running the call gives the
+// value (#2711): it has a local reference, or reads an initializer_list. The width was ignored without a word.
+#include <algorithm>
+#include <cstddef>
+#include <initializer_list>
+
+template <class T> constexpr T most(std::initializer_list<T> l) {
+    T r = *l.begin();
+    for (T x : l)
+        if (r < x) r = x;
+    return r;
+}
+constexpr int next(int n) {
+    int x = n;
+    int& r = x;
+    r += 1;
+    return x;
+}
+template <int N> struct W { static constexpr int v = N; };
+
+char global[next(7)];
+typedef char Row[next(2)];
+struct Holds { char m[next(7)]; };
+struct Bits { unsigned b : next(2); unsigned : next(4); unsigned c : next(0); };
+struct alignas(next(7)) Strict { char c; };
+struct Member { char a; alignas(next(7)) char b; };
+struct Named {
+    static constexpr int k = most({1, 8, 3});
+    char m[k];
+};
+enum { E = most({1, 8, 3}), F = next(1) };
+
+struct Outer { char m[next(sizeof(Holds))]; };
+char outer[next(sizeof(global))];
+constexpr Named object{};
+char of_object[object.k + next(0)];
+struct Value {
+    int v;
+    constexpr int get() const { return v; }
+};
+char of_temporary[Value{7}.get()];
+
+template <class... T> struct Pack {
+    alignas(T...) std::byte mem[std::max({sizeof(T)...})];
+};
+template <class... T> struct Flat {
+    char m[most({sizeof(T)...})];
+    unsigned b : most({sizeof(T)...});
+    enum { e = most({sizeof(T)...}) };
+};
+template <class... T> struct Aligned { alignas(most({alignof(T)...})) char m[4]; };
+template <int N> int of() {
+    char m[next(N)];
+    return sizeof(m);
+}
+
+int main() {
+    if (sizeof(global) != 8) return 50;
+    if (sizeof(Row) != 3) return 51;
+    if (sizeof(Holds) != 8 || sizeof(Holds::m) != 8) return 52;
+    Bits b{9, 3};
+    if (b.b != 1 || b.c != 1 || sizeof(Bits) != sizeof(unsigned)) return 53;
+    if (sizeof(Strict) != 8 || alignof(Strict) != 8) return 54;
+    if (sizeof(Member) != 16 || offsetof(Member, b) != 8) return 55;
+    if (sizeof(Named) != 8 || sizeof(Named::m) != 8) return 56;
+    if (E != 8 || F != 2) return 57;
+    if (sizeof(Pack<char, int, short>) != 4 || alignof(Pack<char, int, short>) != alignof(int)) return 58;
+    if (sizeof(Pack<char>) != 1) return 59;
+    Flat<int, char> f{};
+    f.b = 17;
+    if (f.b != 1 || sizeof(f.m) != 4 || Flat<short, char>::e != 2) return 60;
+    if (sizeof(Aligned<int, char>) != 4 || alignof(Aligned<char, int>) != alignof(int)) return 61;
+    if (of<4>() != 5 || of<9>() != 10) return 62;
+    constexpr int k = most({1, 6, 3});
+    int local[k] = {};
+    for (int& x : local) x = 2;
+    int sum = 0;
+    for (int x : local) sum += x;
+    if (sum != 12) return 63;
+    alignas(next(15)) char strict = 1;
+    if (reinterpret_cast<std::size_t>(&strict) % 16 != 0) return 64;
+    using A = int[next(3)];
+    A a = {1, 2, 3, 4};
+    if (a[3] != 4 || sizeof(A) != 4 * sizeof(int)) return 65;
+    // The size of one hangs on the value of another.
+    if (sizeof(Outer) != 9 || sizeof(outer) != 9) return 66;
+    using V = Pack<Pack<int, char>, char>;
+    if (sizeof(V) != 4 || alignof(V) != alignof(int)) return 67;
+    static constexpr int table[] = {most({2, 3}), next(1)};
+    char last[table[0] + table[1]];
+    if (sizeof(last) != 5) return 68;
+    if (sizeof(of_object) != 9 || sizeof(of_temporary) != 7) return 69;
+    return 42;
+}

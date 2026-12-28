@@ -832,6 +832,7 @@ void Lowerer::flatten_one_class(Class* cls) {
                     }
                     if (is_data_member_decl(*m)) {
                         if (m->children.size() < 2) continue;
+                        const std::size_t unread_before = unread_met_;
                         Field f;
                         f.name = m->children[1]->text;
                         f.type = lower_type(*m->children[0]);
@@ -946,6 +947,7 @@ void Lowerer::flatten_one_class(Class* cls) {
                                                         : m->children[0].get());
                             }
                         }
+                        if (unread_met_ != unread_before) f.align_req = -1;   // no layout before the backend was asked
                         cls->nv_field_union_rep.push_back(union_rep());
                         cls->nv_fields.push_back(std::move(f));
                         cls->nv_field_origin.push_back(cls);
@@ -1595,7 +1597,10 @@ std::int64_t Lowerer::alignas_value(const Node& paren) {
             }
             std::unordered_map<std::string_view, std::int64_t> vars;
             std::unordered_set<const Node*> active_calls;
-            return eval_int_constexpr(e, vars, active_calls);
+            const std::optional<std::int64_t> value = eval_int_constexpr(e, vars, active_calls);
+            if (!value)
+                note_unread_constant(e, "the operand of 'alignas' is not an integral constant expression cpplet can evaluate");
+            return value;
         });
     return v ? *v : -1;
 }
@@ -1634,7 +1639,48 @@ std::int64_t Lowerer::bit_field_width(const Node& width) {
     std::unordered_map<std::string_view, std::int64_t> vars;
     std::unordered_set<const Node*> active_calls;
     if (auto v = eval_int_constexpr(width, vars, active_calls)) return *v;
+    note_unread_constant(width, "the width of a bit-field is not an integral constant expression cpplet can evaluate");
     return -1;
+}
+
+void Lowerer::note_unread_constant(const Node& e, const char* error, bool unless_reported) {
+    if (e.is_dependent) return;
+    ++unread_met_;
+    if (!unfoldable_bounds_reported_.insert(&e).second) return;
+    if (error) {
+        Module::UntypedSite s;
+        const DiagnosticLocation loc = diag_loc(e);
+        s.line = loc.line;
+        s.column = loc.column;
+        s.tu_index = loc.tu_index;
+        s.fn = current_fn_;
+        s.text = error;
+        s.unless_reported = unless_reported;   // "it calls a function that is not 'constexpr'" says more
+        module_->deferred_error_sites.push_back(std::move(s));
+    }
+    // `constexpr int k = most({1, 8}); char m[k];` in a function: its variables have no place when the backend is asked.
+    NodePtr expr = deep_copy(e);
+    auto outer = std::exchange(il_subst_decl_, {});
+    substitute_constexpr_locals(*expr);
+    il_subst_decl_ = std::move(outer);
+    unread_.push_back({&e, std::move(expr), current_scope_, !error});
+}
+
+void Lowerer::lower_unread_constants() {
+    Scope* const scope = current_scope_;
+    const bool in_static_assert = std::exchange(in_static_assert_, true);   // a constant array of a function by its object
+    while (unread_lowered_ < unread_.size()) {   // lowering one may note another
+        const Unread u = std::move(unread_[unread_lowered_++]);
+        current_scope_ = u.scope;
+        IrNodePtr value = to_rvalue(contextual_convert(to_rvalue(lower_expr(*u.expr)), BuiltinOperand::Integral,
+                                                       "a constant", *u.expr));
+        // A scoped enumeration does not convert to a size.
+        const bool scoped = value && value->type && value->type->enum_of
+            && !callable_select::is_unscoped_enumeration(value->type);
+        if (u.is_enumerator || !scoped) module_->unread_constants.push_back({u.written, std::move(value)});
+    }
+    in_static_assert_ = in_static_assert;
+    current_scope_ = scope;
 }
 
 TypePtr Lowerer::narrow_to_bit_field(TypePtr declared, const Node& width,

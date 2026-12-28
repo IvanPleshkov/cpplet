@@ -2182,6 +2182,10 @@ int Compiler::run_pipeline(Stage stop) {
     // consteval enforcement (every consteval call must fold at compile time).
     // Either may rewrite the AST; if so, re-instantiate + re-lower.
     bool any_folded = false;
+    // First: the passes below may remove a node that the lowering has written down.
+    timed("fold_unread_constants_with_backend", [&] {
+        any_folded = semantics::fold_unread_constants_with_backend(*root, registry, *module, evaluator);
+    });
     timed("fold_template_arg_constants_with_backend", [&] {
         semantics::show_calls_behind_aliases(*root, registry, st);
         if (semantics::fold_template_arg_constants_with_backend(*root, st, *module, evaluator, diagnostics_)) any_folded = true;
@@ -2198,7 +2202,8 @@ int Compiler::run_pipeline(Stage stop) {
         any_folded = semantics::fold_enum_constants_with_backend(
             *root, registry, *module, evaluator, diagnostics_) || any_folded;
     });
-    if (any_folded) {
+    // Again for what hangs on the values of the wave before: `char a[g(sizeof(S))]` where `S` has a member `char m[g(7)]`.
+    for (int wave = 0; any_folded && wave < max_resolve_rounds_; ++wave) {
         // A call that has its function only now, `f(Kind<S<g(4)>>::value)`, can make one with requests of its own.
         for (int round = 0; round < max_resolve_rounds_; ++round) {
             timed("instantiate_all#2", [&] { instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_); });
@@ -2231,6 +2236,7 @@ int Compiler::run_pipeline(Stage stop) {
         module->source_file_path = input_path_;
         module->tu_paths = tu_paths;
         timed("load_module#2", [&] { evaluator.load(*module); });
+        any_folded = semantics::fold_unread_constants_with_backend(*root, registry, *module, evaluator);
     }
 
     semantics::record_immediate_calls_in_instances(*root, st, *module);
