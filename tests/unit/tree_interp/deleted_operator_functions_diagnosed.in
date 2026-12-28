@@ -1,0 +1,33 @@
+// #1377: an expression with an operator that chooses a deleted function. The program was refused when it
+// ran ("has no body"), and accepted when it did not come there.
+struct A {
+    int v = 0;
+    A operator+(const A&) const = delete;
+    A operator-() const = delete;
+    int operator[](int) const = delete;
+    int operator*() const = delete;
+    A& operator++() = delete;
+    A operator++(int) = delete;
+    bool operator!() const = delete;
+    A& operator+=(int) = delete;
+    bool operator==(const A&) const = delete;
+};
+A operator~(const A&) = delete;
+template <class T> struct W { T t; int minus() { return (-t).v; } int plus() { return (+t).v; } int get() { return t.v; } };
+int main() {
+    A a;
+    if (a.v) {
+        a + a;
+        -a;
+        a[1];
+        *a;
+        ++a;
+        a++;
+        !a;
+        a += 1;
+        a == a;
+        ~a;
+        W<A>{}.minus();
+    }
+    return W<A>{}.get();
+}

@@ -13,6 +13,10 @@
 // `Module::deferred_error_sites`, which the driver reports only for a body
 // `drop_unreferenced_instance_bodies` kept ([temp.inst]/3).
 // One-sided: both types proven, by the predicates that verifier shares.
+//
+// The same walk finds the call of a deleted operator function (#1377): `-a`,
+// `a[i]`, `a + b` are resolved like a call by name, but only that one is
+// refused where it is lowered.
 #include "ir/callable_select.h"
 #include "ir/ir.h"
 #include "ir/lower.h"
@@ -88,16 +92,21 @@ struct ClassSlotCheck {
             || callable_select::class_declares_ctor_template(to)) {
             return;
         }
+        file(at, "no viable conversion from '" + std::string(from->name)
+            + "' to '" + std::string(to->name)
+            + "' (no constructor of the destination takes it, and it has no "
+              "conversion function)");
+    }
+
+    void file(const IrNode& at, std::string text, bool unless_reported = false) {
         Module::UntypedSite site;
         site.line = at.start_loc.line;
         site.column = at.start_loc.column;
         site.tu_index = at.tu_index;
         site.fn = fn;
         site.needs_use_proof = true;
-        site.text = "no viable conversion from '" + std::string(from->name)
-            + "' to '" + std::string(to->name)
-            + "' (no constructor of the destination takes it, and it has no "
-              "conversion function)";
+        site.unless_reported = unless_reported;
+        site.text = std::move(text);
         for (const Module::UntypedSite& s : module.deferred_error_sites) {
             // `X g(Y{7});` whose constructor lookup failed is already filed,
             // at the `(`.
@@ -118,6 +127,8 @@ struct ClassSlotCheck {
             check(n, fn->return_type, n.children[0].get());
         }
         if (n.kind == IrKind::Call && n.callee) {
+            if (n.callee->name.substr(0, 8) == "operator" && callable_select::is_deleted_function(n.callee))
+                file(n, "call to deleted function '" + std::string(n.callee->name) + "'", true);
             const std::size_t count = n.callee->params.size();
             for (std::size_t i = 0; i < n.children.size() && i < count; ++i) {
                 const Variable* p = n.callee->params[i].get();
