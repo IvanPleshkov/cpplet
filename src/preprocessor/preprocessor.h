@@ -21,6 +21,7 @@
 class HeaderTokenCache;
 namespace target {
 class Target;
+struct TargetInfo;
 }
 
 // Phase 4: PreprocessingToken stream -> PreprocessedToken stream.
@@ -311,9 +312,8 @@ private:
     VirtualFileSystem& file_system_;
     Diagnostics& diagnostics_;
     CppStandard cpp_standard_;
-    // The target's plain `char` signedness, for `#if`'s character
-    // literals (`ExpressionEvaluator::Callbacks::plain_char_is_signed`).
-    bool plain_char_is_signed_ = true;
+    // Decides the values of character literals in `#if`.
+    const target::TargetInfo& target_info_;
 
     // `all_sources_` is append-only: every loaded file lives until the
     // Preprocessor is destroyed, so string_views into spliced-source buffers

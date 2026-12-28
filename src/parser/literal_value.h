@@ -1,5 +1,6 @@
 #pragma once
 
+#include "lexer/literal_encoding.h"
 #include "parser/ast.h"
 #include "target/target.h"
 
@@ -67,52 +68,13 @@ inline std::optional<std::uint64_t> character_code_unit(const Node& literal) {
     return value;
 }
 
-// The VALUE of a character literal on the target: its code unit read with
-// the kind's size and signedness there (`char` and `wchar_t` are signed
-// on both x86 descriptions, `char8_t` / `char16_t` / `char32_t` never).
-// A prefixed payload that is not exactly one code unit is refused (the
-// literal is ill-formed: [lex.ccon]/3). A suffix is deliberately ignored:
-// cooked literal operators consume this same payload. Expression
-// evaluators must handle the suffix.
+// The VALUE of a character literal on the target (`literal_encoding::character_value`). A suffix is
+// deliberately ignored: cooked literal operators consume this same payload. Expression evaluators
+// must handle the suffix.
 inline std::optional<std::int64_t> character_value(const Node& literal,
                                                    const target::TargetInfo& ti) {
     if (literal.kind != NodeKind::CharLit) return std::nullopt;
-    // An ordinary multicharacter literal: an `int` whose value is
-    // implementation-defined ([lex.ccon]/3). g++ and clang pack the bytes
-    // big-endian (`'ab'` is `'a' * 256 + 'b'`, `'abcd'` 0x61626364),
-    // keep the last `sizeof(int)` of them (`'abcde'` is `'bcde'`, with a
-    // warning) and read the result as a signed `int`
-    // (`'\xff\xff\xff\xff'` is -1); so does cpplet.
-    if (is_multicharacter(literal)) {
-        const target::ScalarRep irep = ti.int_rep(target::IntKind::Int);
-        if (irep.size == 0 || irep.size > 8) return std::nullopt;
-        const unsigned ibits = static_cast<unsigned>(irep.size) * 8;
-        std::uint64_t packed = 0;
-        for (const char c : literal.text) {
-            packed = (packed << 8) | static_cast<unsigned char>(c);
-        }
-        if (ibits < 64) packed &= (std::uint64_t{1} << ibits) - 1;
-        std::int64_t value = static_cast<std::int64_t>(packed);
-        if (ibits < 64 && (packed & (std::uint64_t{1} << (ibits - 1)))) {
-            value -= std::int64_t{1} << ibits;
-        }
-        return value;
-    }
-    const target::IntKind k = encoding_kind(literal);
-    const target::ScalarRep rep = ti.int_rep(k);
-    if (rep.size == 0 || rep.size > 8) return std::nullopt;
-    if (k != target::IntKind::Char && !literal.text.empty()
-        && literal.text.size() != rep.size)
-        return std::nullopt;
-    const std::optional<std::uint64_t> unit = character_code_unit(literal);
-    if (!unit) return std::nullopt;
-    const unsigned bits = static_cast<unsigned>(rep.size) * 8;
-    std::int64_t value = static_cast<std::int64_t>(*unit);
-    if (bits < 64 && ti.is_signed(k)
-        && (*unit & (std::uint64_t{1} << (bits - 1)))) {
-        value -= std::int64_t{1} << bits;
-    }
-    return value;
+    return literal_encoding::character_value(encoding_kind(literal), literal.text, ti);
 }
 
 }  // namespace ast_literals

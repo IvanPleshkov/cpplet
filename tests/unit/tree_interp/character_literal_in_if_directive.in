@@ -1,0 +1,73 @@
+// #3290 — a character literal in `#if` has the value and the sign that it has in an expression.
+#if L'\xffffffff' < 0
+constexpr bool wide_is_signed = true;
+#else
+constexpr bool wide_is_signed = false;
+#endif
+#if '\377' < 0
+constexpr bool plain_is_signed = true;
+#else
+constexpr bool plain_is_signed = false;
+#endif
+#if L'\x80000000' < 0
+constexpr bool wide_lowest_is_negative = true;
+#else
+constexpr bool wide_lowest_is_negative = false;
+#endif
+constexpr int differ =
+#if L'é' != 0xe9
+    1 +
+#endif
+#if U'\u00e9' != 0xe9
+    2 +
+#endif
+#if u'\u20ac' != 0x20ac
+    4 +
+#endif
+#if L'\N{EURO SIGN}' != 0x20ac
+    8 +
+#endif
+#if L'\x{41}' != 65
+    16 +
+#endif
+#if '\x{41}' != 65
+    32 +
+#endif
+#if '\o{101}' != 65
+    64 +
+#endif
+#if '\u0041' != 65
+    128 +
+#endif
+#if L'\377' != 255
+    256 +
+#endif
+#if U'€' != 0x20ac
+    512 +
+#endif
+#if u8'\xff' != 255
+    1024 +
+#endif
+#if L'\e' != 27 || '\e' != 27
+    2048 +
+#endif
+#if '\n' != 10 || '\'' != 39 || L'\\' != 92 || '\0' != 0 || 'a' != 97
+    4096 +
+#endif
+    0;
+// Two literals of a type without a sign: the difference has none either.
+#if U'a' - U'b' < 0 || u'a' - u'b' < 0 || u8'a' - u8'b' < 0
+constexpr bool unsigned_kinds = false;
+#else
+constexpr bool unsigned_kinds = true;
+#endif
+int main() {
+    if (wide_is_signed != (static_cast<wchar_t>(-1) < 0)) return 50;
+    if (wide_is_signed != (L'\xffffffff' < 0)) return 51;
+    if (plain_is_signed != (static_cast<char>(-1) < 0)) return 52;
+    if (wide_lowest_is_negative != (L'\x80000000' < 0)) return 53;
+    if (differ != 0) return 54;
+    if (!unsigned_kinds) return 55;
+    if ('\e' != 27 || L'\e' != 27 || "\e["[0] != 27 || sizeof("\e[") != 3) return 56;
+    return 42;
+}

@@ -236,6 +236,7 @@ std::string LiteralEscapeResolver::resolve_literal(std::string_view lexeme,
             case 'f':  append_le(result, '\f', width); ++i; break;
             case 'v':  append_le(result, '\v', width); ++i; break;
             case '?':  append_le(result, '?',  width); ++i; break;
+            case 'e': case 'E': append_le(result, 27, width); ++i; break;   // GCC's and Clang's `\e`
             case 'x': {
                 ++i;
                 if (i < content_end && lexeme[i] == '{') {

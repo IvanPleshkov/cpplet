@@ -1,6 +1,7 @@
 #pragma once
 
 #include "lexer/preprocessing_token.h"
+#include "target/target.h"
 
 #include <cstdint>
 #include <deque>
@@ -64,12 +65,9 @@ public:
         // the caller still gets a verdict. Optional — an unset callback
         // means the error is dropped.
         std::function<void(std::string_view message)> report_error;
-        // Whether a plain `char` is signed on the compilation's target
-        // (x86_64, i386: yes; aarch64: no). An ordinary single-character
-        // literal in `#if` has the value of that `char` widened to the
-        // evaluator's integer type ([cpp.cond]/12, [lex.ccon]/3): `'\xff'`
-        // is -1 where `char` is signed and 255 where it is not.
-        bool plain_char_is_signed = true;
+        // The compilation's target: a character literal in `#if` has the value it has in an
+        // expression ([cpp.cond]/12), which the signedness of its type decides.
+        const target::TargetInfo* target = nullptr;
     };
 
     explicit ExpressionEvaluator(Callbacks callbacks);

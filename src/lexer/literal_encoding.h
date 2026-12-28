@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+#include <optional>
 #include <string_view>
 
 #include "target/target.h"
@@ -35,6 +37,38 @@ inline target::IntKind prefix_kind(std::string_view prefix) {
 inline int code_unit_bytes(std::string_view prefix, const target::TargetInfo& ti) {
     const int sz = ti.int_rep(prefix_kind(prefix)).size;
     return sz == 1 || sz == 2 || sz == 4 ? sz : 0;
+}
+
+// The VALUE of a character literal of kind `k` whose payload phase 5 wrote: its code unit
+// read with the kind's size and signedness on the target (`char` and `wchar_t` are signed on
+// both x86 descriptions, `char8_t` / `char16_t` / `char32_t` never). A prefixed payload that is
+// not exactly one code unit is refused (the literal is ill-formed: [lex.ccon]/3).
+inline std::optional<std::int64_t> character_value(target::IntKind k, std::string_view payload,
+                                                   const target::TargetInfo& ti) {
+    // An ordinary multicharacter literal: an `int` whose value is
+    // implementation-defined ([lex.ccon]/3). g++ and clang pack the bytes
+    // big-endian (`'ab'` is `'a' * 256 + 'b'`, `'abcd'` 0x61626364),
+    // keep the last `sizeof(int)` of them (`'abcde'` is `'bcde'`, with a
+    // warning) and read the result as a signed `int`
+    // (`'\xff\xff\xff\xff'` is -1); so does cpplet.
+    const bool several = k == target::IntKind::Char && payload.size() > 1;
+    const target::IntKind read_as = several ? target::IntKind::Int : k;
+    const target::ScalarRep rep = ti.int_rep(read_as);
+    if (rep.size == 0 || rep.size > 8) return std::nullopt;
+    if (k != target::IntKind::Char && !payload.empty() && payload.size() != rep.size) return std::nullopt;
+    std::uint64_t unit = 0;
+    if (several) {
+        for (const char c : payload) unit = (unit << 8) | static_cast<unsigned char>(c);
+    } else {
+        for (std::size_t i = 0; i < payload.size(); ++i)
+            unit |= static_cast<std::uint64_t>(static_cast<unsigned char>(payload[i])) << (8 * i);
+    }
+    const unsigned bits = static_cast<unsigned>(rep.size) * 8;
+    if (bits < 64) unit &= (std::uint64_t{1} << bits) - 1;
+    std::int64_t value = static_cast<std::int64_t>(unit);
+    if (bits < 64 && ti.is_signed(read_as) && (unit & (std::uint64_t{1} << (bits - 1))))
+        value -= std::int64_t{1} << bits;
+    return value;
 }
 
 }  // namespace literal_encoding

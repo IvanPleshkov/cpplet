@@ -1,5 +1,9 @@
 #include "preprocessor/expression_evaluator.h"
 
+#include "diagnostics/diagnostics.h"
+#include "lexer/literal_encoding.h"
+#include "lexer/literal_escape_resolver.h"
+
 #include <utility>
 
 ExpressionEvaluator::ExpressionEvaluator(Callbacks callbacks)
@@ -690,144 +694,23 @@ PpValue ExpressionEvaluator::parse_pp_number(std::string_view lexeme) const {
     return PpValue{static_cast<std::int64_t>(value), is_unsigned};
 }
 
+// The value that the literal has in an expression: phase 5 makes its payload, and the kind of its
+// prefix reads it. A type without a sign is `uintmax_t` here ([cpp.cond]/11).
 PpValue ExpressionEvaluator::parse_character_literal(std::string_view lexeme) const {
-    std::size_t i = 0;
-    while (i < lexeme.size() && lexeme[i] != '\'') ++i;
-    if (i < lexeme.size()) ++i;
-    if (i >= lexeme.size()) return PpValue{0, false};
-
-    // [lex.ccon]/3 — an ORDINARY literal of more than one byte (`'ab'`)
-    // is a multicharacter literal, an `int` whose value cpplet packs as
-    // g++ and clang do, and as the parser's `ast_literals::
-    // character_value` does: the bytes big-endian, the last four kept,
-    // read as a signed 32-bit `int` (`int` is 32 bits on every target).
-    // A prefixed literal, a single byte and a `\u` / `\U` / `\N` / `\o`
-    // escape keep the reading below.
-    if (i == 1) {
-        std::uint32_t packed = 0;
-        std::size_t count = 0;
-        auto push = [&packed, &count](unsigned v) {
-            packed = (packed << 8) | (v & 0xffu);
-            ++count;
-        };
-        bool plain = true;
-        std::size_t j = i;
-        auto is_oct = [](char ch) { return ch >= '0' && ch <= '7'; };
-        auto hex_val = [](char ch) -> int {
-            if (ch >= '0' && ch <= '9') return ch - '0';
-            if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
-            if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
-            return -1;
-        };
-        while (j < lexeme.size() && lexeme[j] != '\'') {
-            if (lexeme[j] != '\\') {
-                push(static_cast<unsigned char>(lexeme[j++]));
-                continue;
-            }
-            if (j + 1 >= lexeme.size()) { plain = false; break; }
-            const char e = lexeme[j + 1];
-            j += 2;
-            if (is_oct(e)) {
-                unsigned v = static_cast<unsigned>(e - '0');
-                for (int k = 0; k < 2 && j < lexeme.size() && is_oct(lexeme[j]); ++k)
-                    v = v * 8 + static_cast<unsigned>(lexeme[j++] - '0');
-                push(v);
-            } else if (e == 'x') {
-                unsigned v = 0;
-                bool any = false;
-                while (j < lexeme.size() && hex_val(lexeme[j]) >= 0) {
-                    v = v * 16 + static_cast<unsigned>(hex_val(lexeme[j]));
-                    any = true;
-                    ++j;
-                }
-                if (!any) { plain = false; break; }
-                push(v);
-            } else {
-                int v;
-                switch (e) {
-                    case 'n': v = 10; break;
-                    case 't': v = 9; break;
-                    case 'r': v = 13; break;
-                    case '\\': v = 92; break;
-                    case '\'': v = 39; break;
-                    case '"': v = 34; break;
-                    case 'a': v = 7; break;
-                    case 'b': v = 8; break;
-                    case 'f': v = 12; break;
-                    case 'v': v = 11; break;
-                    case '?': v = 63; break;
-                    default:  v = -1; break;
-                }
-                if (v < 0) { plain = false; break; }
-                push(static_cast<unsigned>(v));
-            }
-        }
-        if (plain && count > 1) {
-            return PpValue{static_cast<std::int64_t>(
-                               static_cast<std::int32_t>(packed)), false};
-        }
-        // One c-char: the value of that `char` ([lex.ccon]/3), widened
-        // with the target's signedness — `'\x41'` and `'\101'` are 65,
-        // `'\xff'` is -1 where a plain `char` is signed and 255 where it
-        // is not (aarch64). The reading below took the letter after the
-        // backslash for a numeric escape (`'\x41'` was 'x', 120).
-        if (plain && count == 1) {
-            const std::uint8_t byte = static_cast<std::uint8_t>(packed);
-            return PpValue{callbacks_.plain_char_is_signed
-                               ? static_cast<std::int64_t>(
-                                     static_cast<std::int8_t>(byte))
-                               : static_cast<std::int64_t>(byte),
-                           false};
-        }
-    }
-
-    std::int64_t r;
-    const char c = lexeme[i];
-    if (c == '\\' && i + 1 < lexeme.size()
-        && ((lexeme[i + 1] >= '0' && lexeme[i + 1] <= '7')
-            || lexeme[i + 1] == 'x')) {
-        // A numeric escape of a PREFIXED literal (`u8'\x41'`, `L'\101'`):
-        // its value, read in the escape's base. These character types are
-        // unsigned or wide enough, so no sign extension applies here.
-        std::uint64_t v = 0;
-        std::size_t j = i + 1;
-        if (lexeme[j] == 'x') {
-            ++j;
-            for (; j < lexeme.size(); ++j) {
-                const char h = lexeme[j];
-                int d = -1;
-                if (h >= '0' && h <= '9') d = h - '0';
-                else if (h >= 'a' && h <= 'f') d = h - 'a' + 10;
-                else if (h >= 'A' && h <= 'F') d = h - 'A' + 10;
-                if (d < 0) break;
-                v = v * 16 + static_cast<std::uint64_t>(d);
-            }
-        } else {
-            for (int k = 0; k < 3 && j < lexeme.size()
-                            && lexeme[j] >= '0' && lexeme[j] <= '7'; ++k, ++j)
-                v = v * 8 + static_cast<std::uint64_t>(lexeme[j] - '0');
-        }
-        return PpValue{static_cast<std::int64_t>(v), false};
-    }
-    if (c == '\\' && i + 1 < lexeme.size()) {
-        const char next = lexeme[i + 1];
-        switch (next) {
-            case 'n': r = 10; break;
-            case 't': r = 9; break;
-            case 'r': r = 13; break;
-            case '\\': r = 92; break;
-            case '\'': r = 39; break;
-            case '"': r = 34; break;
-            case '0': r = 0; break;
-            case 'a': r = 7; break;
-            case 'b': r = 8; break;
-            case 'f': r = 12; break;
-            case 'v': r = 11; break;
-            case '?': r = 63; break;
-            default:  r = static_cast<unsigned char>(next); break;
-        }
-    } else {
-        r = static_cast<unsigned char>(c);
-    }
-    return PpValue{r, false};   // character literals have type int
+    const std::size_t open = lexeme.find('\'');
+    if (open == std::string_view::npos || !callbacks_.target) return PpValue{0, false};
+    Diagnostics unheard;
+    LiteralEscapeResolver phase5(unheard, "", *callbacks_.target);
+    PreprocessedToken token;
+    token.kind = PreprocessedTokenKind::CharacterLiteral;
+    token.lexeme = lexeme;
+    const std::vector<PreprocessedToken> resolved = phase5.run({token});
+    const std::string_view text = resolved.front().lexeme;
+    const std::size_t close = text.rfind('\'');
+    if (close <= open) return PpValue{0, false};
+    const std::string_view payload = text.substr(open + 1, close - open - 1);
+    const target::IntKind kind = literal_encoding::prefix_kind(text.substr(0, open));
+    const auto value = literal_encoding::character_value(kind, payload, *callbacks_.target);
+    const bool several = kind == target::IntKind::Char && payload.size() > 1;
+    return PpValue{value.value_or(0), !several && !callbacks_.target->is_signed(kind)};
 }
