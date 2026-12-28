@@ -315,6 +315,7 @@ int instantiate_all(SymbolTable& st,
     // `synthesize_for_lambda` (`bump_named_node_epoch`); instances are
     // filed in the registry, never under the root.
     semantics::FoldMapWindow fold_maps(st, "instantiate_all");
+    const semantics::DiscardedStatements discarded(st);   // one for all instances of the round
     // CB-183.c — cache root on the registry so on-demand callers
     // can drain nested TemplateId requests without an explicit
     // root parameter.
@@ -758,6 +759,7 @@ void drain_pending_instances(SymbolTable& st,
                               int max_depth) {
     const Node* root_ast = registry.root_ast();
     if (!root_ast) return;
+    const semantics::DiscardedStatements discarded(st);
     // time3 — the root's index is built ONCE per `instantiate_all` (whose
     // `set_root_ast` drops it) and reused by every later drain; the
     // lowerer drains after each late member-template / ctor-template

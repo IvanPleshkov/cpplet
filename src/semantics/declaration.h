@@ -276,6 +276,8 @@ struct Declaration {
     // location — heap-pointer tie-breaks drift between runs as the
     // allocator's addresses shift.
     std::uint32_t creation_order = 0;
+    // The search that has put this one into its result (`append_unseen`, lookup.cpp).
+    mutable std::uint32_t found_by_search = 0;
     // When `is_template == true`, back-pointer to the wrapping
     // `TemplateDecl` AST node. The overload picker reads this to
     // run argument deduction without re-traversing the AST. Null

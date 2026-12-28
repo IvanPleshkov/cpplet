@@ -12,8 +12,9 @@ namespace semantics {
 // and what `tr<decltype(r.begin())>` is cannot be told (`select_specialization`).
 class RequirementParameters {
 public:
-    explicit RequirementParameters(const Node& n) : before_(open().size()) {
-        if (n.kind != NodeKind::RequiresExpr) return;
+    explicit RequirementParameters(const Node& n) : opens_(n.kind == NodeKind::RequiresExpr) {
+        if (!opens_) return;
+        before_ = open().size();
         for (const NodePtr& c : n.children) {
             const Node* const list = c && c->kind == NodeKind::ParenGroup && !c->children.empty() ? c->children[0].get() : c.get();
             if (!list || list->kind != NodeKind::ParamList) continue;
@@ -25,7 +26,7 @@ public:
     }
     RequirementParameters(const RequirementParameters&) = delete;
     RequirementParameters& operator=(const RequirementParameters&) = delete;
-    ~RequirementParameters() { open().resize(before_); }
+    ~RequirementParameters() { if (opens_) open().resize(before_); }
 
     // Does the expression `n` name one?
     static bool named_in(const Node& n) {
@@ -43,7 +44,8 @@ private:
         static thread_local std::vector<const Node*> parameters;
         return parameters;
     }
-    const std::size_t before_;
+    const bool opens_;
+    std::size_t before_ = 0;
 };
 
 }  // namespace semantics

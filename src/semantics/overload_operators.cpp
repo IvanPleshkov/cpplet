@@ -1662,10 +1662,8 @@ OperatorCandidates operator_candidates(SymbolTable& st,
         // bounded by EVERY non-member `name` the TU declares (w118 r7;
         // hidden friends included — they stay in `all_decls`). A superset
         // of the real set: none of it viable proves none of it is.
-        for (const auto& up : st.all_decls()) {
-            const Declaration* d = up.get();
-            if (!d || d->name != name || d->kind != DeclKind::Function)
-                continue;
+        for (const Declaration* d : st.operators_named(name)) {
+            if (d->kind != DeclKind::Function) continue;
             if (d->owning_scope && d->owning_scope->kind == ScopeKind::Class)
                 continue;
             out.non_members.push_back(d);

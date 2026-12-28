@@ -243,6 +243,16 @@ void SymbolTable::unbind_node_scope(const Node* ast_node) {
     node_scopes_.set(ast_node, nullptr);
 }
 
+const std::vector<const Declaration*>& SymbolTable::operators_named(std::string_view name) const {
+    for (; operators_read_ < decls_.size(); ++operators_read_) {
+        const Declaration* const d = decls_[operators_read_].get();
+        if (d && d->name.substr(0, 8) == "operator") operators_[d->name].push_back(d);
+    }
+    static const std::vector<const Declaration*> none;
+    const auto named = operators_.find(name);
+    return named == operators_.end() ? none : named->second;
+}
+
 void SymbolTable::forget_freed_nodes(
         const std::unordered_set<const Node*>& freed) {
     for (const Node* n : freed) unbind_node_scope(n);

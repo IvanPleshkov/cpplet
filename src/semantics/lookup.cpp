@@ -1688,6 +1688,24 @@ void collect_from_bases(const Declaration* cls,
     member_lookup::append_unique(out, s.decls);
 }
 
+// Appends what `found` has for the translation unit `tu` and `out` has not. A name with hundreds of
+// functions (`operator==` of `std`) is asked for all the time: its functions get the number of the search.
+void append_unseen(const std::vector<Declaration*>& found, std::vector<Declaration*>& out, std::uint32_t tu) {
+    if (found.size() <= 16) {
+        for (Declaration* const d : found)
+            if (visible_in_tu(d, tu) && std::find(out.begin(), out.end(), d) == out.end()) out.push_back(d);
+        return;
+    }
+    static thread_local std::uint32_t search = 0;
+    if (++search == 0) search = 1;
+    for (const Declaration* const d : out) d->found_by_search = search;
+    for (Declaration* const d : found) {
+        if (d->found_by_search == search || !visible_in_tu(d, tu)) continue;
+        d->found_by_search = search;
+        out.push_back(d);
+    }
+}
+
 // #2174: qualified namespace lookup includes every named inline child,
 // even when the enclosing namespace already declares the name. Keep the
 // union in the caller's frame: alias_target_scope can reenter lookup while
@@ -1700,13 +1718,7 @@ void append_named_inline_members(const Scope* ns, std::string_view name,
                                  std::vector<Declaration*>& out,
                                  std::uint32_t tu, bool unnamed_too = false) {
     auto own = ns->by_name.find(name);
-    if (own != ns->by_name.end()) {
-        for (Declaration* d : own->second) {
-            if (!visible_in_tu(d, tu)) continue;
-            if (std::find(out.begin(), out.end(), d) == out.end())
-                out.push_back(d);
-        }
-    }
+    if (own != ns->by_name.end()) append_unseen(own->second, out, tu);
     for (const Scope* child : ns->inline_namespace_children) {
         if (child && (unnamed_too || !child->is_unnamed_namespace))
             append_named_inline_members(child, name, out, tu, unnamed_too);
