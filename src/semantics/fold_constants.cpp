@@ -245,6 +245,7 @@ FoldedValue eval_condition(const Node& e, int depth, const EvalCtx& ctx) {
 // below and `lower_for_fold` must agree on what "a constant object" is.
 const Node* constant_var_initializer(const Node& name);
 const Node* auto_constant_initializer(const Node& name);
+const Node* constant_function_pointer(const Node& name);
 bool integral_as_written(const Node& init, const EvalCtx& ctx);
 std::optional<IntKind> call_result_kind(const Node& expr, const EvalCtx& ctx);
 const Node* return_type_of_lambda(const Node& lambda);
@@ -3113,9 +3114,14 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                 Scope* body_scope = nullptr;
                 // #2711 — `([] { return 3; })()`: the parenthesized callee
                 // names the same function or closure.
-                while (callee->kind == NodeKind::ParenExpr && callee->children.size() == 1
-                       && callee->children[0])
+                // So do `(&f)(2)` and `(*f)(2)`.
+                while ((callee->kind == NodeKind::ParenExpr
+                        || (callee->kind == NodeKind::UnaryOp && (callee->punct_id == PunctuatorId::Amp
+                                                                  || callee->punct_id == PunctuatorId::Star)))
+                       && callee->children.size() == 1 && callee->children[0])
                     callee = callee->children[0].get();
+                // `fp(21)` with `constexpr int (*fp)(int) = twice;`
+                if (const Node* const init = constant_function_pointer(*callee)) callee = init;
                 // `l(2)` with `constexpr auto l = [](int x) { … };`
                 if (const Node* const init = auto_constant_initializer(*callee);
                     init && init->kind == NodeKind::LambdaExpr) callee = init;
@@ -8657,6 +8663,20 @@ const Node* auto_constant_initializer(const Node& name) {
         cur = init;
     }
     return nullptr;
+}
+
+// The function (or the lambda) that the constant pointer `name` points to, as its initializer names it.
+const Node* constant_function_pointer(const Node& name) {
+    if (name.kind != NodeKind::NameRef && name.kind != NodeKind::QualifiedName) return nullptr;
+    const Node* init = constant_var_initializer(name);
+    while (init && init->children.size() == 1 && init->children[0]
+           && (init->kind == NodeKind::ParenExpr || init->kind == NodeKind::InitList
+               || (init->kind == NodeKind::UnaryOp && init->punct_id == PunctuatorId::Amp))) init = init->children[0].get();
+    if (const Node* const closure = init ? auto_constant_initializer(*init) : nullptr) init = closure;
+    if (!init || init->kind == NodeKind::LambdaExpr) return init;
+    const Declaration* const d = init->kind == NodeKind::NameRef || init->kind == NodeKind::QualifiedName
+        ? constant_name_decl(*init) : nullptr;
+    return d && d->kind == DeclKind::Function ? init : nullptr;
 }
 
 // #1840 — an operator expression pinned to an operator FUNCTION is a

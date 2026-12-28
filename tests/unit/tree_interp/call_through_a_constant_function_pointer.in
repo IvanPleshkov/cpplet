@@ -1,0 +1,20 @@
+// `fp(21)` with `constexpr int (*fp)(int) = dbl;` is a constant: it had no value in a lambda, an array
+// bound or a template argument.
+constexpr int dbl(int a) { return a * 2; }
+constexpr int add(int a, int b) { return a + b; }
+constexpr unsigned long long inc(unsigned long long a) { return a + 1; }
+typedef int (*Fn)(int);
+constexpr Fn global = &dbl;
+struct Ops { static constexpr int (*op)(int, int) = add; };
+template <int (*F)(int)> struct Apply { static constexpr int v = F(4); };   // (was 0)
+template <int (*F)(int)> struct Applied { static constexpr int v = (*F)(4); static int get() { return F(4); } char a[F(4)]; };
+int main() {
+  constexpr int (*fp)(int) = dbl; constexpr int b = fp(21); auto l = [] { return b; }; if (l() != 42) return 50;
+  char a[global(3)]; if (sizeof(a) != 6) return 51; char c[Ops::op(3, 4)]; if (sizeof(c) != 7) return 52;
+  static_assert(fp(2) == 4); if (Apply<dbl>::v != 8) return 53;
+  if (Applied<dbl>::v != 8 || Applied<&dbl>::get() != 8 || sizeof(Applied<dbl>) != 8) return 57;
+  constexpr auto h = [](int x) { return x - 1; }; constexpr int (*hp)(int) = h;
+  char d[hp(6)]; if (sizeof(d) != 5) return 54;
+  constexpr unsigned long long (*ip)(unsigned long long) = {inc}; constexpr auto v = ip(~0ULL); if (v != 0) return 55; if (hp(3) != 2) return 56;
+  int (*vp)(int) = dbl; if (vp(b) != 84) return 58;
+  if constexpr (fp(1) == 2) return 42; else return 59; }
