@@ -1,0 +1,5 @@
+<unknown>:4:22: error: the function 'pong' is used before the return type of it is deduced
+<unknown>:8:32: error: the function 'back' is used before the return type of it is deduced
+<unknown>:16:29: error: the function 'itself' is used before the return type of it is deduced
+<unknown>:19:33: error: the function 'second' is used before the return type of it is deduced
+<unknown>:13:44: error: the function 'odd' is used before the return type of it is deduced

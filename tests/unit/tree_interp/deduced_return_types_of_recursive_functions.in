@@ -1,0 +1,31 @@
+// A `return` before the recursive call says the type: no circle.
+auto down(int n) {
+    if (n == 0) return 42;
+    return down(n - 1);
+}
+template <int N> auto steps() {
+    if constexpr (N == 0) return 42;
+    else return steps<N - 1>();
+}
+struct Shape {
+    template <class V> auto accept(V v) const { return v(*this); }
+};
+struct Visitor {
+    template <class S> auto operator()(const S&) const { return 42; }
+};
+auto one() { return 1; }
+auto two() { return one() + one(); }
+auto three() { return two() + one(); }
+
+int main() {
+    if (down(3) != 42) return 50;
+    if (steps<5>() != 42) return 51;
+    auto self = [](auto me, int n) {
+        if (n == 0) return 42;
+        return me(me, n - 1);
+    };
+    if (self(self, 4) != 42) return 52;
+    if (Shape().accept(Visitor()) != 42) return 53;
+    if (three() != 3) return 54;
+    return 42;
+}

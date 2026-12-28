@@ -1,0 +1,22 @@
+// Each of these functions needs the return type of the other one, or its own, to deduce its own
+// ([dcl.spec.auto.general]/11). They were accepted, and the calls took memory without end.
+auto pong();
+auto ping() { return pong(); }
+auto pong() { return ping(); }
+
+struct Member {
+    auto there(int n) { return back(n); }
+    auto back(int n) { return there(n) + 1; }
+};
+
+template <class T> auto odd(T n);
+template <class T> auto even(T n) { return odd(n); }
+template <class T> auto odd(T n) { return even(n); }
+
+auto itself(int n) { return itself(n); }
+
+decltype(auto) second();
+decltype(auto) first() { return second(); }
+decltype(auto) second() { return first(); }
+
+int main() { return ping() + Member().there(1) + even(1) + itself(1) + first(); }

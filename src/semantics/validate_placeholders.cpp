@@ -12,9 +12,11 @@
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -36,6 +38,7 @@ public:
         if (n.kind == NodeKind::FuncDef) {
             fn = &n;
             if (placeholder_return_without_value(n, st_, s, why)) report(*child_at(n, 0), std::move(why));
+            read_circle(n);
         } else if (n.kind == NodeKind::ClassDecl || n.kind == NodeKind::CtorDef || n.kind == NodeKind::DtorDef) {
             fn = nullptr;
         } else if (n.kind == NodeKind::VarDecl && n.children.size() >= 3 && n.children[0] && n.children[2]) {
@@ -60,7 +63,64 @@ public:
             if (c) read_classes(*c, s);
     }
 
+    // `auto f() { return g(); } auto g() { return f(); }`: the type of each needs that of
+    // the other ([dcl.spec.auto.general]/11), and at run time the calls never end. A circle
+    // that a condition can leave runs, and is not refused.
+    void read_circle(const Node& start) {
+        std::vector<const Node*> asked;
+        const Node* use = nullptr;
+        for (const Node* fn = &start; fn; ) {
+            if (std::find(in_circle_.begin(), in_circle_.end(), fn) != in_circle_.end()) return;
+            asked.push_back(fn);
+            const Node* const call = undeduced_call_of_first_return(*fn);
+            if (!use) use = call;
+            fn = call ? call->resolved_decl->ast_node : nullptr;
+            if (fn != &start) {
+                if (std::find(asked.begin(), asked.end(), fn) != asked.end()) return;
+                continue;
+            }
+            in_circle_.insert(in_circle_.end(), asked.begin(), asked.end());
+            report(*use, "the function '" + std::string(use->resolved_decl->name)
+                             + "' is used before the return type of it is deduced");
+            return;
+        }
+    }
+
 private:
+    std::vector<const Node*> in_circle_;
+
+    static bool is_undeduced(const Node& fn) {
+        return fn.kind == NodeKind::FuncDef && child_at(fn, 0) && type_has_auto_placeholder(*fn.children[0]);
+    }
+    static bool returns(const Node& n) {
+        if (n.kind == NodeKind::ReturnStmt) return true;
+        return n.kind != NodeKind::LambdaExpr && n.kind != NodeKind::ClassDecl
+            && std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return c && returns(*c); });
+    }
+    // The call that evaluating `e` always makes.
+    static const Node* undeduced_call(const Node& e) {
+        if (e.kind == NodeKind::LambdaExpr || e.kind == NodeKind::DecltypeExpr || e.kind == NodeKind::SizeofExpr
+            || e.kind == NodeKind::RequiresExpr) return nullptr;
+        if (e.kind == NodeKind::CallExpr && e.resolved_decl && e.resolved_decl->kind == DeclKind::Function
+            && e.resolved_decl->ast_node && is_undeduced(*e.resolved_decl->ast_node)) return &e;
+        const bool first_only = e.kind == NodeKind::TernaryExpr
+            || (e.kind == NodeKind::BinaryOp
+                && (e.punct_id == PunctuatorId::LogicalAnd || e.punct_id == PunctuatorId::LogicalOr));
+        for (const NodePtr& c : e.children) {
+            if (const Node* const found = c ? undeduced_call(*c) : nullptr) return found;
+            if (first_only) break;
+        }
+        return nullptr;
+    }
+    static const Node* undeduced_call_of_first_return(const Node& fn) {
+        const Node* const body = is_undeduced(fn) ? fn.children.back().get() : nullptr;
+        if (!body || body->kind != NodeKind::Block) return nullptr;
+        const auto ret = std::find_if(body->children.begin(), body->children.end(),
+                                      [](const NodePtr& c) { return c && returns(*c); });
+        return ret != body->children.end() && (*ret)->kind == NodeKind::ReturnStmt && child_at(**ret, 0)
+            ? undeduced_call(*(*ret)->children[0]) : nullptr;
+    }
+
     SymbolTable& st_;
     const InstanceRegistry& registry_;
     Diagnostics& diag_;
@@ -106,5 +166,8 @@ void validate_placeholders(SymbolTable& st, const InstanceRegistry& registry, Di
     placeholders.read(root, &st.root(), nullptr);
     placeholders.read_classes(root, &st.root());
     for (const auto& instance : registry.entries())
-        if (instance && !instance->pruned && instance->tree) placeholders.read_classes(*instance->tree, nullptr);
+        if (instance && !instance->pruned && instance->tree) {
+            placeholders.read_classes(*instance->tree, nullptr);
+            placeholders.read_circle(*instance->tree);
+        }
 }
