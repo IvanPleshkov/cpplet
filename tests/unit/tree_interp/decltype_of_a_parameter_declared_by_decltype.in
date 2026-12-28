@@ -1,0 +1,25 @@
+// `decltype(y)` names a parameter that is itself declared `decltype(x)`, or over it.
+template <class T> int three(T x, decltype(x) y, decltype(y) z) { return x + y + z + (int)sizeof z; }
+template <class T> int four(T x, decltype(x) y, decltype(y) z, decltype(z)* w) { return x + y + z + *w; }
+template <class T> int by_reference(T x, decltype(x) y, decltype(y)& z) { return z += x + y; }
+template <class T> int of_a_sum(T x, decltype(x) y, decltype(y + 1L) z) { return x + y + (int)z + (int)sizeof(z) - (int)sizeof(long); }
+template <class T> int which(T x, decltype(x) y, decltype(y) z) { return 1; }
+template <class T> int which(T x, decltype(x) y, const char* z) { return 2; }
+template <class T> int asks(T x, decltype(x) y) requires(sizeof(y) == sizeof(int)) { return 3; }
+template <class T> int asks(T x, decltype(x) y) requires(sizeof(y) == 1) { return 4; }
+int invented(auto x, decltype(x) y, decltype(y) z) { return x + y + z; }
+
+int main() {
+    if (three(10, 12, 16) != 42) return 50;
+    int six = 6;
+    if (four(10, 12, 14, &six) != 42) return 51;
+    if (by_reference(20, 16, six) != 42 || six != 42) return 52;
+    if (of_a_sum(10, 12, 20) != 42) return 53;
+    if (which(1, 2, 3) != 1 || which(1, 2, "c") != 2) return 54;
+    if (asks(1, 2) != 3 || asks('a', 2) != 4) return 55;
+    if (invented(10, 12, 20) != 42) return 56;
+    auto lambda = [](auto x, decltype(x) y, decltype(y) z) { return x + y + z; };
+    if (lambda(10, 12, 20) != 42) return 57;
+    if (three('a', 1, 2) != 'a' + 4) return 58;
+    return 42;
+}

@@ -23,6 +23,7 @@
 #include "semantics/object_class.h"
 #include "semantics/operand_validity.h"
 #include "semantics/overload.h"
+#include "semantics/overload_internal.h"
 
 #include <cstring>
 #include <algorithm>
@@ -4870,9 +4871,14 @@ const Scope* parameter_scope_of_atom(const Node& atom, const SubstitutionMap& ma
             && d->ast_node->kind == NodeKind::ParamDecl && !d->ast_node->is_pack
             && seen.insert(d).second) {
             const NodePtr type = infer_type(pinned ? *pinned : n, st, nullptr);
+            if (type) visit(*type);   // `decltype(x) y`: `x` first
             SubstitutionResult sub = type ? substitute(*type, mapping, packs, st.target_info())
                                           : SubstitutionResult{};
             if (sub.ok && sub.tree) {
+                if (params) {
+                    pin_parameters(*sub.tree, *params);
+                    overload_internal::name_decltypes(sub.tree, st, params);
+                }
                 if (!params)
                     params = st.make_scope(ScopeKind::Function, const_cast<Scope*>(scope), &atom);
                 st.make_declaration(n.text, DeclKind::Variable, params, d->ast_node)
