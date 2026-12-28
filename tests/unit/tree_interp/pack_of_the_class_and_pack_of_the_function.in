@@ -1,0 +1,32 @@
+// #3323 — `(g<Bs>(us) + ...)` in a member template of `struct D : Bs...`: `Bs` is known with the class, `us` with
+// the call. The expansion waits for both.
+struct A { int a = 0; A() = default; A(int k) : a(k) {} };
+struct B { int b = 0; B() = default; B(int k) : b(k) {} };
+template <class T> int g(int x) { return (int)sizeof(T) * 0 + x; }
+template <class T, class U> struct Pair { T t; U u; };
+template <class... Bs> struct D : Bs... {
+    template <class... Us> int f(Us... us) { return (g<Bs>(us) + ... + 0); }
+    template <class... Us> void h(Us... us) { ((static_cast<Bs&>(*this) = Bs(us)), ...); }
+    template <class... Us> int k(Us... us) { int arr[] = {g<Bs>(us)...}; return arr[0] * 10 + arr[1]; }
+    template <class... Us> int s() { return (int)sizeof...(Us) + (0 + ... + (int)sizeof(Pair<Bs, Us>)); }
+};
+template <class... Bs> struct D5 : Bs... { template <class... Us> D5(char, Us... us) : Bs(us)... {} };
+template <class... Bs> struct D6 : Bs... { template <class... Us> D6(Us&&... us) : Bs(static_cast<Us&&>(us))... {} };
+template <class... Bs> struct D7 : Bs... { D7(const Bs&... us) : Bs(us)... {} };
+
+int main() {
+    D<A, B> d;
+    if (d.f(1, 2) != 3) return 50;
+    d.h(3, 4);
+    if (d.a != 3 || d.b != 4) return 51;
+    if (d.k(1, 2) != 12) return 52;
+    if (d.s<int, char>() != 2 + (int)(sizeof(Pair<A, int>) + sizeof(Pair<B, char>))) return 53;
+    // the initializers of the bases
+    D5<A, B> d5('c', 1, 2);
+    if (d5.a != 1 || d5.b != 2) return 54;
+    D6<A, B> d6(1, 2);
+    if (d6.a != 1 || d6.b != 2) return 55;
+    D7<A, B> d7(1, 2);
+    if (d7.a != 1 || d7.b != 2) return 56;
+    return 42;
+}

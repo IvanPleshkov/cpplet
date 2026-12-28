@@ -132,14 +132,10 @@ bool has_unbound_pack(const Node& n, const SubstitutionMap& mapping,
     return false;
 }
 
-// Does a pattern name a pack without a value yet, outside a nested expansion? A template parameter pack, or a
-// function parameter pack: `static_cast<A>(u)...` in a member template with the parameter `U... u`.
+// Does a pattern name a pack without a value yet, outside a nested expansion?
 bool names_unbound_pack(const Node& n, const SubstitutionMap& mapping, const SubstitutionPackMap& packs) {
     if (n.kind == NodeKind::PackExpansion || n.kind == NodeKind::FoldExpr || n.kind == NodeKind::SizeofPack) return false;
-    if (n.kind == NodeKind::NameRef && !mapping.count(n.text) && !packs.count(n.text)) {
-        const Node* const declared = n.resolved_decl ? n.resolved_decl->ast_node : nullptr;
-        if (n.is_parameter_pack_ref || (declared && declared->kind == NodeKind::ParamDecl && declared->is_pack)) return true;
-    }
+    if (n.kind == NodeKind::NameRef) return has_unbound_pack(n, mapping, packs, true);
     return std::any_of(n.children.begin(), n.children.end(),
                        [&](const NodePtr& c) { return c && names_unbound_pack(*c, mapping, packs); });
 }

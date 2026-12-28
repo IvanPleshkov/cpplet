@@ -1,0 +1,25 @@
+// #1349 — `const int (&...a)[Ns]`: a parameter pack whose declarator is in parentheses. Each `Ns` comes from the
+// bound of one argument.
+template <int... Ns> int f(const int (&...a)[Ns]) { return (Ns + ... + 0) + (a[0] + ...); }
+template <class T, unsigned... Ns> int g(T (&...a)[Ns]) { return (int)(Ns + ... + 0) + (int)sizeof...(a); }
+template <int... Ns> int h(int (*...a)[Ns]) { return (Ns + ... + 0) + (int)sizeof...(a); }
+template <class... Ts> int k(Ts (&...a)[2]) { return ((int)sizeof(Ts) + ... + 0) + (int)(a[1] + ...); }
+// the parameter types of a function
+struct C { int m(int, char, long long) { return 1; } };
+void fn(int, char) {}
+template <class T, class... Ts> int p(void (*)(Ts...)) { return 40 + (int)sizeof...(Ts); }
+template <class R, class K, class... Ts> int q(R (K::*)(Ts...)) { return sizeof...(Ts); }
+template <class R, class... Ts> int r(R (&)(Ts...)) { return sizeof...(Ts); }
+
+int main() {
+    int a[2]{1, 5}, b[3]{2};
+    if (f(a, b) != 8) return 50;
+    if (g(a, b) != 7) return 51;
+    if (h(&a, &b) != 7) return 52;
+    char c[2]{'\1', '\2'};
+    if (k(a, c) != (int)sizeof(int) + 1 + 7) return 53;
+    if (p<int>(&fn) != 42 || p<int>(fn) != 42) return 54;
+    if (q(&C::m) != 3) return 55;
+    if (r(fn) != 2) return 56;
+    return 42;
+}

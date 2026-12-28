@@ -34,6 +34,7 @@ struct Declarator {
     std::vector<Step> steps;
     const Node* name = nullptr;
     bool grouped = false;
+    const Node* ellipsis = nullptr;     // `(&...a)`: a parameter pack
 };
 
 // Scratch windows over a parent's children. The rule builds and drops
@@ -82,6 +83,8 @@ bool decode(const Nodes& ns, std::size_t& at, Declarator& out, int depth,
         prefix.push_back(step);
     }
     Declarator inner;
+    if (depth > 0 && !prefix.empty() && at < ns.size() && is_punct(ns[at], PunctuatorId::Ellipsis))
+        inner.ellipsis = ns[at++];
     if (at < ns.size() && (ns[at]->kind == NodeKind::NameRef
                            || ns[at]->kind == NodeKind::QualifiedName
                            || ns[at]->kind == NodeKind::TemplateId)) {
@@ -148,6 +151,7 @@ bool decode(const Nodes& ns, std::size_t& at, Declarator& out, int depth,
     if (prefix.empty() && suffix.empty() && !inner.name && !inner.grouped) return false;
     out.name = inner.name;
     out.grouped = inner.grouped;
+    out.ellipsis = inner.ellipsis;
     out.steps.insert(out.steps.end(), prefix.begin(), prefix.end());
     out.steps.insert(out.steps.end(), suffix.rbegin(), suffix.rend());
     out.steps.insert(out.steps.end(), inner.steps.begin(), inner.steps.end());
@@ -466,6 +470,8 @@ public:
         const bool template_parameter = angle::starts_template_parameter(p, i);
         const bool param_context = (p.kind == NodeKind::ParenGroup && p.is_pack)
             || template_parameter;
+        // #1349 — `T (&...a)[N]` declares a function parameter pack, and nothing else.
+        if (d.ellipsis && (template_parameter || !param_context)) return {};
         if (d.name) {
             // `template <> int (*v<int>)(int) = f;`: a specialization, which no function has inside.
             if (d.name->kind == NodeKind::TemplateId
@@ -525,6 +531,14 @@ public:
         }
         RuleResult r;
         r.consumed = indices[count - 1] + 1 - i;
+        if (d.ellipsis) {
+            auto pack = fresh(NodeKind::ParamDecl, *base, *ns[count - 1]);
+            pack->is_pack = true;
+            pack->children.push_back(std::move(type));
+            if (d.name) pack->children.push_back(deep_copy(*d.name));
+            r.replacement = std::move(pack);
+            return r;
+        }
         if (d.name && type->kind == NodeKind::FunctionType) {
             const bool body = term && (term->kind == NodeKind::Block || term->kind == NodeKind::TryStmt);
             if (!body && !is_punct(term, PunctuatorId::Semicolon)) return {};
