@@ -208,6 +208,38 @@ bool never_follows_declarator(const Node* n) {
 // siblings before this rule existed; both the direct and the
 // pack-expanded form `int(static_cast<int&&>(args)...)` ship in
 // std headers' `construct_at` / `emplace_back` bodies.
+// `(void(), 42)`, `(f(), void(), x)`: does the `void()` at `i` stand in a list with a value? Then it is no
+// parameter `void (*)()` of a function; the arguments of a template stand behind an open `<`.
+bool void_between_values(const Node& p, std::size_t i) {
+    const Node* const front = peek_prev_alive(p, i);
+    const Node* const behind = peek(p, i, 2);
+    const auto ends = [](const Node* n) {
+        return !n || is_punct(n, PunctuatorId::Comma) || is_punct(n, PunctuatorId::Semicolon);
+    };
+    if (p.kind != NodeKind::ParenGroup || p.is_pack || (!front && !behind) || !ends(front) || !ends(behind)
+        || angle::find_enclosing_angle(p, i, angle::kBackFuncCallDeclarator).found) return false;
+    const auto value = [](const Node& n) {
+        switch (n.kind) {
+            case NodeKind::IntegerLit: case NodeKind::FloatLit: case NodeKind::StringLit: case NodeKind::CharLit:
+            case NodeKind::BoolLit: case NodeKind::NullPtrLit: case NodeKind::UnaryOp: case NodeKind::PostfixUnaryOp:
+            case NodeKind::MemberAccess: case NodeKind::ParenExpr: return true;
+            case NodeKind::CallExpr: return !n.children.empty() && n.children[0]
+                && n.children[0]->kind != NodeKind::BuiltinType;   // `int(x)` may be a parameter
+            case NodeKind::BinaryOp: return n.punct_id != PunctuatorId::Star && n.punct_id != PunctuatorId::Amp
+                && n.punct_id != PunctuatorId::LogicalAnd && n.punct_id != PunctuatorId::Assign;
+            default: return false;
+        }
+    };
+    bool at_begin = true;
+    for (const auto& c : p.children) {
+        if (!c) continue;
+        if (at_begin && value(*c)) return true;
+        at_begin = is_punct(c.get(), PunctuatorId::Comma) || is_punct(c.get(), PunctuatorId::Semicolon)
+            || c->kind == NodeKind::ExprStmt;   // of `for (…; i < 2; ++i, void())`
+    }
+    return false;
+}
+
 class BuiltinFunctionalCastRule : public Rule {
 public:
     std::string_view name() const override { return "builtin-functional-cast"; }
@@ -331,7 +363,8 @@ public:
             && (is_punct(in_front, PunctuatorId::Question)
                 || is_punct(in_front, PunctuatorId::Colon)
                 || (is_punct(in_front, PunctuatorId::Comma) && p.kind == NodeKind::Block
-                    && !angle::find_enclosing_angle(p, i, angle::kBackFuncCallDeclarator).found))) {
+                    && !angle::find_enclosing_angle(p, i, angle::kBackFuncCallDeclarator).found)
+                || (type_node->keyword_id == KeywordId::Void && void_between_values(p, i)))) {
             void_statement = true;
         }
         if (!is_decltype && type_node->keyword_id == KeywordId::Void
