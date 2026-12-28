@@ -1,0 +1,29 @@
+// lookup of a name that is a template in one class and something else in another
+template<class T> inline constexpr bool sv = sizeof(T) == 4;
+struct Other { class iterator { public: int v; }; iterator i; int count = 3; };
+struct Base { int count = 1; };
+template<class V, class P> struct J : Base {
+    template<bool C> struct iterator { int v; constexpr iterator(int x) : v(x + (C ? 10 : 0)) {} };
+    template<int N> static int size(int x) { return N + x; }
+    int begin() { return iterator<sv<V> && sv<P>>(1).v; }
+    int second() { return iterator<sv<V> && sizeof(P) == 1>(1).v; }
+    struct Inner : Base { int f(int x) { return count < x && x > (2); } };
+    struct Free { int f() { return iterator<sv<V> && sv<P>>(2).v; } };
+};
+struct Sizes { int size; template<int N> static int count(int x) { return N * x; }
+    int g(int size) { return size < 3 && 4 > (size); }
+    int h() { return count<2 && 1>(5); }
+    int k(int count) { int iterator = 1; return count < 2 && iterator > (0); } };
+int main() {
+    J<int, int> j;
+    if (j.begin() != 11) return 50;
+    if (j.second() != 1) return 51;
+    if (J<int, int>::Inner().f(5) != 1) return 52;
+    if (J<int, int>::Free().f() != 12) return 53;
+    Sizes s{};
+    if (s.g(2) != 1) return 54;
+    if (s.h() != 5) return 55;
+    if (s.k(1) != 1) return 56;
+    if (j.size<3>(4) != 7) return 57;
+    return 42;
+}

@@ -168,6 +168,14 @@ private:
 
     bool is_class_brace(std::size_t o) const { return class_key_of(o) != kNone; }
 
+    // `struct S { constexpr S(int); };`: the name at `i` is a constructor's, which no lookup finds as a function.
+    bool names_class_around(std::size_t i) const {
+        const std::size_t key = open_[i] == kNone ? kNone : class_key_of(open_[i]);
+        if (key == kNone) return false;
+        const Node* name = at(after_attributes(key + 1));
+        return is_id(name) && name->text == at(i)->text;
+    }
+
     // Is a name declared in the braces at `o` a member of a class? An
     // enumerator belongs to what is around `enum { … }`.
     bool declares_members(std::size_t o) const {
@@ -308,7 +316,7 @@ private:
                                         || is_punct(at(name + 1), PunctuatorId::Greater)
                                         || is_punct(at(name + 1), PunctuatorId::Assign)
                                         || is_id(at(name + 1)))) {
-                    declared_by_template_.insert(name);
+                    note_exact(name);
                     not_variables_.insert(at(name)->text);
                     class_head = false;
                 }
@@ -355,10 +363,15 @@ private:
         }
     }
 
+    void note_exact(std::size_t name) {
+        if (declared_by_template_.insert(name).second && open_[name] != kNone)
+            nested_templates_[at(name)->text].push_back(open_[name]);
+    }
+
     void note_declarator(std::size_t name, std::size_t end, bool alias, bool class_head) {
         if (name == kNone || name + 1 != end
             || is_punct(before(name), PunctuatorId::ScopeResolution)) return;
-        declared_by_template_.insert(name);
+        note_exact(name);
         if (alias || is_punct(at(end), PunctuatorId::LeftParen)
             || is_punct(at(end), PunctuatorId::Colon))
             not_variables_.insert(at(name)->text);
@@ -433,6 +446,7 @@ private:
         }
         const bool calls = is_punct(next, PunctuatorId::LeftParen)
             || is_punct(next, PunctuatorId::LeftBrace);
+        if (is_punct(next, PunctuatorId::LeftParen) && names_class_around(i)) return false;
         if (is_id(prev)) return true;
         // `const int constexpr x = 3;`: the specifiers stand in any order.
         if (is_type_keyword(prev) || is_kw(prev, KeywordId::Const)
@@ -792,6 +806,33 @@ private:
         return in_class && may_name_class_member(i);
     }
 
+    // Is the plain name at `i` a template that a class around it declares? A member of the class hides those of its
+    // bases and what is outside. Whatever may declare the name between the two leaves it open.
+    bool names_template_of_own_class(std::size_t i) const {
+        const auto declared = nested_templates_.find(at(i)->text);
+        if (declared == nested_templates_.end() || is_punct(before(i), PunctuatorId::ScopeResolution)) return false;
+        const std::vector<Declared>& others = others_.find(at(i)->text)->second;
+        const auto other_in = [&](std::size_t bracket) {
+            return std::any_of(others.begin(), others.end(), [&](const Declared& d) { return open_[d.at] == bracket; });
+        };
+        for (std::size_t o = open_[i]; o != kNone; o = open_[o]) {
+            if (other_in(o)) return false;
+            if (!is_punct(at(o), PunctuatorId::LeftBrace)) continue;
+            if (names_again(o, i)) return false;
+            const std::size_t key = class_key_of(o);
+            if (key == kNone) {
+                if (is_namespace_brace(o)) return false;
+                const std::size_t group = brace_at(o).group;
+                if (group != kNone && other_in(group)) return false;
+                continue;
+            }
+            if (std::find(declared->second.begin(), declared->second.end(), o) != declared->second.end()) return true;
+            for (std::size_t k = key; k < o; ++k)
+                if (is_punct(at(k), PunctuatorId::Colon)) return false;   // a base may have the name
+        }
+        return false;
+    }
+
     // Which names stand in front of a `::`: `namespace n {`, `namespace m = n;`,
     // `struct S`, `using S = …`, `template <class S>`.
     void note_scope_name(std::size_t i) {
@@ -968,6 +1009,7 @@ private:
             // The class of a dependent object may be declared further down.
             if (maybe_member && something_else_in_a_class(head->text)) return Role::Unknown;
             if (tmpl && !something_else_found(i - 1)) return Role::Opener;
+            if (tmpl && !maybe_member && names_template_of_own_class(i - 1)) return Role::Opener;
             if (tmpl && other && !maybe_member
                 && !is_punct(left, PunctuatorId::ScopeResolution)
                 && (hidden_by_local(i - 1) || names_variable_of_the_file(i - 1)))
@@ -1106,6 +1148,8 @@ private:
     // Names of variable templates and concepts; of any other template.
     std::unordered_set<std::string_view> variables_, not_variables_;
     std::unordered_set<std::size_t> declared_by_template_, template_parameters_;
+    // The brackets where the templates of a name are declared, those of the file left out.
+    std::unordered_map<std::string_view, std::vector<std::size_t>> nested_templates_;
     std::unordered_set<std::string_view> namespaces_, classes_;   // see `note_scope_name`
     std::unordered_map<std::string_view, std::vector<Declared>> others_;
 };
