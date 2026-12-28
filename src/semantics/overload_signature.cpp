@@ -2923,7 +2923,8 @@ bool member_of_class_pattern(const Declaration& tmpl) {
 const Declaration* materialise_pick(PickResult& pick,
                                      SymbolTable& st,
                                      InstanceRegistry& registry,
-                                     Diagnostics& diagnostics) {
+                                     Diagnostics& diagnostics,
+                                     const Scope* scope) {
     if (pick.concrete) return pick.concrete;
     // time7 — an instantiation is no operator site's business.
     OperandTypeMemoSuspend operand_memo_off;
@@ -2941,7 +2942,7 @@ const Declaration* materialise_pick(PickResult& pick,
         if (request_key_is_dependent(pick.template_mapping,
                                      pick.template_pack_mapping)
             || member_of_class_pattern(*pick.template_decl)
-            || semantics::type_argument_is_class_pattern(*pick.template_decl->template_decl_node, pick.template_mapping)) {
+            || semantics::type_argument_is_class_pattern(*pick.template_decl->template_decl_node, pick.template_mapping, scope)) {
             return nullptr;
         }
         complete_deduced_arguments(pick.template_mapping, pick.template_pack_mapping,
@@ -3090,7 +3091,8 @@ const Declaration* materialise_pick_with_outer(
     const Declaration* outer_class_inst,
     SymbolTable& st,
     InstanceRegistry& registry,
-    Diagnostics& diagnostics) {
+    Diagnostics& diagnostics,
+    const Scope* scope) {
     if (pick.concrete) return pick.concrete;
     if (pick.template_decl && pick.template_decl->template_decl_node) {
         // #2127 — the outer of a member template is the instance that
@@ -3116,7 +3118,7 @@ const Declaration* materialise_pick_with_outer(
         if (request_key_is_dependent(pick.template_mapping,
                                      pick.template_pack_mapping)
             || (!outer_class_inst && member_of_class_pattern(*pick.template_decl))
-            || semantics::type_argument_is_class_pattern(*pick.template_decl->template_decl_node, pick.template_mapping)) {
+            || semantics::type_argument_is_class_pattern(*pick.template_decl->template_decl_node, pick.template_mapping, scope)) {
             return nullptr;
         }
         complete_deduced_arguments(pick.template_mapping, pick.template_pack_mapping,

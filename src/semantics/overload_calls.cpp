@@ -914,8 +914,8 @@ void resolve_callee(SymbolTable& st,
     }
     const Declaration* picked = signature_only ? signature_only : cb135_outer_class_inst
         ? materialise_pick_with_outer(pick, cb135_outer_class_inst,
-                                       st, registry, diagnostics)
-        : materialise_pick(pick, st, registry, diagnostics);
+                                       st, registry, diagnostics, scope)
+        : materialise_pick(pick, st, registry, diagnostics, scope);
     // C8 / P2573 — the "call to deleted function" diagnostic is
     // emitted at IR-lower time (see `lower_call.cpp`), where every
     // call shape (single-overload direct, multi-overload picker,
@@ -3069,8 +3069,8 @@ void resolve_member_call(SymbolTable& st,
     }
     const Declaration* picked = outer_class_inst
         ? materialise_pick_with_outer(pick, outer_class_inst,
-                                       st, registry, diagnostics)
-        : materialise_pick(pick, st, registry, diagnostics);
+                                       st, registry, diagnostics, scope)
+        : materialise_pick(pick, st, registry, diagnostics, scope);
     if (picked) {
         // For the CB-138 TemplateId-method shape, pin on both the
         // outer TemplateId (so binding-pass picks it up via

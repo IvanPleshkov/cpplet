@@ -284,8 +284,8 @@ static bool resolve_object_expression_call(SymbolTable& st,
         : nullptr;
     const Declaration* picked = outer
         ? materialise_pick_with_outer(pick, outer, st, registry,
-                                      diagnostics)
-        : materialise_pick(pick, st, registry, diagnostics);
+                                      diagnostics, scope)
+        : materialise_pick(pick, st, registry, diagnostics, scope);
     if (picked) node.resolved_decl = picked;
     return true;
 }

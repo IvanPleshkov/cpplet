@@ -733,16 +733,19 @@ int rank_template_candidate(const Declaration& cand,
                              bool* constraint_undecided = nullptr,
                              bool* constraint_failure = nullptr,
                              bool* substitution_fails = nullptr);
+// `scope`: where the call stands.
 const Declaration* materialise_pick(PickResult& pick,
                                      SymbolTable& st,
                                      InstanceRegistry& registry,
-                                     Diagnostics& diagnostics);
+                                     Diagnostics& diagnostics,
+                                     const Scope* scope);
 const Declaration* materialise_pick_with_outer(
     PickResult& pick,
     const Declaration* outer_class_inst,
     SymbolTable& st,
     InstanceRegistry& registry,
-    Diagnostics& diagnostics);
+    Diagnostics& diagnostics,
+    const Scope* scope);
 std::vector<const Declaration*> drop_templates(
     const std::vector<const Declaration*>& in);
 

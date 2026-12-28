@@ -10,6 +10,7 @@
 class InstanceRegistry;
 class SymbolTable;
 struct Declaration;
+struct Scope;
 struct SpecMatch;
 
 struct EnclosingInstance;   // specialize.h
@@ -97,9 +98,10 @@ bool constant_of_dependent_value(const Node& name);
 // `U::k`, `U*`, `W<U>` in `template <class T> struct U`: the injected-class-name is that of an
 // instance, which has `U<int>` for it ([temp.local]/1). Asks for the node around the name.
 bool names_class_pattern(const Node& n);
-// The same of an argument list: `f<U>()` in that class, with a type parameter of `f`.
+// The same of an argument list: `f<U>()` with a type parameter of `f`, where `scope` is in the class `U`. In a class
+// derived from `U<int>` the name is that of the base.
 bool type_argument_is_class_pattern(const Node& template_decl,
-                                    const std::unordered_map<std::string_view, const Node*>& arguments);
+                                    const std::unordered_map<std::string_view, const Node*>& arguments, const Scope* scope);
 // Is there a class in `n` that only an instance names: `S<U::k + 1>`?
 bool holds_class_pattern(const Node& n);
 

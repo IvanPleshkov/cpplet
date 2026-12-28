@@ -1830,14 +1830,17 @@ std::int64_t listed_enumerator_sizeof(const Node& n, const EvalCtx& ctx,
 // `Fib<40>::value`, whose initializer names two earlier ones, folded each of
 // them again at every use: 2^n reads.
 //
-// An integer or a `bool` is final, as in `EnumListMemo` above. "No value" is
+// An integer or a `bool` is final, as in `EnumListMemo` above; one that was read
+// with a query for sizes or calls is no answer for a read that has none. "No value" is
 // not: the tree may still be unfinished, and the reads below stop at
 // `kMaxNameFoldDepth`. It is kept for the outermost read that gave it
 // (nothing changes the tree in between), for the same two queries, and for a
 // use at the same depth or deeper, which could not have got further.
 struct ConstantReadMemo {
     NodeKey type;                  // what the value was converted to
-    FoldedValue value;
+    FoldedValue value{};
+    bool with_sizes = false;       // the queries that the value was read with
+    bool with_definitions = false;
     std::uint64_t none_read = 0;   // the outermost read that gave no value
     int none_depth = 0;
     const void* sizes = nullptr;
@@ -1867,7 +1870,8 @@ FoldedValue read_integral_constant(const Node& type, const Node& init,
     const void* const definitions = ctx.selected_definition;
     if (const auto it = memo.find(key); it != memo.end() && it->second.type == type_key) {
         const ConstantReadMemo& m = it->second;
-        if (m.value.kind != FoldedValue::None) return m.value;
+        if (m.value.kind != FoldedValue::None && (sizes || !m.with_sizes)
+            && (definitions || !m.with_definitions)) return m.value;
         if (g_constant_read_nesting > 0 && m.none_read == g_constant_outer_read
             && depth >= m.none_depth && m.sizes == sizes && m.definitions == definitions) return {};
     }
@@ -1882,7 +1886,18 @@ FoldedValue read_integral_constant(const Node& type, const Node& init,
         Nest nest;
         v = read_integral_constant_anew(type, init, depth, ctx, written_in);
     }
-    memo.insert_or_assign(key, ConstantReadMemo{type_key, v, read, depth, sizes, definitions});
+    ConstantReadMemo& m = memo.try_emplace(key, ConstantReadMemo{type_key}).first->second;
+    if (!(m.type == type_key)) m = ConstantReadMemo{type_key};
+    if (v.kind != FoldedValue::None) {
+        m.value = v;
+        m.with_sizes = sizes;
+        m.with_definitions = definitions;
+    } else {
+        m.none_read = read;
+        m.none_depth = depth;
+        m.sizes = sizes;
+        m.definitions = definitions;
+    }
     return v;
 }
 

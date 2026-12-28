@@ -1070,9 +1070,9 @@ const Declaration* try_member_operator(SymbolTable& st,
         const Declaration* outer_inst = tid_inst;
         if (outer_inst) {
             return materialise_pick_with_outer(pick, outer_inst, st,
-                                                  *registry, *diagnostics);
+                                                  *registry, *diagnostics, scope);
         }
-        return materialise_pick(pick, st, *registry, *diagnostics);
+        return materialise_pick(pick, st, *registry, *diagnostics, scope);
     }
     return nullptr;
 }
@@ -2088,7 +2088,7 @@ static const Declaration* better_free_operator_ranked(
     }
     const auto selected = [&]() -> const Declaration* {
         if (pick.concrete) return pick.concrete;
-        const Declaration* instance = materialise_pick(pick, st, registry, diagnostics);
+        const Declaration* instance = materialise_pick(pick, st, registry, diagnostics, scope);
         operand_type_memo_invalidate();
         return instance;
     };
@@ -2821,7 +2821,7 @@ void resolve_operator(SymbolTable& st,
         if (!rc.found) return nullptr;
         if (rc.member) return rc.member;
         const Declaration* d =
-            materialise_pick(rc.pick, st, registry, diagnostics);
+            materialise_pick(rc.pick, st, registry, diagnostics, scope);
         operand_type_memo_invalidate();
         return d;
     };
@@ -3516,7 +3516,7 @@ void resolve_operator(SymbolTable& st,
         return;
     }
     const Declaration* main_picked =
-        materialise_pick(pick, st, registry, diagnostics);
+        materialise_pick(pick, st, registry, diagnostics, scope);
     operand_type_memo_invalidate();
     if (const Declaration* picked = main_picked) {
         op_node.resolved_decl = picked;
@@ -3810,7 +3810,7 @@ void resolve_udl(SymbolTable& st, InstanceRegistry& registry, Diagnostics& diagn
                 // parameter spelling; that cannot invalidate this protocol.
                 if (protocol == NumericLiteralProtocol::Raw && candidates->size() == 1
                     && !pick.concrete) pick.concrete = candidates->front();
-                lit.resolved_decl = materialise_pick(pick, st, registry, diagnostics);
+                lit.resolved_decl = materialise_pick(pick, st, registry, diagnostics, scope);
                 operand_type_memo_invalidate();
             }
         }
