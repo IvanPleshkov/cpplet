@@ -1,0 +1,117 @@
+// #3441: a comparison = default is deleted where a member or a base cannot be compared,
+// and no requirement holds that asks for it.
+#include <compare>
+#include <concepts>
+#include <type_traits>
+#include <vector>
+#include <optional>
+
+// 50: a class
+namespace a {
+struct R { int a; };
+struct V { R r; bool operator==(const V&) const = default; }; struct V2 { int r; bool operator==(const V2&) const = default; };
+int run() { return !std::equality_comparable<V> && std::equality_comparable<V2> ? 42 : 50; }
+}
+
+// 51: a class template
+namespace b {
+struct R { int a; };
+template <class T> struct W { T t; bool operator==(const W&) const = default; };
+int run() { return std::equality_comparable<W<int>> && !std::equality_comparable<W<R>> ? 42 : 50; }
+}
+
+// 52: <=>, and the == that comes with it
+namespace c {
+struct R { int a; };
+template <class T> struct W { T t; auto operator<=>(const W&) const = default; };
+int run() { if (!std::three_way_comparable<W<int>>) return 50; if (std::three_way_comparable<W<R>>) return 51; if (std::totally_ordered<W<R>>) return 52; if (std::equality_comparable<W<R>>) return 53; return std::totally_ordered<W<int>> ? 42 : 54; }
+}
+
+// 53: members of members, bases, arrays
+namespace d {
+struct R { int a; };
+template <class T> struct W { T t; bool operator==(const W&) const = default; };
+template <class T> struct D : T { bool operator==(const D&) const = default; };
+template <class T> struct A { T t[3]; bool operator==(const A&) const = default; };
+int run() { if (!std::equality_comparable<W<W<int>>>) return 50; if (std::equality_comparable<W<W<R>>>) return 51; if (std::equality_comparable<D<R>>) return 52; if (!std::equality_comparable<D<W<int>>>) return 53; if (std::equality_comparable<A<R>>) return 54; return std::equality_comparable<A<int>> ? 42 : 55; }
+}
+
+// 54: friends
+namespace e {
+struct R { int a; };
+template <class T> struct W { T t; friend bool operator==(const W&, const W&) = default; };
+template <class T> struct X { T t; friend auto operator<=>(const X&, const X&) = default; };
+int run() { if (!std::equality_comparable<W<int>>) return 50; if (std::equality_comparable<W<R>>) return 51; if (std::three_way_comparable<X<R>>) return 52; return std::three_way_comparable<X<int>> ? 42 : 53; }
+}
+
+// 55: requires, void_t, a trailing return type
+namespace f {
+struct R { int a; };
+template <class T> struct W { T t; bool operator==(const W&) const = default; };
+template <class T> concept Eq = requires(const T& a) { a == a; }; template <class T> concept Ne = requires(const T& a) { a != a; };
+template <class T, class = void> struct has : std::false_type { };
+template <class T> struct has<T, std::void_t<decltype(std::declval<const T&>() == std::declval<const T&>())>> : std::true_type { };
+template <class T> auto g(const T& a, int) -> decltype(a == a) { return true; } template <class T> int g(const T&, long) { return 7; }
+int run() { if (!Eq<W<int>> || Eq<W<R>>) return 50; if (!Ne<W<int>> || Ne<W<R>>) return 51; if (!has<W<int>>::value || has<W<R>>::value) return 52; W<int> i{1}; W<R> r{{1}}; if (g(i, 0) != 1) return 53; return g(r, 0) == 7 ? 42 : 54; }
+}
+
+// 56: after the class was made
+namespace g {
+struct R { int a; };
+template <class T> struct W { T t; bool operator==(const W&) const = default; };
+W<R> made{{1}}; W<int> made2{1};
+int run() { return made.t.a == 1 && std::equality_comparable<W<int>> && !std::equality_comparable<W<R>> ? 42 : 50; }
+}
+
+// 57: private, not const, a conversion, a pointer, a reference
+namespace h {
+struct R { int a; };
+struct Pv { int x; private: bool operator==(const Pv&) const = default; };
+struct Nc { int x; bool operator==(const Nc&) { return true; } };
+struct Fr { int x; };
+bool operator==(const Fr&, const Fr&) { return true; }
+struct Cv { operator int() const { return 1; } }; struct Vd { }; void operator==(const Vd&, const Vd&) { }
+template <class T> struct W { T t; bool operator==(const W&) const = default; };
+int k;
+int run() { if (std::equality_comparable<W<Pv>>) return 50; if (std::equality_comparable<W<Nc>>) return 51; if (!std::equality_comparable<W<Fr>>) return 52; if (!std::equality_comparable<W<Cv>>) return 53; if (!std::equality_comparable<W<int*>>) return 54; if (std::equality_comparable<W<int&>>) return 55; return 42; }
+}
+
+// 58: a declared category
+namespace i {
+struct R { int a; };
+struct EL { int x; bool operator==(const EL&) const = default; bool operator<(const EL& o) const { return x < o.x; } };
+template <class T> struct W { T t; auto operator<=>(const W&) const = default; };
+template <class T> struct S { T t; std::strong_ordering operator<=>(const S&) const = default; };
+int run() { if (std::three_way_comparable<W<EL>>) return 50; if (!std::three_way_comparable<S<EL>>) return 51; if (std::three_way_comparable<S<R>>) return 52; return !std::equality_comparable<W<R>> && std::equality_comparable<W<EL>> ? 42 : 53; }
+}
+
+// 59: overloads with a requires-clause
+namespace j {
+struct R { int a; };
+template <class T> struct W { T t; bool operator==(const W&) const = default; };
+template <class T> int pick(const T&) requires std::equality_comparable<T> { return 1; } template <class T> int pick(const T&) { return 2; }
+int run() { W<R> r{{1}}; W<int> i{1}; W<std::vector<int>> v{{1, 2}}; W<std::optional<long>> o{3}; if (pick(r) != 2) return 50; if (pick(i) != 1) return 51; if (pick(v) != 1) return 52; return pick(o) == 1 ? 42 : 53; }
+}
+
+// 60: another operator beside the deleted one
+namespace k {
+struct R { int a; };
+template <class T> struct W { T t; constexpr W() = default; bool operator==(const W&) const = default; template <class U> bool operator==(const U&) const { return true; } };
+template <class A, class B> concept EqW = requires(const A& a, const B& b) { a == b; };
+int run() { return EqW<W<R>, int> && EqW<W<int>, W<int>> && !EqW<W<R>, W<R>> ? 42 : 50; }
+}
+
+int main() {
+    if (a::run() != 42) return 50;
+    if (b::run() != 42) return 51;
+    if (c::run() != 42) return 52;
+    if (d::run() != 42) return 53;
+    if (e::run() != 42) return 54;
+    if (f::run() != 42) return 55;
+    if (g::run() != 42) return 56;
+    if (h::run() != 42) return 57;
+    if (i::run() != 42) return 58;
+    if (j::run() != 42) return 59;
+    if (k::run() != 42) return 60;
+    return 42;
+}

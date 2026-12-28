@@ -1408,6 +1408,9 @@ namespace overload_internal {
 bool no_deduction_takes(const Declaration& d, const std::vector<const Node*>& args, const std::vector<NodePtr>& arg_types,
                         SymbolTable& st, const Scope* scope, bool members);
 bool decl_is_deleted(const Declaration* d);
+// Is `d`, a `==` or a `<=>` that its class defaults, deleted because a base or a member has none that can be
+// used ([class.compare.default])? One-sided: `false` is "no, or not known". Defined in overload_operators.cpp.
+bool defaulted_comparison_is_deleted(const Declaration& d, SymbolTable& st);
 bool deleted_or_inaccessible(const Declaration* d, const Scope* access_from,
                              const Declaration* naming, SymbolTable& st);
 

@@ -4,6 +4,9 @@
 
 #include "semantics/overload_internal.h"
 
+#include "semantics/aggregate.h"
+#include "semantics/operand_validity.h"
+
 // Punctuator → operator-function name. Returns empty for puncts
 // that aren't overloadable operators (matches the slice-8 operator-
 // name rule). Declared in overload.h (w118 r4: deduce_operators.cpp shares it).
@@ -1537,6 +1540,79 @@ static bool is_derived_from(const Declaration& d, const Declaration& from) {
     return is_derived_comparison(d) && from.ast_node && d.ast_node->tu_index == from.ast_node->tu_index
         && d.ast_node->start_loc.line == from.ast_node->start_loc.line
         && d.ast_node->start_loc.offset == from.ast_node->start_loc.offset;
+}
+
+namespace {
+
+// The class whose objects the member or friend `fn` compares.
+const Declaration* compared_class(const Declaration& d, SymbolTable& st) {
+    if (d.owning_scope && d.owning_scope->kind == ScopeKind::Class) return d.owning_scope->owning_decl;
+    const Node* const params = d.ast_node->children.size() > 2 ? d.ast_node->children[2].get() : nullptr;
+    const Node* const first = params && !params->children.empty() ? params->children[0].get() : nullptr;
+    return first && first->kind == NodeKind::ParamDecl && !first->children.empty()
+        ? class_decl_for_type(strip_cv_ref(*first->children[0]), st, d.owning_scope, st.instance_registry()) : nullptr;
+}
+
+}  // namespace
+
+bool overload_internal::defaulted_comparison_is_deleted(const Declaration& d, SymbolTable& st) {
+    const Node* const fn = d.ast_node;
+    const bool three_way = d.name == "operator<=>";
+    if (d.kind != DeclKind::Function || d.is_template || (!three_way && d.name != "operator==") || !fn
+        || fn->kind != NodeKind::FuncDef || fn->children.empty() || !fn->children.back()) return false;
+    // The body that derive_comparison_ops.cpp makes stands where the declaration starts.
+    const Node& made = *fn->children.back();
+    if (made.kind != NodeKind::Block || made.start_loc.offset != fn->start_loc.offset) return false;
+    const Declaration* const cls = compared_class(d, st);
+    const Scope* const body = cls && !cls->is_template && !cls->is_dependent ? class_scope_of(*cls) : nullptr;
+    if (!body || !cls->ast_node || cls->ast_node->kind != NodeKind::ClassDecl) return false;
+    static thread_local std::vector<const Declaration*> asked;   // `struct S { vector<S> v; … }`
+    if (std::find(asked.begin(), asked.end(), &d) != asked.end()) return false;
+    asked.push_back(&d);
+    struct Leave { ~Leave() { asked.pop_back(); } } leave;
+
+    // `auto` was replaced by a type that ends where the declaration does.
+    const Node& returned = *fn->children[0];
+    const bool category_given = three_way && returned.end_loc.offset != fn->end_loc.offset;
+    const auto refused = [&](PunctuatorId op, const Node& type) {
+        Node e;
+        e.kind = NodeKind::BinaryOp;
+        e.punct_id = op;
+        e.start_loc = fn->start_loc;
+        e.end_loc = fn->end_loc;
+        e.tu_index = fn->tu_index;
+        for (int i = 0; i < 2; ++i) e.children.push_back(declval_expression(type));
+        bool waits = false;
+        return choose_operator(e, st, body).ill_formed || expression_provably_selects_deleted(e, st, body, body)
+            || operands_provably_refused(e, st, body, body, nullptr, waits);
+    };
+    const auto not_comparable = [&](const Node& written) {
+        const Node* type = &written;
+        for (;;) {
+            type = peel_type_alias_chain(ast_helpers::peel_cv(type), st, body, st.instance_registry());
+            if (!type || type->kind != NodeKind::ArrayType || type->children.empty()) break;
+            type = type->children[0].get();
+        }
+        if (!type || tree_has_dependent_name_ref(*type)) return false;
+        if (type->kind == NodeKind::ReferenceType) return true;
+        auto operand = std::make_unique<Node>();
+        operand->kind = NodeKind::ReferenceType;
+        operand->punct_id = PunctuatorId::Amp;
+        auto constant = std::make_unique<Node>();
+        constant->kind = NodeKind::QualifiedType;
+        constant->keyword_id = KeywordId::Const;
+        constant->children.push_back(deep_copy(*type));
+        operand->children.push_back(std::move(constant));
+        if (!three_way) return refused(PunctuatorId::Equal, *operand);
+        return refused(PunctuatorId::Spaceship, *operand)
+            && (!category_given || refused(PunctuatorId::Equal, *operand) || refused(PunctuatorId::Less, *operand));
+    };
+    for (const Declaration* const base : concrete_member_bases(cls, st, st.instance_registry()))
+        if (base && not_comparable(*named_class(*base, *fn))) return true;
+    for (const Declaration* const member : semantics::own_data_members(cls, st))
+        if (member->ast_node && !member->ast_node->children.empty() && member->ast_node->children[0]
+            && not_comparable(*member->ast_node->children[0])) return true;
+    return false;
 }
 
 bool is_rewrite_target(const Declaration& eq, const Declaration* object, SymbolTable& st) {

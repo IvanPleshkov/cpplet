@@ -1123,6 +1123,7 @@ bool expression_provably_selects_deleted(const Node& e, SymbolTable& st, const S
     if (!typed(operands, types)) return false;
     const auto barred = [&](const Declaration* d, bool member, const Declaration* object_class = nullptr) {
         return (member ? deleted_or_inaccessible(d, access_from, object_class, st) : decl_is_deleted(d))
+            || (comparison && d && defaulted_comparison_is_deleted(*d, st))
             || (throwing && d && declared_throwing(*d, st, nullptr));
     };
     const auto names_its_parameter = [](const Declaration& d, const Node& type) {
@@ -1536,9 +1537,10 @@ OperatorChoice choose_operator(const Node& e, SymbolTable& st, const Scope* scop
     if (reaches_built_in
         && !(beats_built_in(best) && std::all_of(best.begin(), best.end(), [](const ArgumentSequence& a) {
                  return !a.conversion && a.standard.identity; }))) return unknown;
-    if (decl_is_deleted(ranked.viable[ranked.best].decl)) return ill_formed;
+    const Declaration* const chosen = ranked.viable[ranked.best].decl;
+    if (decl_is_deleted(chosen) || (use.comparison && defaulted_comparison_is_deleted(*chosen, st))) return ill_formed;
     OperatorChoice out;
-    out.function = ranked.viable[ranked.best].decl;
+    out.function = chosen;
     out.member = ranked.viable[ranked.best].of_object;
     out.rewritten = ranked.viable[ranked.best].rewritten;
     return out;
