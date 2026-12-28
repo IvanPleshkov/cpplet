@@ -549,7 +549,7 @@ static semantics::SelectedDefinition definition_of_pick(SymbolTable& st, const P
 static PickResult select_nonmember_operator(SymbolTable& st, const Node& e, const Scope* scope) {
     const InstanceRegistry* const registry = st.instance_registry();
     std::vector<const Node*> operands;
-    std::vector<const Declaration*> classes;
+    std::vector<const Declaration*> classes, enumerations;
     const Declaration* first = nullptr;
     for (const auto& c : e.children) {
         const NodePtr type = c && !tree_has_dependent_name_ref(*c) ? infer_operand_type(*c, st, scope, registry) : nullptr;
@@ -564,7 +564,8 @@ static PickResult select_nonmember_operator(SymbolTable& st, const Node& e, cons
         operands.push_back(c.get());
         classes.push_back(class_instance_for_type(bare, st, scope || !primary ? scope : primary->owning_scope,
                                                   registry));
-        if (!first) first = classes.back();
+        enumerations.push_back(classes.back() ? nullptr : semantics::enumeration_type_decl_named(bare));
+        if (!first) first = classes.back() ? classes.back() : enumerations.back();
     }
     if (!first || first->is_template) return {};
     const std::string name = "operator" + std::string(punct_spelling(e.punct_id));
@@ -580,14 +581,16 @@ static PickResult select_nonmember_operator(SymbolTable& st, const Node& e, cons
     PickResult pick = pick_best(set.non_members, operands, st, from, nullptr, registry, nullptr, nullptr);
     const Declaration* const chosen = pick.template_decl ? pick.template_decl : pick.concrete;
     for (std::size_t i = 0; chosen && i < operands.size(); ++i) {
-        if (!classes[i]) continue;
+        if (!classes[i] && !enumerations[i]) continue;
         const Node* param = param_type_at(*chosen, static_cast<int>(i));
         if (!param) return {};
         const SubstitutionResult type = substitute(*param, pick.template_mapping, pick.template_pack_mapping,
                                                    st.target_info());
-        if (!type.ok || !type.tree
-            || class_instance_for_type(strip_cv_ref(*type.tree), st, chosen->owning_scope, registry) != classes[i])
-            return {};
+        if (!type.ok || !type.tree) return {};
+        // An enumeration goes to a built-in operator as well: no other type is better than that.
+        const Node& to = strip_cv_ref(*type.tree);
+        if (classes[i] ? class_instance_for_type(to, st, chosen->owning_scope, registry) != classes[i]
+                       : semantics::enumeration_type_decl_named(to) != enumerations[i]) return {};
     }
     return pick;
 }

@@ -2693,6 +2693,9 @@ FoldedValue eval_operator_call(const Declaration& d, const Node& expr, int depth
                               depth, ctx);
 }
 
+// Where the template argument or the bound being folded is written (`ArgumentsWrittenIn`).
+static thread_local std::optional<const Scope*> g_arguments_written_in;
+
 // The value of an operator expression with an object of a class for an operand: that of the
 // operator function it calls.
 FoldedValue eval_class_operator(const Node& expr, int depth, const EvalCtx& ctx) {
@@ -2705,13 +2708,55 @@ FoldedValue eval_class_operator(const Node& expr, int depth, const EvalCtx& ctx)
         || tree_has_dependent_name_ref(expr)) return {};
     if (const Declaration* const d = expr.resolved_decl)
         return d->kind == DeclKind::Function && !d->is_template ? eval_operator_call(*d, expr, depth, ctx) : FoldedValue{};
-    const SelectedDefinition def = (*ctx.selected_definition)(expr, ctx.call_scope);
+    Scope* const from = ctx.call_scope ? ctx.call_scope : const_cast<Scope*>(g_arguments_written_in.value_or(nullptr));
+    const SelectedDefinition def = (*ctx.selected_definition)(expr, from);
     if (!def.tree) return def.function ? eval_operator_call(*def.function, expr, depth, ctx) : FoldedValue{};
     if (def.tree->children.empty() || !def.tree->children[0]) return {};
     std::vector<const Node*> operands;
     for (const auto& c : expr.children) operands.push_back(c.get());
     return eval_function_body(def.tree.get(), def.tree->children[0].get(), operands, depth, ctx, nullptr,
                               def.scopes.front().get());
+}
+
+// #1840 — is a provably viable `operator@` for `expr` declared in some
+// namespace of the program (`ns` and the namespaces nested in it)?
+bool some_namespace_declares_viable_operator(const Scope& ns, const Node& expr,
+                                             const std::vector<OperandShape>& ops,
+                                             const std::string& name, int depth) {
+    if (depth > 16) return false;
+    if (const auto it = ns.by_name.find(std::string_view(name)); it != ns.by_name.end())
+        for (const Declaration* f : it->second)
+            if (f && provably_viable(*f, expr, ops)) return true;
+    for (const auto& [n, decls] : ns.by_name)
+        for (const Declaration* d : decls)
+            if (d && d->kind == DeclKind::Namespace && d->introduced_scope
+                && d->introduced_scope != &ns
+                && some_namespace_declares_viable_operator(*d->introduced_scope, expr, ops,
+                                                           name, depth + 1))
+                return true;
+    return false;
+}
+
+// #3253 — an operator over enumeration operands for which `provable_user_operator` has no
+// function: the value of the one that the overload resolution selects, a template or one that
+// the enumeration's namespace does not have. `open`: there is such a function, and nobody
+// to ask for it here.
+FoldedValue eval_unproven_operator(const Node& expr, int depth, const EvalCtx& ctx, bool& open) {
+    if (expr.resolved_decl) return {};
+    std::vector<OperandShape> ops;
+    const Scope* root = nullptr;
+    for (const auto& c : expr.children) {
+        ops.push_back(operand_shape(c.get(), ctx.enum_decl, 1));
+        const Node* const o = ops.back().kind == OperandShape::Enum && !root ? peel_sizeof_parens(c.get()) : nullptr;
+        const Declaration* d = o ? enumeration_of_constant_object(*o) : nullptr;
+        if (o && !d) d = enumerator_decl(*o);
+        if (d) root = d->owning_scope;
+    }
+    if (!root) return {};
+    if (ctx.selected_definition) return eval_class_operator(expr, depth, ctx);
+    while (root->parent) root = root->parent;
+    open = some_namespace_declares_viable_operator(*root, expr, ops, "operator" + std::string(punct_spelling(expr.punct_id)), 0);
+    return {};
 }
 
 FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
@@ -3173,6 +3218,10 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                 if (const Declaration* f = provable_user_operator(expr, ctx.enum_decl, 0)) {
                     const FoldedValue v = eval_operator_call(*f, expr, depth, ctx);
                     if (v.kind != FoldedValue::None) return v;
+                } else {
+                    bool open = false;
+                    const FoldedValue v = eval_unproven_operator(expr, depth, ctx, open);
+                    if (open || v.kind != FoldedValue::None) return v;
                 }
             }
             if (expr.punct_id == PunctuatorId::Spaceship) {
@@ -3238,6 +3287,10 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
             if (const Declaration* f = provable_user_operator(expr, ctx.enum_decl, 0)) {
                 const FoldedValue v = eval_operator_call(*f, expr, depth, ctx);
                 if (v.kind != FoldedValue::None) return v;
+            } else {
+                bool open = false;
+                const FoldedValue v = eval_unproven_operator(expr, depth, ctx, open);
+                if (open || v.kind != FoldedValue::None) return v;
             }
             if (const FoldedValue v = (expr.punct_id == PunctuatorId::LogicalNot ? eval_condition : eval)(
                     *expr.children[0], depth, ctx); v.kind != FoldedValue::None)
@@ -7293,7 +7346,10 @@ const Node* parameter_of_argument(const Node& tid, std::size_t index) {
 void fold_template_arg_constants_q(Node& n, const target::TargetInfo& ti,
                                    const SizeofQuery* q,
                                    const SelectedDefinitionQuery* calls = nullptr,
-                                   const Node* owner = nullptr, bool keep_deduced = false) {
+                                   const Node* owner = nullptr, bool keep_deduced = false,
+                                   const SymbolTable* st = nullptr) {
+    std::optional<ArgumentsWrittenIn> here;
+    if (const Scope* const own = st ? st->scope_for(&n) : nullptr) here.emplace(own);
     if (n.kind == NodeKind::TemplateArgList) {
         for (std::size_t i = 0; i < n.children.size(); ++i) {
             Node& arg = *n.children[i];
@@ -7322,7 +7378,7 @@ void fold_template_arg_constants_q(Node& n, const target::TargetInfo& ti,
     }
     const Node* child_owner = n.kind == NodeKind::TemplateId ? &n : nullptr;
     for (auto& c : n.children) {
-        if (c) fold_template_arg_constants_q(*c, ti, q, calls, child_owner, keep_deduced);
+        if (c) fold_template_arg_constants_q(*c, ti, q, calls, child_owner, keep_deduced, st);
     }
     // #2058 N1 — AFTER the arguments are folded (post-order): `Raw<(bool)7>`
     // folds to `Raw<true>` above and is converted to `Raw<1>` here, in the
@@ -7546,7 +7602,7 @@ static void fold_template_arg_constants_st(Node& n, SymbolTable& st, bool keep_d
     const SelectedDefinitionQuery calls = [&st](const Node& call, Scope* scope) {
         return constexpr_definition_of_call(st, call, scope);
     };
-    fold_template_arg_constants_q(n, st.target_info(), &q, &calls, nullptr, keep_deduced);
+    fold_template_arg_constants_q(n, st.target_info(), &q, &calls, nullptr, keep_deduced, &st);
     fold_concept_id_template_args(n, st);
 }
 
@@ -7864,25 +7920,6 @@ bool fold_concept_ids_in_bound(NodePtr& slot, SymbolTable& st) {
 // in the symbol table, not destroyed: a lambda in it has a closure
 // class and scopes that point into it.
 namespace {
-// #1840 — is a provably viable `operator@` for `expr` declared in some
-// namespace of the program (`ns` and the namespaces nested in it)?
-bool some_namespace_declares_viable_operator(const Scope& ns, const Node& expr,
-                                             const std::vector<OperandShape>& ops,
-                                             const std::string& name, int depth) {
-    if (depth > 16) return false;
-    if (const auto it = ns.by_name.find(std::string_view(name)); it != ns.by_name.end())
-        for (const Declaration* f : it->second)
-            if (f && provably_viable(*f, expr, ops)) return true;
-    for (const auto& [n, decls] : ns.by_name)
-        for (const Declaration* d : decls)
-            if (d && d->kind == DeclKind::Namespace && d->introduced_scope
-                && d->introduced_scope != &ns
-                && some_namespace_declares_viable_operator(*d->introduced_scope, expr, ops,
-                                                           name, depth + 1))
-                return true;
-    return false;
-}
-
 // #1840 — does the bound hold an operator over enumeration operands that
 // may call a user operator function argument-dependent lookup does not
 // find (`M::operator|(N2::F, N2::F)` for `N2::C | N2::D` written in `M`)?
@@ -7920,7 +7957,11 @@ void reduce_bound_to_value(NodePtr& bound, SymbolTable& st) {
         return ast_sizeof_query(query, st, nullptr);
     };
     EvalCtx ctx(st.target_info());
+    const SelectedDefinitionQuery calls = [&st](const Node& call, Scope* from) {
+        return constexpr_definition_of_call(st, call, from);
+    };
     ctx.sizeof_query = &q;
+    ctx.selected_definition = &calls;
     // The bound's VALUE, an enumerator's included (`int[e2]` is
     // `int[2]`): it is a size, never an argument keyed by its spelling.
     ctx.leg = EnumLeg::Any;
@@ -8042,7 +8083,6 @@ static bool operand_without_a_type(const Node& n, SymbolTable& st, const Scope* 
     return false;
 }
 
-static thread_local std::optional<const Scope*> g_arguments_written_in;
 
 ArgumentsWrittenIn::ArgumentsWrittenIn(const Scope* scope) : saved_(std::exchange(g_arguments_written_in, scope)) {}
 ArgumentsWrittenIn::~ArgumentsWrittenIn() { g_arguments_written_in = saved_; }

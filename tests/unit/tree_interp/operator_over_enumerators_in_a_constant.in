@@ -1,0 +1,43 @@
+// #3253: an operator over enumerators in a constant is the function that overload resolution
+// selects. An operator template, and in a template argument a function that the namespace of the
+// enumeration does not have, were passed over for the built-in operator, silently.
+#include <type_traits>
+namespace N { enum F { A = 1, B = 2 }; }
+constexpr int operator|(N::F, N::F) { return 16; }
+namespace P { enum E { A = 1, B = 2 }; template <class V> requires __is_enum(V) constexpr int operator|(V, V) { return 64; } }
+namespace Q {
+enum class Mode : unsigned { r = 1, w = 2, x = 4 };
+template <class E, class = std::enable_if_t<std::is_enum_v<E>>>
+constexpr E operator|(E a, E b) { return E(unsigned(a) | unsigned(b)); }
+template <class E> requires std::is_enum_v<E> constexpr bool operator!(E a) { return unsigned(a) == 0; }
+}
+struct C { enum E { A = 1, B = 2 }; friend constexpr int operator|(E, E) { return 8; } };
+enum Plain { p1 = 1, p2 = 2, p4 = 4 };                  // the built-in operator
+struct Out { }; template <class T> Out& operator<<(Out&, const T&);
+template <class T> requires std::is_class_v<T> constexpr int operator|(T, T) { return 99; }
+template <int K> struct T { static constexpr int v = K; };
+template <Q::Mode M> struct W { static constexpr unsigned v = unsigned(M); };
+template <bool B> struct Y { static constexpr int v = B ? 1 : 2; };
+char arr2[P::A | P::B];
+char arr3[p1 | p2 | p4];
+char arr4[1 << p2];
+enum { Z2 = N::A | N::B, Z3 = p1 | p4 };
+struct S { char a[P::A | P::B]; };
+template <class U> struct S2 { U a[N::A | N::B]; };
+int main() {
+    if (T<N::A | N::B>::v != 16) return 50;
+    if (T<P::A | P::B>::v != 64) return 51;
+    if (sizeof(arr2) != 64) return 52;
+    if (sizeof(arr3) != 7 || sizeof(arr4) != 4) return 53;
+    if (Z2 != 16 || Z3 != 5) return 54;
+    if (sizeof(S) != 64 || sizeof(S2<char>) != 16) return 55;
+    if (T<C::A | C::B>::v != 8) return 56;
+    if (T<p1 | p2>::v != 3 || T<(p1 | p2) + 1>::v != 4) return 57;
+    if (W<Q::Mode::r | Q::Mode::x>::v != 5) return 58;
+    if (W<Q::Mode::r | Q::Mode::w | Q::Mode::x>::v != 7) return 59;
+    if (Y<!Q::Mode::r>::v != 2 || Y<!Q::Mode{}>::v != 1) return 60;
+    if constexpr ((N::A | N::B) != 16) return 61;
+    switch (64) { case P::A | P::B: break; default: return 62; }
+    if ((N::A | N::B) != 16 || (P::A | P::B) != 64) return 63;
+    return 42;
+}
