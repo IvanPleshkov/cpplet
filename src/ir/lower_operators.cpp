@@ -3449,6 +3449,16 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
     IrNodePtr operand = get_operand();
     if (needs_lvalue && op != UnOp::AddrOf)
         check_constexpr_mutation(operand.get(), n);
+    // `&"abc"`: a string literal is an lvalue of type `const char[4]` ([lex.string]/10), not
+    // the pointer that its lowered form is elsewhere (#2517).
+    if (op == UnOp::AddrOf && operand && operand->kind == IrKind::StringConst) {
+        const Node* written = n.children[0].get();
+        while (written && written->kind == NodeKind::ParenExpr && written->children.size() == 1)
+            written = written->children[0].get();
+        const TypePtr array = written && written->kind == NodeKind::StringLit
+            ? string_literal_array_type(operand.get()) : nullptr;
+        if (array) operand->type = array;
+    }
     // #2764 — `*x` with `operator int*()`, `++x` with `operator int&()`.
     if (op != UnOp::AddrOf && (needs_lvalue || op == UnOp::Deref) && operand && operand->type) {
         const TypePtr t = operand->type->kind == TypeKind::Reference ? operand->type->pointee : operand->type;

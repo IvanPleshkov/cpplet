@@ -4125,6 +4125,7 @@ static bool compute_structured_binding_types(
 
     // Resolve source type via the initializer.
     NodePtr source_type = infer_type(init, st, scope, registry);
+    if (NodePtr literal = string_literal_lvalue_type(init)) source_type = std::move(literal);   // an array (#2517)
     if (!source_type || semantics::is_undeduced_class(*source_type, scope)) return false;
     if (source_ok && !source_ok(*source_type)) return false;
     // #2586 — E is declared as `auto& e = init;` would be

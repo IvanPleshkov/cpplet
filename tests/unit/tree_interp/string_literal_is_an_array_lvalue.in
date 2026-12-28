@@ -1,0 +1,81 @@
+// A string literal is an lvalue, an array of characters ([lex.string]/10): `&"abc"` points to that array and
+// `auto [a, b] = "x";` names its elements (#2517). Both were refused; `sizeof *&"deref"` was the size of a pointer.
+
+namespace p0 {
+int run() { const char* pd = *&"deref"; return pd[4] == 0x66 ? 42 : 50; }
+}
+
+namespace p1 {
+int run() { auto [a, b, c] = "ab"; if (a != 0x61 || b != 0x62 || c != 0) return 50; auto& [x, y, z] = "xy"; if (y != 0x79) return 51; return 42; }
+}
+
+namespace p2 {
+int run(){ const char (*p)[6] = &"deref"; return (*p)[4]==102?42:50; }
+}
+
+namespace p3 {
+int run(){ auto p = &"deref"; return (*p)[4]==102?42:50; }
+}
+
+namespace p4 {
+int run(){ return (*&"deref")[4]==102?42:50; }
+}
+
+namespace p5 {
+int run(){ return sizeof *&"deref"==6?42:50; }
+}
+
+namespace p6 {
+const char* q = *&"xy"; int run(){ return q[1]==121?42:50; }
+}
+
+namespace p7 {
+int run(){ const char* p = &"abc"[1]; return *p==98?42:50; }
+}
+
+namespace p8 {
+template<int N> int f(const char (&a)[N]){ return N*10+(a[0]==97); } int run(){ return f(*&"abc")==41?42:50; }
+}
+
+namespace p9 {
+int f(const char* p){ return p[1]; } int run(){ return f(*&"abc")==98?42:50; }
+}
+
+namespace p10 {
+const char (*g)[3] = &"xy"; int run(){ const char (&r)[3] = *&"zz"; return (*g)[1]==121 && r[1]==122?42:50; }
+}
+
+namespace p11 {
+int run() { const auto& [x, y, z] = "xy"; auto&& [d, e] = "k"; return y == 121 && d == 107 && e == 0 ? 42 : 50; }
+}
+
+namespace p12 {
+int run() { auto [a, b] = L"x"; auto& [c, d, e] = u"yz"; return a == 120 && b == 0 && d == 122 && e == 0 ? 42 : 50; }
+}
+
+namespace p13 {
+template<class T> int f(T) { auto& [x, y, z] = "xy"; return y; } int run() { return f(1) == 121 ? 42 : 50; }
+}
+
+namespace p14 {
+int run() { auto [a, b, c] = ("ab"); auto [d, e]{"q"}; auto [g, h]("r"); return b == 98 && d == 113 && g == 114 ? 42 : 50; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    if (p3::run() != 42) return 53;
+    if (p4::run() != 42) return 54;
+    if (p5::run() != 42) return 55;
+    if (p6::run() != 42) return 56;
+    if (p7::run() != 42) return 57;
+    if (p8::run() != 42) return 58;
+    if (p9::run() != 42) return 59;
+    if (p10::run() != 42) return 60;
+    if (p11::run() != 42) return 61;
+    if (p12::run() != 42) return 62;
+    if (p13::run() != 42) return 63;
+    if (p14::run() != 42) return 64;
+    return 42;
+}

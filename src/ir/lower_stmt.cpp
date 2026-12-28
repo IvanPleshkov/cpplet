@@ -7988,6 +7988,8 @@ IrNodePtr Lowerer::lower_structured_binding_decl(const Node& n) {
     while (src_type->kind == TypeKind::Reference && src_type->pointee) {
         src_type = src_type->pointee;
     }
+    // `auto [a, b] = "x";` names the elements of the array that the literal is (#2517).
+    if (const TypePtr literal = string_literal_array_type(init_ir.get())) src_type = literal;
     // Resolve the source's class (for aggregate decomposition)
     // or its element type (for array decomposition).
     Class* src_class = nullptr;

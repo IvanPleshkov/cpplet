@@ -1022,6 +1022,9 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 const Declaration* member =
                     addressed_member_decl(*expr.children[0]);
                 NodePtr inner_ty = infer_type(*expr.children[0], st, scope, registry);
+                // `&"abc"` points to the array (#2517).
+                if (ast_helpers::peel_parens(expr.children[0].get())->kind == NodeKind::StringLit)
+                    if (NodePtr literal = string_literal_lvalue_type(*expr.children[0])) inner_ty = std::move(literal);
                 // `&f<int>` before `f` is resolved: which function it names is not known yet.
                 if (inner_ty && is_the_operand_itself(*inner_ty, *expr.children[0])) return nullptr;
                 // `&declval<T&>()`: the reference is behind `add_rvalue_reference<T&>::type` (#2766).
