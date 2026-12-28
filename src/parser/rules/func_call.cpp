@@ -575,11 +575,14 @@ public:
                 return {};
             }
         }
-        // `F<T(U) const>`, `class V = T(U) noexcept`: a function type.
+        // `F<T(U) const>`, `class V = T(U) noexcept`: a function type. Not without a `<` in front:
+        // `bool b = f(1) & noexcept(c), d;` (#3421).
         if (tail && (is_punct(left_of_call, PunctuatorId::Less)
                      || is_punct(left_of_call, PunctuatorId::Comma)
                      || is_punct(left_of_call, PunctuatorId::Assign))
-            && function_qualifiers_end_slot(p, index_alive_offset(p, i, 2))) return {};
+            && function_qualifiers_end_slot(p, index_alive_offset(p, i, 2))
+            && (is_punct(left_of_call, PunctuatorId::Less)
+                || angle::find_enclosing_angle(p, i, angle::kBackTypenameArgument).found)) return {};
         // A `~` immediately to our left means we're inside a dtor
         // shape (`~Name(...)` in-class, or `Class::~Name(...)` out-
         // of-line). Defer ONLY in contexts where a dtor declaration is

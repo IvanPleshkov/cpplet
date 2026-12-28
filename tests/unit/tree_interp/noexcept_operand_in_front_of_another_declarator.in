@@ -1,0 +1,66 @@
+// `bool b = f(1) & noexcept(c), d = true;`: `& noexcept(c)` behind the `)` is no qualifier of a function type, for
+// no list of template arguments or parameters is open (#3421).
+
+namespace p0 {
+int f(int x) { return x; } int c = 1; bool b = f(1) & noexcept(c); int run(){return b?42:50;}
+}
+
+namespace p1 {
+int f(int x) { return x; } int c = 1; bool b = f(1) & noexcept(c), d = true; int run(){return b&&d?42:50;}
+}
+
+namespace p2 {
+int f(int x) { return x; } int c = 1; int run(){ bool b = f(1) & noexcept(c), d = true; return b&&d?42:50;}
+}
+
+namespace p3 {
+int f(int x) { return x; } int c = 1; bool d = true, b = f(1) & noexcept(c); int run(){return b&&d?42:50;}
+}
+
+namespace p4 {
+int f(int x) { return x; } int c = 1; bool b = f(1) && noexcept(c), d = true; int run(){return b&&d?42:50;}
+}
+
+namespace p5 {
+int f(int x) { return x; } int c = 1; bool b = f(1) | noexcept(c), d = true; int run(){return b&&d?42:50;}
+}
+
+namespace p6 {
+int f(int x) { return x; } int c = 1; bool b = f(1) & c, d = true; int run(){return b&&d?42:50;}
+}
+
+namespace p7 {
+int f(int x) { return x; } int c = 1; struct S { bool b = f(1) & noexcept(c), d = true; }; int run(){S s; return s.b&&s.d?42:50;}
+}
+
+namespace p8 {
+int f(int x) { return x; } int c = 1; int g(bool a, bool b){return a&&b;} int run(){ return g(f(1) & noexcept(c), true)?42:50;}
+}
+
+namespace p9 {
+int f(int x) { return x; } int c = 1; bool b = f(1) & noexcept(c) & 1, d = true; int run(){return b&&d?42:50;}
+}
+
+namespace p10 {
+int f(int x) { return x; } int c = 1; bool b = 1 & noexcept(c), d = true; int run(){return b&&d?42:50;}
+}
+
+namespace p11 {
+int f(int x) { return x; } int c = 1; struct S { int f(int) & noexcept(true), g; }; int S::f(int x) & noexcept(true) { return x; } int run(){S s; s.g=0; return s.f(42)+s.g;}
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    if (p3::run() != 42) return 53;
+    if (p4::run() != 42) return 54;
+    if (p5::run() != 42) return 55;
+    if (p6::run() != 42) return 56;
+    if (p7::run() != 42) return 57;
+    if (p8::run() != 42) return 58;
+    if (p9::run() != 42) return 59;
+    if (p10::run() != 42) return 60;
+    if (p11::run() != 42) return 61;
+    return 42;
+}
