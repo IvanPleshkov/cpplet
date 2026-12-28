@@ -3404,6 +3404,7 @@ void register_namespace_decl(SymbolTable& st, const Node& nd, Scope* parent) {
     }
     if (!body_scope) {
         body_scope = st.make_scope(ScopeKind::Namespace, parent, &nd);
+        parent->nested_namespaces.push_back(body_scope);
     }
     if (!declared) {
         Declaration* decl = st.make_declaration(nm, DeclKind::Namespace,

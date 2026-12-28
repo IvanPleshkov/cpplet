@@ -190,6 +190,10 @@ struct Scope {
     // scope_builder appends here where it sets `is_inline_namespace`;
     // a Scope* link, so `remap_scope_links` maps it.
     std::vector<Scope*> inline_namespace_children;
+    // The namespaces with a name that are written in this scope, one entry each (an alias is none). Whoever
+    // looks through all namespaces of the program walks these, not the names: a program of 200 units has
+    // tens of thousands of them.
+    std::vector<Scope*> nested_namespaces;
     // [namespace.unnamed]/1 — the unnamed namespace of a given enclosing
     // scope is ONE namespace: every `namespace { … }` block written in
     // this scope RE-OPENS it, exactly as a named namespace is re-opened.
@@ -279,7 +283,7 @@ void remap_scope_links(Scope& s, const Scope& src, DeclMap&& decl,
 #if defined(__clang__) || defined(__GNUC__)
     static_assert(sizeof(void*) != 8
                       || sizeof(Scope) - sizeof(decltype(Scope::by_name))
-                             - sizeof(decltype(Scope::instantiated)) == 272,
+                             - sizeof(decltype(Scope::instantiated)) == 296,
                   "Scope changed: map its new link fields in "
                   "remap_scope_links, then update this size");
 #endif
@@ -292,6 +296,7 @@ void remap_scope_links(Scope& s, const Scope& src, DeclMap&& decl,
         origin.nominated = scope(origin.nominated);
     }
     for (auto& p : s.inline_namespace_children) p = scope(p);
+    for (auto& p : s.nested_namespaces) p = scope(p);
     s.anon_namespace_scope = scope(src.anon_namespace_scope);
     s.lambda_enclosing = scope(src.lambda_enclosing);
 }

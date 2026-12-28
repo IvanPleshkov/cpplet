@@ -3009,32 +3009,31 @@ bool takes_operands(const Declaration& f, const std::vector<OperandShape>& ops) 
 // namespace of the program (`ns` and the namespaces nested in it)?
 bool some_namespace_declares_viable_operator(const Scope& ns, const Node& expr,
                                              const std::vector<OperandShape>& ops,
-                                             const std::string& name, int depth, bool later_too = false) {
-    if (depth > 16) return false;
+                                             const std::string& name, bool later_too = false) {
     if (const auto it = ns.by_name.find(std::string_view(name)); it != ns.by_name.end())
         for (const Declaration* f : it->second)
             if (f && provably_viable(*f, expr, ops, later_too)) return true;
-    for (const auto& [n, decls] : ns.by_name)
-        for (const Declaration* d : decls)
-            if (d && d->kind == DeclKind::Namespace && d->introduced_scope
-                && d->introduced_scope != &ns
-                && some_namespace_declares_viable_operator(*d->introduced_scope, expr, ops,
-                                                           name, depth + 1, later_too))
-                return true;
-    return false;
+    return std::any_of(ns.nested_namespaces.begin(), ns.nested_namespaces.end(), [&](const Scope* n) {
+        return some_namespace_declares_viable_operator(*n, expr, ops, name, later_too);
+    });
 }
 
 // #3253 — an operator over enumeration operands for which `provable_user_operator` has no
-// function: the value of the one that the overload resolution selects, a template or one that
-// the enumeration's namespace does not have. `open`: there is such a function, and nobody
-// to ask for it here, or the place of the expression is not known.
-FoldedValue eval_unproven_operator(const Node& expr, int depth, const EvalCtx& ctx, bool& open) {
-    if (expr.resolved_decl) return {};
+// function: the one that the overload resolution selects, a template or one that the
+// enumeration's namespace does not have.
+struct UnprovenOperator {
     std::vector<OperandShape> ops;
+    const Scope* enumeration = nullptr;   // where it is declared; null: the operator is known
+};
+
+// Its value. Without one and with an `enumeration` left in `op`, nobody could be asked here, or
+// the place of the expression is not known: `may_call_unseen_operator`.
+FoldedValue eval_unproven_operator(const Node& expr, int depth, const EvalCtx& ctx, UnprovenOperator& op) {
+    if (expr.resolved_decl) return {};
     const Scope* root = nullptr;
     for (const auto& c : expr.children) {
-        ops.push_back(operand_shape(c.get(), ctx.enum_decl, 1));
-        const Node* const o = ops.back().kind == OperandShape::Enum && !root ? peel_sizeof_parens(c.get()) : nullptr;
+        op.ops.push_back(operand_shape(c.get(), ctx.enum_decl, 1));
+        const Node* const o = op.ops.back().kind == OperandShape::Enum && !root ? peel_sizeof_parens(c.get()) : nullptr;
         const Declaration* d = o ? enumeration_of_constant_object(*o) : nullptr;
         if (o && !d) d = enumerator_decl(*o);
         if (d) root = d->owning_scope;
@@ -3045,21 +3044,31 @@ FoldedValue eval_unproven_operator(const Node& expr, int depth, const EvalCtx& c
         const FoldedValue v = eval_class_operator(expr, depth, ctx, &built_in);
         if (v.kind != FoldedValue::None || built_in || written_in(ctx)) return v;
     }
+    op.enumeration = root;
+    return {};
+}
+
+// Does the program have a function that `op` may be a call of, so that the built-in operator is
+// not the answer? To ask only where the built-in one has a value: it looks into every namespace.
+bool may_call_unseen_operator(const UnprovenOperator& op, const Node& expr, const EvalCtx& ctx) {
+    if (!op.enumeration) return false;
     const std::string name = "operator" + std::string(punct_spelling(expr.punct_id));
-    const Scope* const associated = innermost_namespace(root);
-    for (const Scope* at = root; at; at = at->parent) {
+    const Scope* const associated = innermost_namespace(op.enumeration);
+    const Scope* root = nullptr;
+    bool open = false;
+    for (const Scope* at = op.enumeration; at; at = at->parent) {
         root = at;
         // One declared later is found in the namespace of the enumeration alone, from an instance.
         if (const auto* const named = at->find_direct(name))
             open = open || std::any_of(named->begin(), named->end(), [&](const Declaration* f) {
-                return f && (at == associated || !declared_after(*f, expr)) && takes_operands(*f, ops);
+                return f && (at == associated || !declared_after(*f, expr)) && takes_operands(*f, op.ops);
             });
     }
-    open = open || some_namespace_declares_viable_operator(*root, expr, ops, name, 0, ctx.substituted);
+    open = open || some_namespace_declares_viable_operator(*root, expr, op.ops, name, ctx.substituted);
     // Where a reader asks for nothing but a value, the compilation still says that none is viable.
     if (open && !ctx.selected_definition && g_enumerator_initializers)
         open = !g_enumerator_initializers->calls(expr, written_in(ctx)).built_in;
-    return {};
+    return open;
 }
 
 FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
@@ -3548,16 +3557,17 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
             // operand) keeps its own leg below.
             // When the folder cannot prove the call, or cannot evaluate
             // it, the built-in below answers, as before #1840.
+            UnprovenOperator unproven;
             if (l.kind != FoldedValue::Ordering && r.kind != FoldedValue::Ordering) {
                 if (const Declaration* f = provable_user_operator(expr, ctx.enum_decl, 0)) {
                     const FoldedValue v = eval_operator_call(*f, expr, depth, ctx);
                     if (v.kind != FoldedValue::None) return v;
-                } else {
-                    bool open = false;
-                    const FoldedValue v = eval_unproven_operator(expr, depth, ctx, open);
-                    if (open || v.kind != FoldedValue::None) return v;
+                } else if (const FoldedValue v = eval_unproven_operator(expr, depth, ctx, unproven);
+                           v.kind != FoldedValue::None) {
+                    return v;
                 }
             }
+            const auto built_in = [&]() -> FoldedValue {
             if (expr.punct_id == PunctuatorId::Spaceship) {
                 // [expr.spaceship]/5: integral (or unscoped-enum,
                 // already an Int here) operands yield
@@ -3614,22 +3624,29 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                 return same ? FoldedValue{FoldedValue::Bool, 0, *same == equal} : v;
             }
             return eval_binary(ti, expr, l, r);
+            };
+            const FoldedValue v = built_in();
+            return v.kind != FoldedValue::None && may_call_unseen_operator(unproven, expr, ctx) ? FoldedValue{} : v;
         }
-        case NodeKind::UnaryOp:
+        case NodeKind::UnaryOp: {
             if (expr.children.empty()) return {};
+            UnprovenOperator unproven;
+            const auto unless_unseen = [&](FoldedValue v) {
+                return v.kind != FoldedValue::None && may_call_unseen_operator(unproven, expr, ctx) ? FoldedValue{} : v;
+            };
             // #1840 — `-e` pinned to a user `operator-(E)` is a call.
             if (const Declaration* f = provable_user_operator(expr, ctx.enum_decl, 0)) {
                 const FoldedValue v = eval_operator_call(*f, expr, depth, ctx);
                 if (v.kind != FoldedValue::None) return v;
-            } else {
-                bool open = false;
-                const FoldedValue v = eval_unproven_operator(expr, depth, ctx, open);
-                if (open || v.kind != FoldedValue::None) return v;
+            } else if (const FoldedValue v = eval_unproven_operator(expr, depth, ctx, unproven);
+                       v.kind != FoldedValue::None) {
+                return v;
             }
             if (const FoldedValue v = (expr.punct_id == PunctuatorId::LogicalNot ? eval_condition : eval)(
                     *expr.children[0], depth, ctx); v.kind != FoldedValue::None)
-                return eval_unary(ti, expr, v);
-            return eval_class_operator(expr, depth, ctx);
+                return unless_unseen(eval_unary(ti, expr, v));
+            return unless_unseen(eval_class_operator(expr, depth, ctx));
+        }
         case NodeKind::TernaryExpr: {
             // Only the SELECTED branch is evaluated, per [expr.const].
             // That is load-bearing rather than an optimisation: the
@@ -3740,8 +3757,9 @@ bool holds_unproven_operator(const Node& tree, const Node& written, const target
         };
         if (st) ctx.selected_definition = &calls;
         ctx.substituted = true;
-        bool open = false;
-        if (eval_unproven_operator(tree, 0, ctx, open).kind != FoldedValue::None || open) return true;
+        UnprovenOperator op;
+        if (eval_unproven_operator(tree, 0, ctx, op).kind != FoldedValue::None
+            || may_call_unseen_operator(op, tree, ctx)) return true;
     }
     return std::any_of(tree.children.begin(), tree.children.end(),
                        [&](const NodePtr& c) { return c && holds_unproven_operator(*c, written, ti, st); });
@@ -8309,7 +8327,7 @@ bool bound_may_call_unseen_operator(const Node& e, const SymbolTable& st) {
         const std::string_view op = punct_spelling(e.punct_id);
         if (any_enum && !op.empty()
             && some_namespace_declares_viable_operator(st.root(), e, ops,
-                                                       "operator" + std::string(op), 0, /*later_too=*/true))
+                                                       "operator" + std::string(op), /*later_too=*/true))
             return true;
     }
     for (const auto& c : e.children)
