@@ -8645,8 +8645,21 @@ bool rewrite_if_constexpr_child(NodePtr& slot, SymbolTable* st,
 }
 
 // Whether it folded something.
+// A member template of an instance waits for its own arguments: `requires { from(p); }` with a `Y* p` has no answer there,
+// and nothing in the names of its body says so.
+bool is_template_of_its_own(const Node& n) {
+    return n.kind == NodeKind::TemplateDecl && !n.children.empty() && n.children[0]
+        && n.children[0]->kind == NodeKind::TemplateParamList && !n.children[0]->children.empty();
+}
+
 bool evaluate_if_constexpr_rec(Node& n, SymbolTable* st,
                                 const Scope* scope, const target::TargetInfo& ti) {
+    if (g_if_constexpr_in_instance && is_template_of_its_own(n)) {
+        g_if_constexpr_in_instance = false;
+        const bool folded = evaluate_if_constexpr_rec(n, st, scope, ti);
+        g_if_constexpr_in_instance = true;
+        return folded;
+    }
     bool folded = false;
     const Scope* here = scope;
     if (st) {
@@ -8683,6 +8696,7 @@ bool evaluate_if_constexpr_in(Instance& inst, SymbolTable& st) {
 
 // The same in the functions of an instance whose return type is still to be deduced.
 bool settle_undeduced_functions(Node& n, SymbolTable& st) {
+    if (is_template_of_its_own(n)) return false;
     if (n.kind == NodeKind::FuncDef && !n.children.empty() && n.children[0]
         && type_contains_auto_anchor(*n.children[0]))
         return evaluate_if_constexpr_rec(n, &st, nullptr, st.target_info());

@@ -1,0 +1,63 @@
+// `if constexpr (requires { from(p); })` in a member template of a class template: `p` is a `Y*`, and `Y` is
+// known when the member is instantiated, not when the class is. #2011
+template <class X> struct E { int w; };
+template <class X> const E<X>* from(const E<X>* p) { return p; }
+struct D { int k = 7; void quiet() noexcept {} };
+struct L { void quiet() {} };
+
+template <class T> struct P {
+    int v = 0;
+    template <class Y> explicit P(Y* p) { set(p); }
+    template <class Y> void set(Y* p) { if constexpr (requires { from(p); }) v = 1; else v = 2; }
+};
+template <class T> struct Own {
+    int v = 0;
+    template <class Y> explicit Own(Y* p) { if constexpr (requires { p->nix(); }) v = 1; else v = 2; }
+};
+template <class T> struct Many {
+    int v = 0;
+    template <class Y> Many(int, Y* p) : v(deduced(p)) {}
+    template <class Y> static auto deduced(Y* p) { if constexpr (requires { from(p); }) return 1; else return p->k; }
+    template <class Y> static int no(Y* p) { if constexpr (!requires { from(p); }) return 3; else return 4; }
+    template <class Y> static int both(Y* p) { if constexpr (sizeof(T) == 4 && requires { from(p); }) return 5; else return 6; }
+    template <class Y> static int named(Y* p) { constexpr bool b = requires { from(p); }; if constexpr (b) return 7; else return 8; }
+    template <class Y> static int silent(Y* p) { if constexpr (noexcept(p->quiet())) return 9; else return 10; }
+    static int shortened(auto* p) { if constexpr (requires { from(p); }) return 11; else return 12; }
+    static int lambda(auto* p) { return [](auto* q) { if constexpr (requires { from(q); }) return 13; else return 14; }(p); }
+    template <class U> struct In {
+        template <class Y> static int get(Y* p) { if constexpr (requires { from(p); }) return 15; else return 16; }
+    };
+    template <class Y> int operator()(Y* p) const { if constexpr (requires { from(p); }) return 17; else return 18; }
+};
+template <class T> int all(T* p) {
+    return Many<int>::no(p) + 100 * Many<int>::both(p) + 10000 * Many<int>::named(p);
+}
+
+int main() {
+    D d; E<int> e{1};
+    if (P<int>(&d).v != 2) return 50;
+    if (P<int>(&e).v != 1) return 51;
+    if (P<char>{&d}.v != 2) return 52;
+    if (static_cast<P<long>>(&d).v != 2) return 53;
+    P<short>* n = new P<short>(&d);
+    const int made = n->v;
+    delete n;
+    if (made != 2) return 54;
+    if (Own<int>(&d).v != 2) return 55;
+    if (Many<int>(0, &d).v != 7) return 56;
+    if (Many<int>(0, &e).v != 1) return 57;
+    if (all(&d) != 80603) return 58;
+    if (all(&e) != 70504) return 59;
+    L l;
+    if (Many<int>::silent(&d) != 9) return 60;
+    if (Many<int>::silent(&l) != 10) return 61;
+    if (Many<int>::shortened(&d) != 12) return 62;
+    if (Many<int>::shortened(&e) != 11) return 63;
+    if (Many<int>::lambda(&d) != 14) return 64;
+    if (Many<int>::lambda(&e) != 13) return 65;
+    if (Many<int>::In<char>::get(&d) != 16) return 66;
+    if (Many<int>::In<char>::get(&e) != 15) return 67;
+    if (Many<int>(0, &e)(&d) != 18) return 68;
+    if (Many<int>(0, &e)(&e) != 17) return 69;
+    return 42;
+}

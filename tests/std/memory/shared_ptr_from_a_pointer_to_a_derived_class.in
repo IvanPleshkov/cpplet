@@ -1,0 +1,14 @@
+// `std::shared_ptr<B>(new D)` as the only use of that constructor, in an expression. #2011
+#include <memory>
+struct B { int k = 1; virtual ~B() = default; virtual int f() const { return 1; } };
+struct D : B { D() { k = 7; } int f() const override { return 2; } };
+struct S : std::enable_shared_from_this<S> { int k = 5; };
+struct T : S { };
+std::shared_ptr<B> make() { return std::shared_ptr<B>(new D); }
+int main() {
+    if (make()->k != 7) return 50;                                              // 1
+    if (make()->f() != 2) return 51;                                            // 2
+    if (std::shared_ptr<S>(new T)->shared_from_this()->k != 5) return 52;       // 3
+    if (std::shared_ptr<const B>(new D, [](const B* p) { delete p; })->k != 7) return 53;   // 4
+    return 42;
+}
