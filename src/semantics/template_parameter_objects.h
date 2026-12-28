@@ -15,6 +15,10 @@ class SymbolTable;
 // and for a class with two arguments that may or may not be equal. What it takes for granted: a
 // constructor gives different objects for different arguments.
 //
+// For `template<auto C>` the class is the one that the argument names, `S<Less{}>`: the same objects, but
+// an argument whose value is not known stays as written. A lambda expression without captures,
+// `S<[](int a, int b) { return a < b; }>`, gets an object of its own.
+//
 // `"id"_name` with a literal operator template of such a parameter is `operator""_name<"id">()`
 // ([lex.ext]/5).
 //

@@ -1,0 +1,32 @@
+// [temp.arg.nontype], [temp.param]/8: a closure or an object of a class without members as the
+// argument of `template <auto C>`, written in place or as the default.
+struct Less { constexpr bool operator()(int a, int b) const { return a < b; } };
+struct More { constexpr bool operator()(int a, int b) const { return a > b; } };
+struct Shift { int by; constexpr int operator()(int a) const { return a + by; } };
+constexpr int square(int x) { return x * x; }
+template <auto Cmp = [](int a, int b) { return a < b; }> struct Best {
+    int operator()(int a, int b, int c) const {
+        int best = a;
+        if (Cmp(b, best)) best = b;
+        if (Cmp(c, best)) best = c;
+        return best;
+    }
+};
+template <auto Cmp = Less{}> struct Pick { static int of(int a, int b) { return Cmp(a, b) ? a : b; } };
+template <auto F> int apply(int x) { static int calls = 0; return F(x) * 10 + ++calls; }
+template <auto F> constexpr int at_two = F(2);
+template <int N, auto... Fs> int chain(int x) { ((x = Fs(x)), ...); return x + N; }
+int main() {
+    if (Best<>{}(3, 1, 2) != 1) return 50;
+    if (Best<[](int a, int b) { return b < a; }>{}(3, 1, 5) != 5) return 51;
+    if (Best<Less{}>{}(3, 1, 2) != 1 || Best<More{}>{}(3, 1, 2) != 3) return 52;
+    if (Pick<>::of(7, 4) != 4 || Pick<More{}>::of(7, 4) != 7) return 53;
+    if (apply<[](int x) { return x + 1; }>(2) != 31) return 54;
+    if (apply<[](int x) { return square(x); }>(3) != 91) return 55;
+    if (apply<Shift{4}>(1) != 51 || apply<Shift{4}>(2) != 62 || apply<Shift{5}>(1) != 61) return 56;
+    if (at_two<[](int x) { int r = 1; for (int i = 0; i < 5; ++i) r *= x; return r; }> != 32) return 57;
+    if (chain<100, [](int x) { return x + 1; }, Shift{2}, [](auto x) { return x * 2; }>(1) != 108) return 58;
+    constexpr Shift local{9};
+    if (apply<local>(1) != 101) return 59;
+    return 42;
+}
