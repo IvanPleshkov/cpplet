@@ -9908,6 +9908,7 @@ bool fold_instance_template_args_with_backend(InstanceRegistry& registry,
         if (fold_instance_args_rec(*inst->tree, module, backend,
                                         registry)) {
             inst->scan_done = false;
+            inst->awaits_variable_pick = true;   // `same<Is<f(N)>, Is<4>>`: `Is<4>` now
             any = true;
         }
     }

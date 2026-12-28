@@ -1,0 +1,61 @@
+// `same<Is<f(4)>, Is<4>>` compares one type with itself, whatever `f` does in its body: a local
+// reference, a `double`, a local without an initializer. While the constant folder had no value for
+// `f(4)`, "the types are not known to be equal" was taken for "they differ", and the primary
+// template answered without a word. Now the variable template waits for the value, too.
+// 42 = ran to the end and passed; 50+ numbers the failing check.
+template <int N> struct Is { static constexpr int v = N; };
+template <class T, int N> struct Arr { T d[N]; };
+template <class... T> struct List {};
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <class A, class B> struct is_same { static constexpr bool value = false; };
+template <class A> struct is_same<A, A> { static constexpr bool value = true; };
+template <class T> constexpr int number = 1;
+template <> constexpr int number<Is<4>> = 2;
+template <class T> constexpr int number<Arr<T, 4>> = 3;
+template <bool B, class T, class F> struct cond { using type = F; };
+template <class T, class F> struct cond<true, T, F> { using type = T; };
+
+constexpr int by_reference(int k) { int n = 1; int& r = n; r = k; return n; }
+constexpr int by_double(int k) { double d = k; d *= 2.5; return int(d / 2.5); }
+constexpr int assigned_later(int k) { int r; if (k > 2) r = k; else r = 0; return r; }
+
+using Four = Is<by_reference(4)>;
+template <int K> using Of = Is<by_double(K)>;
+
+template <int N> int in_a_function() {
+    if (!same<Is<by_reference(N)>, Is<4>>) return 1;
+    if (same<Is<by_reference(N)>, Is<5>>) return 2;
+    if (number<Arr<char, by_double(N)>> != 3) return 3;
+    if constexpr (same<Is<assigned_later(N)>, Is<4>>) return 0;
+    else return 4;
+}
+template <class T, int N> struct InAClass {
+    static constexpr bool equal = same<Arr<T, by_reference(N)>, Arr<T, 4>>;
+    static constexpr bool other = same<Arr<T, by_reference(N)>, Arr<T, 5>>;
+    int m() const { return number<Is<by_double(N)>>; }
+};
+template <class A, class B> concept Same = same<A, B>;
+static_assert(same<Is<by_reference(4)>, Is<4>> && !same<Is<by_double(4)>, Is<5>>);
+constexpr bool constant = same<Is<by_reference(4)>, Is<4>>;
+
+int main() {
+    if (!same<Is<by_reference(4)>, Is<4>> || !same<Is<by_double(4)>, Is<4>> || !same<Is<assigned_later(4)>, Is<4>>) return 50;
+    if (same<Is<by_reference(4)>, Is<5>> || same<Is<by_double(5)>, Is<4>> || same<Is<assigned_later(1)>, Is<1>>) return 51;
+    if (!same<Arr<int, by_reference(4)>, Arr<int, 4>> || !same<Is<by_double(4)>*, Is<4>*>) return 52;
+    if (!same<List<char, Is<by_reference(4)>>, List<char, Is<4>>>) return 53;
+    if (!same<Is<by_reference(4)>, Is<by_double(4)>> || same<Is<by_reference(4)>, Is<by_reference(5)>>) return 54;
+    if (!same<Four, Is<4>> || !same<Of<4>, Is<4>> || same<Of<5>, Is<4>>) return 55;
+    if (number<Is<by_reference(4)>> != 2 || number<Is<by_reference(5)>> != 1 || number<Arr<int, assigned_later(4)>> != 3) return 56;
+    if (!same<typename cond<by_reference(4) == 4, int, char>::type, int>) return 57;
+    if (!same<typename cond<(by_double(4) > 4), int, char>::type, char>) return 58;
+    if (!is_same<Is<by_reference(4)>, Is<4>>::value || is_same<Is<by_double(4)>, Is<5>>::value) return 59;
+    if (in_a_function<4>() != 0) return 60 + in_a_function<4>();
+    if (!InAClass<int, 4>::equal || InAClass<int, 4>::other || InAClass<char, 4>().m() != 2 || InAClass<char, 5>().m() != 1) return 65;
+    if (!constant || sizeof(int[same<Is<by_double(4)>, Is<4>> ? 3 : 1]) != 3 * sizeof(int)) return 66;
+    if (!Same<Is<by_reference(4)>, Is<4>> || Same<Is<by_reference(4)>, Is<5>>) return 67;
+    if constexpr (!Same<Is<by_double(4)>, Is<4>> || same<Is<by_double(4)>, Is<5>>) return 68;
+    auto in_a_lambda = [] { return same<Is<by_reference(4)>, Is<4>>; };
+    if (!in_a_lambda()) return 69;
+    return 42;
+}

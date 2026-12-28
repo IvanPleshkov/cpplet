@@ -2194,6 +2194,12 @@ int Compiler::run_pipeline(Stage stop) {
     });
     if (any_folded) {
         timed("instantiate_all#2", [&] { instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_); });
+        // `same<Is<f(4)>, Is<4>>` waited for the value of `f(4)`: its specialization is known now.
+        timed("fold_variable_templates#2", [&] {
+            const ClassInstancesForLayout sizes(registry, diagnostics_);
+            (void)semantics::fold_variable_templates(*root, &st);
+            (void)refold_waiting_instances(st, registry, diagnostics_);
+        });
         semantics::drain_var_template_objects(*root, st);   // #2791
         timed("evaluate_if_constexpr#2", [&] { semantics::evaluate_if_constexpr_with_instances(*root, registry, st, /*final_pass=*/true); });
         timed("resolve_auto_types#3", [&] { resolve_auto_types_with_instances(st, *root, registry); });

@@ -3506,6 +3506,15 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     return out;
                 }
                 if (resolve_concept_id_decl(n, st_, current_scope_)) {
+                    // `Same<Is<f(4)>, Is<4>>`: the value of `f(4)` is computed with the functions of this
+                    // module, and the module that is made then has the answer.
+                    const std::function<bool(const Node&)> holds_call = [&](const Node& e) {
+                        return e.kind == NodeKind::CallExpr
+                            || (e.kind != NodeKind::DecltypeExpr && e.kind != NodeKind::LambdaExpr
+                                && std::any_of(e.children.begin(), e.children.end(),
+                                               [&](const NodePtr& c) { return c && holds_call(*c); }));
+                    };
+                    if (holds_call(n)) return placeholder(n, "concept-id: an argument has no value");
                     report_lowering_error(diag_loc(n),
                         "cannot determine the value of this concept-id");
                 }

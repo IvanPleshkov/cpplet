@@ -2552,10 +2552,13 @@ bool bind_members_of_plain_classes(Node& n, SymbolTable& st) {
     return bound;
 }
 
-// Is one of the arguments a call that the folder has no value for: `Is<f(4)>`?
+// Is one of the arguments a call that the folder has no value for, `Is<f(4)>`, or a type with such
+// an argument, `same<Is<f(4)>, Is<4>>`?
 bool a_call_has_no_value(const Node& primary_tdecl, const std::vector<const Node*>& req, const target::TargetInfo& ti) {
     for (std::size_t i = 0; i < req.size(); ++i)
-        if (req[i] && holds_call(*req[i]) && nttp_arg_wants_evaluation(*req[i], *primary_tdecl.children[0], i, ti)) return true;
+        if (req[i] && holds_call(*req[i]) && (nttp_arg_wants_evaluation(*req[i], *primary_tdecl.children[0], i, ti)
+                                              || (!any_dependent_name_ref(*req[i]) && nested_nttp_arg_wants_evaluation(*req[i], ti))))
+            return true;
     return false;
 }
 
@@ -2818,7 +2821,10 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
     if (!not_yet_a_value(requested)) {
         const bool wanting = some_nttp_arg_wants_evaluation(primary_tdecl, requested, *maps.ti);
         if (decided) *decided = !wanting;
-        if (wanting && a_call_has_no_value(primary_tdecl, requested, *maps.ti)) return FoldSpecPick::Undecided;
+        if (a_call_has_no_value(primary_tdecl, requested, *maps.ti)) {
+            if (decided) *decided = false;
+            return FoldSpecPick::Undecided;
+        }
         if (type_wants_a_value(requested)) {
             if (decided) *decided = false;
             const InstanceRegistry* const reg = maps.st->instance_registry();
