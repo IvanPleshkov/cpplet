@@ -2951,7 +2951,10 @@ void type_init_capture(const Node& le, Node& cap, Node& field, Node& classbody,
     // the field if it's still auto-shaped or a stale dependent
     // pin from an earlier `resolve_auto` pass.
     bool member_of_const_object = false;
-    if (NodePtr inferred = infer_type(*cap.children[1], st, enclosing)) {
+    NodePtr inferred = infer_type(*cap.children[1], st, enclosing);
+    // `const auto& p` that no pass has typed yet says nothing: `[&q = p]` waits.
+    if (inferred && spells_auto(*inferred)) inferred = nullptr;
+    if (inferred) {
         // `remove_reference_t<F&>&&` of `std::move(f)`, as `resolve_var_decl`.
         reduce_inferred_alias_ids(inferred, st);
         // Reference init-captures preserve the referent's cv/array
@@ -2959,8 +2962,7 @@ void type_init_capture(const Node& le, Node& cap, Node& field, Node& classbody,
         if (inferred->kind == NodeKind::ReferenceType
             && !inferred->children.empty()) {
             hoist_child(inferred, 0);
-        } else if (!spells_auto(*inferred)
-                   && names_member_of_const_object(*cap.children[1],
+        } else if (names_member_of_const_object(*cap.children[1],
                                                    enclosing, root)) {
             // #3088 r2 — a member read through a const `this`
             // (a reference member is not: the branch above).
@@ -3193,12 +3195,11 @@ int resolve_captures_for_lambda(Node& le, Node& root, Scope* enclosing,
         if (field_idx >= classbody.children.size()) break;
         Node& field = *classbody.children[field_idx];
         ++field_idx;
-        // Init-captures are `sync_closure_init_resolutions`'s job —
-        // it infers from the initializer, which this pass has none of.
-        // That pass does not walk the instances: a closure built for one has
-        // `auto` until the call in the initializer is resolved.
+        // An init-capture that `sync_closure_init_resolutions` left `auto`: that pass
+        // walks no instance and runs once, and `[c = c]` in `for (auto [n, c] : {P{1}, P{2}})`
+        // has a type only when `begin()` of the list is resolved.
         if (cap.children.size() >= 2) {
-            if (!in_instance || !cap.children[1] || field.children.empty()
+            if (!cap.children[1] || field.children.empty()
                 || !field.children[0] || !spells_auto(*field.children[0])) continue;
             type_init_capture(le, cap, field, classbody, root, enclosing, st);
             if (!spells_auto(*field.children[0])) ++bound_count;

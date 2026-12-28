@@ -1,0 +1,24 @@
+// An init-capture named after a variable whose type is known only after overload resolution.
+#include <initializer_list>
+struct P { int first; char second; };
+template <class T> struct Q { T first; char second; };
+template <class T> Q(T, char) -> Q<T>;
+template <class F> int call(F f) { return f(); }
+template <class T> int in_template() {
+    int r = 0;
+    for (auto [p, ch] : {Q<T>{1, 'a'}, {3, 'b'}}) r += call([ch = ch, q = p] { return (ch - 'a' + 1) * 10 + q; });
+    return r;
+}
+int main() {
+    int r = 0;
+    for (auto [p, ch] : {P{1, 'a'}, P{3, 'b'}}) r += [ch = ch] { return ch - 'a' + 1; }();
+    if (r != 3) return 50;
+    for (auto p : {P{1, 'a'}, P{3, 'b'}}) r += [q = p](int k) { return q.second - 'a' + k; }(1);
+    if (r != 6) return 51;
+    for (auto [p, ch] : {Q{1, 'a'}, {3, 'b'}, {1, 'c'}}) r += call([&r, ch = ch, n = p + 1] { return r > 0 ? n * (ch - 'a') : 0; });
+    if (r != 14) return 52;
+    for (const auto& p : {Q{1L, 'a'}, Q{3L, 'b'}}) r += [&q = p, k = p.first] { return sizeof(k) == sizeof(long) && &q.second != nullptr ? q.second - 'a' : 100; }();
+    if (r != 15) return 53;
+    if (in_template<int>() != 34) return 54;
+    return 42;
+}
