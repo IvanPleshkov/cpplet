@@ -8289,6 +8289,7 @@ std::optional<bool> sized_condition(const Node& if_stmt, SymbolTable& st, const 
     EvalCtx ctx(st.target_info());
     ctx.leg = EnumLeg::Any;     // `Op::Add == Op::Mul` is a value, and no key
     ctx.sizeof_query = &size_of;
+    ctx.leg = EnumLeg::Any;   // a value question: `K == Kind::list` is decided here too
     const FoldedValue v = eval(*if_stmt.children[0], 0, ctx);
     if (v.kind == FoldedValue::Bool) return v.bool_val;
     if (v.kind == FoldedValue::Int) return v.int_val != 0;

@@ -1,0 +1,38 @@
+// The arm that `if constexpr (K == kind::multi)` drops is not converted to the
+// result type: the condition names an enumerator, scoped, plain, of a class or
+// through a static member. Return 42; a failing check names itself from 50 up.
+template<class T> struct It { T a; };
+template<class T> struct Row { T p; };
+enum { uniq = 0, multi = 1, map = 2 };
+enum class kind { uniq, multi };
+struct Holder { enum way { left, right }; };
+
+template<class T, int K> struct Table {
+    static constexpr bool Multi = (K & multi) != 0;
+    static constexpr bool Map = K == map;
+    It<T> put(T x) { if constexpr (Multi) return It<T>{x}; else return Row<T>{x}; }
+    Row<T> row(T x) { if constexpr (Map) return It<T>{x}; else return Row<T>{x}; }
+    It<T> direct(T x) { if constexpr ((K & multi) != 0) return It<T>{x}; else return Row<T>{x}; }
+};
+template<int K, class T> It<T> plain(T x) { if constexpr (K == multi) return It<T>{x}; else return Row<T>{x}; }
+template<kind K, class T> It<T> scoped(T x) { if constexpr (K == kind::multi) return It<T>{x}; else return Row<T>{x}; }
+template<kind K, class T> Row<T> other(T x) { if constexpr (K == kind::multi) return It<T>{x}; else return Row<T>{x}; }
+template<int K, class T> It<T> member(T x) { if constexpr (K == Holder::right) return It<T>{x}; else return Row<T>{x}; }
+template<kind K, class T> int chain(T x) {
+    if constexpr (K == kind::uniq) return x + 1;
+    else if constexpr (K == kind::multi) { It<T> i{x}; return i.a + 2; }
+    else { x.nothing(); return 0; }
+}
+
+int main() {
+    Table<int, 1> t;
+    if (t.put(3).a != 3) return 50;
+    if (t.row(4).p != 4) return 51;
+    if (t.direct(5).a != 5) return 52;
+    if (plain<1>(6).a != 6) return 53;
+    if (scoped<kind::multi>(7).a != 7) return 54;
+    if (other<kind::uniq>(8).p != 8) return 55;
+    if (member<1>(9).a != 9) return 56;
+    if (chain<kind::uniq>(10) != 11 || chain<kind::multi>(10) != 12) return 57;
+    return 42;
+}
