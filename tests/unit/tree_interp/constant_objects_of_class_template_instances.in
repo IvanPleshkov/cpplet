@@ -1,0 +1,30 @@
+// #3403, #3404: a member and an element of a constexpr object are constants where its class, or the class with
+// the object, is an instance of a class template, in a template argument and an array bound.
+template <int N> struct P { int o[N]; };
+template <class T> struct Q { T o; constexpr T get() const { return o + 1; } };
+template <int N> struct K { static constexpr int v = N; };
+template <class T> struct C {
+    static constexpr P<2> p = {{40, 2}};
+    static constexpr Q<int> q = {4};
+    static constexpr int a[3] = {5, 6, sizeof(T)};
+    template <int N> static int g() { return N; }
+    template <int N> static int h() { return g<p.o[N]>(); }
+    template <int N> static int m() { return g<q.o + N>(); }
+    template <int N> using I = int[p.o[N]];
+    template <int N> using J = char[a[N]];
+};
+constexpr Q<int> q = {4};
+
+int main() {
+    if (C<int>::h<0>() + C<int>::h<1>() != 42) return 50;
+    if (C<int>::m<2>() != 6) return 51;
+    if (sizeof(C<int>::I<0>) != 40 * sizeof(int) || sizeof(C<int>::I<1>) != 2 * sizeof(int)) return 52;
+    if (sizeof(C<char>::J<1>) != 6 || sizeof(C<char>::J<2>) != 1) return 53;
+    if (K<q.o + 2>::v != 6) return 54;
+    int b[C<int>::a[0]];
+    char c[C<char>::q.o];
+    if (sizeof(b) != 5 * sizeof(int) || sizeof(c) != 4) return 55;
+    if (K<C<char>::q.get()>::v != 5) return 56;
+    int i = 1;
+    return C<int>::a[i] == 6 && C<int>::p.o[i] == 2 && &C<int>::a[1] == C<int>::a + 1 ? 42 : 57;
+}

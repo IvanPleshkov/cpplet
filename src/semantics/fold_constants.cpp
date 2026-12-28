@@ -845,6 +845,8 @@ FoldedValue fold_enumerator(const target::TargetInfo& ti, const Declaration& ed,
     return int_of(ti, narrow_to_builtin(ti, v.int_val, *ut), promoted_ity(ti, *pt));
 }
 
+const Declaration* plain_class_of(const Node* type);   // below
+
 // #3011 — the Declaration a constant's NAME denotes: its pin, or the pin
 // of a qualified name's last component, or — for a qualified name whose
 // trailing components are UNPINNED — the member the rest of the name
@@ -921,17 +923,16 @@ const Declaration* constant_name_decl(const Node& name) {
         }
         --j;
         const Node* prev = name.children[j].get();
+        if (prev && prev->kind == NodeKind::TemplateId) break;   // `C<int>::p`
         if (prev && prev->kind == NodeKind::NameRef && prev->resolved_decl
             && !prev->is_dependent) {
             break;
         }
     }
     const Node* head = name.children[j].get();
-    if (j + 1 >= name.children.size() || !head
-        || head->kind != NodeKind::NameRef || !head->resolved_decl) {
-        return nullptr;
-    }
-    const Declaration* cur = head->resolved_decl;
+    const Declaration* cur = head && head->kind == NodeKind::TemplateId ? plain_class_of(head)
+        : head && head->kind == NodeKind::NameRef ? head->resolved_decl : nullptr;
+    if (j + 1 >= name.children.size() || !cur) return nullptr;
     for (std::size_t k = j + 1; cur && k < name.children.size(); ++k) {
         const Declaration* m = plain_class_member(cur, name.children[k]->text);
         cur = m ? m : plain_enumerator_member(cur, name.children[k]->text);
@@ -1112,10 +1113,7 @@ bool constant_aggregate_initializer(const Node& declared_type, const Node& initi
             && int_kind_holds_value(*kind, v.int_val,
                 !int_is_signed(v.ity, *ctx.ti), *ctx.ti);
     }
-    const Declaration* cls = type->resolved_decl;
-    if (!cls && type->kind == NodeKind::QualifiedName
-        && !type->children.empty() && type->children.back())
-        cls = type->children.back()->resolved_decl;
+    const Declaration* const cls = plain_class_of(type);
     const Node* body = class_body_of(cls);
     if (!body || body->keyword_id == KeywordId::Union || !cls->bases.empty()
         || !is_aggregate_class(cls) || initializer.kind != NodeKind::InitList) return false;
@@ -1146,15 +1144,21 @@ NodePtr make_int_lit(const target::TargetInfo& ti, std::int64_t v, const Node& s
                      IntKind ity);
 NodePtr make_bool_lit(bool v, const Node& src);
 
-// The class a type names, through cv and pinned aliases; null for a
-// template-id (its pin is the primary, not the class the arguments select)
-// and for anything still dependent.
+// The class a type names, through cv and pinned aliases; for a template-id
+// the instance (its pin is the primary, not the class the arguments select).
+// Null while there is none, and for anything still dependent.
 const Declaration* plain_class_of(const Node* type) {
     for (int hop = 0; type && hop < kMaxNameFoldDepth; ++hop) {
         type = ast_helpers::peel_cv(type);
         const Node* next = value_category::alias_hop_through_pin(type);
         if (!next) break;
         type = next;
+    }
+    if (type && type->kind == NodeKind::TemplateId && type->children.size() > 1 && type->children[0]
+        && !tree_has_dependent_name_ref(*type)) {
+        const Declaration* const primary = class_template_primary(*type->children[0]);
+        const Declaration* const cls = primary ? class_template_instance_decl(*type, primary) : nullptr;
+        return cls && !cls->is_template && !cls->is_dependent ? cls : nullptr;
     }
     if (!type || type->is_dependent
         || (type->kind != NodeKind::NameRef && type->kind != NodeKind::QualifiedName))
@@ -1472,9 +1476,7 @@ ConstantSubobject constant_subobject(const Node& expr, int depth, const EvalCtx&
     if (expr.kind == NodeKind::ParenExpr && expr.children.size() == 1
         && expr.children[0]) return constant_subobject(*expr.children[0], depth + 1, ctx);
     if (expr.kind == NodeKind::NameRef || expr.kind == NodeKind::QualifiedName) {
-        const Declaration* d = expr.resolved_decl;
-        if (!d && !expr.children.empty() && expr.children.back())
-            d = expr.children.back()->resolved_decl;
+        const Declaration* const d = constant_name_decl(expr);
         if (!d || !d->is_constexpr || !d->ast_node
             || d->ast_node->children.empty()) return {};
         const Node* init = constant_var_initializer(expr);
@@ -1570,10 +1572,7 @@ ConstantSubobject member_subobject(const ConstantSubobject& object, std::string_
         if (!next) break;
         type = next;
     }
-    const Declaration* cls = type ? type->resolved_decl : nullptr;
-    if (!cls && type && type->kind == NodeKind::QualifiedName
-        && !type->children.empty() && type->children.back())
-        cls = type->children.back()->resolved_decl;
+    const Declaration* const cls = plain_class_of(type);
     const Node* body = class_body_of(cls);
     if (!body || body->keyword_id == KeywordId::Union || !cls->bases.empty()
         || (!object.built && !is_aggregate_class(cls))) return {};
