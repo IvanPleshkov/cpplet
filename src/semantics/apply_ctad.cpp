@@ -932,11 +932,12 @@ NodePtr try_apply_guide(SymbolTable& st,
     // void>::value_type>>::construct`, which no longer existed.
     // One call, the same public reducer instantiate_materialize.cpp runs after its
     // own substitutions.
-    const long guesses = undecided_alias_pick_count(), asked = class_requests_waited_for();
+    const long guesses = undecided_alias_pick_count();
     reduce_alias_types_deep(sr.tree, st);
     // `cond_t<is_base_of<A, B>::value, X, Y>` before `is_base_of<A, B>` is
-    // made reads as `X`: a guess, and that class is asked for now.
-    if (undecided_alias_pick_count() != guesses && class_requests_waited_for() != asked) {
+    // made reads as `X`, and so does `cond_t<base_v<A, B>, X, Y>` before the
+    // variable has its value: a guess.
+    if (undecided_alias_pick_count() != guesses) {
         waits = true;
         return nullptr;
     }

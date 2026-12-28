@@ -2990,7 +2990,9 @@ NodePtr class_of_guide(const Declaration& d, const std::vector<const Node*>& val
         return nullptr;
     SubstitutionResult made = substitute(*d.ast_node->children[0], mapping, packs, st.target_info());
     if (!made.ok || !made.tree || tree_has_dependent_name_ref(*made.tree)) return nullptr;
+    const long guesses = undecided_alias_pick_count();
     reduce_inferred_alias_ids(made.tree, st);
+    if (undecided_alias_pick_count() != guesses) return nullptr;   // the guess of a type is no class
     return std::move(made.tree);
 }
 

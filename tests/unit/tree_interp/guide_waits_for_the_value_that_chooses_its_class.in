@@ -1,0 +1,53 @@
+// A deduction guide whose result chooses by a value (`cond_t<base_v<G, F>, X, Y>`) waits for the
+// value: the class it gives is never the one of the guess (#3420).
+template<class T> struct id { using type = T; };
+template<class T, class U> constexpr bool same = false; template<class T> constexpr bool same<T, T> = true;
+template<bool B, class T, class U> struct cond { using type = T; }; template<class T, class U> struct cond<false, T, U> { using type = U; };
+template<bool B, class T, class U> using cond_t = typename cond<B, T, U>::type;
+template<class B, class D> constexpr bool base_v = __is_base_of(B, D);
+struct St { static int operator()(char c) { return c; } };
+
+namespace p0 {
+template<class> class fn; template<class R, class... A> class fn<R(A...)> { public: template<class F> fn(F) {} };
+template<class F, class T> struct sig {};
+template<class F, class R, class... A> struct sig<F, R (*)(A...)> { using type = R(A...); };
+template<class F> using sig_t = typename sig<F, decltype(&F::operator())>::type;
+template<class F> fn(F) -> fn<sig_t<F>>;
+int run() { fn d4 = St{}; static_assert(same<decltype(d4), fn<int(char)>>); return 42; }
+}
+
+namespace p1 {
+template<class> class fn; template<class R, class... A> class fn<R(A...)> { public: template<class F> fn(F) {} };
+template<class F, class T> struct sig {};
+template<class F, class R, class G, class... A> struct sig<F, R (*)(G, A...)> { using type = cond_t<base_v<G, F>, R(A...), R(G, A...)>; };
+template<class F> using sig_t = typename sig<F, decltype(&F::operator())>::type;
+template<class F> fn(F) -> fn<sig_t<F>>;
+int run() { fn d4 = St{}; static_assert(same<decltype(d4), fn<int(char)>>); return 42; }
+}
+
+namespace p2 {
+template<class> class fn; template<class R, class... A> class fn<R(A...)> { public: template<class F> fn(F) {} };
+template<class F, class T> struct sig {};
+template<class F, class R, class G, class... A> struct sig<F, R (*)(G, A...)> { using type = typename cond_t<base_v<G, F>, id<R(A...)>, id<R(G, A...)>>::type; };
+template<class F> using sig_t = typename sig<F, decltype(&F::operator())>::type;
+template<class F> fn(F) -> fn<sig_t<F>>;
+int run() { fn d4 = St{}; static_assert(same<decltype(d4), fn<int(char)>>); return 42; }
+}
+
+namespace p3 {
+template<class> class fn; template<class R, class... A> class fn<R(A...)> { public: template<class F> fn(F) {} };
+template<class F, class T> struct sig {};
+template<class F, class R, class G, class... A> struct sig<F, R (G::*)(A...) const> { using type = typename cond_t<base_v<G, F>, id<R(A...)>, id<R(G, A...)>>::type; };
+template<class F> using sig_t = typename sig<F, decltype(&F::operator())>::type;
+template<class F> fn(F) -> fn<sig_t<F>>;
+struct Me { int operator()(char c) const { return c; } };
+int run() { fn d4 = Me{}; static_assert(same<decltype(d4), fn<int(char)>>); return 42; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    if (p3::run() != 42) return 53;
+    return 42;
+}
