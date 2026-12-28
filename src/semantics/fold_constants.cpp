@@ -3052,7 +3052,17 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                         || callee->children[0]->kind != NodeKind::CaptureList
                         || !callee->children[0]->children.empty()) return {};
                     fn = callee;
-                    ret_type = return_type_of_lambda(*fn);
+                    // `[](auto x) { … }(3)`: the call operator that the overload resolution made for `int`.
+                    const Declaration* const made = expr.resolved_decl;
+                    if (made && !made->is_template && is_call_operator_of_a_stateless_closure(*made)
+                        && made->ast_node && made->ast_node->kind == NodeKind::FuncDef) {
+                        fn = made->ast_node;
+                        body_scope = made->introduced_scope;
+                        ret_type = fn->children.empty() ? nullptr : fn->children[0].get();
+                        if (ret_type && ast_helpers::is_auto_builtin(*ret_type)) ret_type = nullptr;
+                    } else {
+                        ret_type = return_type_of_lambda(*fn);
+                    }
                     if (ret_type && !nttp_param_builtin(*ret_type)) return {};
                 } else {
                     const Declaration* d = callee->resolved_decl;
@@ -9368,6 +9378,27 @@ bool names_a_made_function(const Node& template_id) {
     return d && d->kind == DeclKind::Function && d->is_specialization;
 }
 
+// `Pick<n>::value` with `constexpr bool n = narrow('a');` was bound to a member of an instance `Pick<n>`,
+// made from the primary template before `n` had its value. The members of `Pick<false>` are others.
+void unbind_members_of_other_instance(Node& name, const target::TargetInfo& ti) {
+    if (name.kind != NodeKind::QualifiedName) return;
+    const Node* id = nullptr;
+    for (auto& c : name.children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::TemplateId) { id = c.get(); continue; }
+        const Declaration* const member = c->resolved_decl ? c->resolved_decl : name.resolved_decl;
+        const Scope* const scope = id && member ? member->owning_scope : nullptr;
+        const Declaration* const owner = scope && scope->kind == ScopeKind::Class ? scope->owning_decl : nullptr;
+        std::string key;
+        if (!owner || owner->name.find('<') == std::string_view::npos || !canonical::spell(*id, key, ti)) return;
+        const std::string_view made = owner->name;
+        const std::size_t shorter = std::min(key.size(), made.size());
+        if (std::string_view(key).substr(key.size() - shorter) == made.substr(made.size() - shorter)) return;
+        name.resolved_decl = nullptr;
+        c->resolved_decl = nullptr;
+    }
+}
+
 // `owner` — as in `fold_template_arg_constants_q` (#2698).
 bool fold_template_arg_constants_with_backend_rec(Node& n,
                                                   ir::Module& module,
@@ -9417,6 +9448,7 @@ bool fold_template_arg_constants_with_backend_rec(Node& n,
             if (fold_template_arg_constants_with_backend_rec(
                     *c, module, backend, diag, child_owner)) {
                 changed = true;
+                unbind_members_of_other_instance(n, module.target.info);
             }
         }
     }
@@ -9465,6 +9497,7 @@ bool fold_instance_args_rec(Node& n, ir::Module& module,
         if (c && fold_instance_args_rec(*c, module, backend, registry,
                                         child_owner)) {
             changed = true;
+            unbind_members_of_other_instance(n, module.target.info);
         }
     }
     return changed;

@@ -1,0 +1,56 @@
+// `Pick<n>::value` with `constexpr bool n = narrow('a');`, and `Pick<one(1)>::value` with a generic lambda
+// `one`: the value of the argument is known only when the call has its function. Until then no member
+// of the primary template is the answer.
+template <bool B> struct Pick {
+    static constexpr int value = 1;
+    static int f() { return 1; }
+    using type = char;
+    enum { e = 1 };
+    static int g;
+};
+template <bool B> int Pick<B>::g = 1;
+template <> struct Pick<false> {
+    static constexpr int value = 2;
+    static int f() { return 2; }
+    using type = int;
+    enum { e = 2 };
+    static int g;
+};
+int Pick<false>::g = 2;
+
+template <class T> constexpr bool is_int_sized(T x) { return sizeof(x) == sizeof(int); }
+constexpr bool n = is_int_sized('a');
+constexpr bool y = is_int_sized(1);
+constexpr bool in_place = [](auto x) { return sizeof(x) == sizeof(int); }('a');
+
+constexpr auto four = [](auto x) { return x == 4; };
+constexpr auto wide = [](auto x) { return sizeof(x) == sizeof(int); };
+struct Four {
+    template <class T> constexpr bool operator()(T x) const { return x == 4; }
+};
+constexpr Four object{};
+constexpr bool m = four(1);
+
+template <bool B> int fn() { return B ? 1 : 2; }
+template <bool B> struct Uses {
+    static int h() { return Pick<B>::value; }
+};
+
+int main() {
+    if (Pick<n>::value != 2 || Pick<y>::value != 1) return 50;
+    if (Pick<n>::f() != 2) return 51;
+    if (sizeof(Pick<n>::type) != sizeof(int)) return 52;
+    if (Pick<n>::e != 2) return 53;
+    if (Pick<n>::g != 2 || &Pick<n>::g != &Pick<false>::g) return 54;
+    int (*f)() = &Pick<n>::f;
+    if (f() != 2) return 55;
+    if (fn<n>() != 2 || Uses<n>::h() != 2) return 56;
+    if (Pick<in_place>::value != 2) return 57;
+    if (Pick<four(1)>::value != 2 || Pick<four(4)>::value != 1) return 58;
+    if (Pick<wide('a')>::value != 2 || Pick<wide(1)>::value != 1) return 59;
+    if (Pick<object(1)>::value != 2 || Pick<object(4)>::value != 1) return 60;
+    if (Pick<m>::value != 2) return 61;
+    Pick<m> p;
+    if (p.value != 2) return 62;
+    return 42;
+}

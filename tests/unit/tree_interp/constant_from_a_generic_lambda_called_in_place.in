@@ -1,0 +1,38 @@
+// `constexpr int v = [](auto x) { return x + 1; }(3);` is a constant that a template argument, an array
+// bound and a `case` can name.
+template <int N> struct A { int v[N]; };
+constexpr int from_a_loop = []<class T>(T x) {
+    int s = 0;
+    for (T i = 0; i <= x; ++i) s += i;
+    return s;
+}(3);
+A<from_a_loop> g;
+constexpr int doubled = [](auto x) { return x * 2; }(21);
+int arr[doubled];
+struct R {
+    static constexpr int value = [](auto a, auto b) { return a * b; }(3, 'a' - 'a' + 2);
+    int arr[value];
+};
+constexpr bool wide = [](auto x) { return sizeof(x) == sizeof(int); }(1);
+constexpr bool narrow = [](auto x) { return sizeof(x) == sizeof(int); }('a');
+template <bool B> struct Pick { static constexpr int value = 1; };
+template <> struct Pick<false> { static constexpr int value = 2; };
+
+int main() {
+    constexpr int v = [](auto x) { return x + 1; }(3);
+    A<v> a;
+    if (sizeof(a.v) != 4 * sizeof(int)) return 50;
+    if (sizeof(g.v) != 6 * sizeof(int)) return 51;
+    if (sizeof(arr) != 42 * sizeof(int)) return 52;
+    if (sizeof(R) != 6 * sizeof(int)) return 53;
+    switch (4) {
+        case v: break;
+        default: return 54;
+    }
+    if (Pick<wide>::value != 1 || Pick<narrow>::value != 2) return 55;
+    constexpr long long big = [](auto x) { return x * x; }(100000LL);
+    static_assert(big == 10000000000LL);
+    A<(big > 1000)> one;
+    if (sizeof(one.v) != sizeof(int)) return 56;
+    return 42;
+}

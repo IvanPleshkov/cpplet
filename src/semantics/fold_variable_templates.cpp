@@ -1778,6 +1778,7 @@ const Node* type_alias_template_for_use(const Node& tid,
 // `class_member_reads` false: (1) and (2) only, the calls walked whole —
 // the pre-#2058 rule a CUT pick answers by (`pre_2058_pick`).
 bool any_dependent_name_ref(const Node& n);  // defined below
+bool holds_call(const Node& n);              // defined below
 // Is there the size or the alignment of a class in `a` that has no layout yet?
 bool holds_size_not_known_yet(const Node& a, const TargetMaps& maps) {
     if (a.kind == NodeKind::SizeofType || a.kind == NodeKind::SizeofExpr)
@@ -1804,6 +1805,14 @@ bool arg_has_pending_fold(const Node& a, const TargetMaps& maps,
     if ((a.kind == NodeKind::SizeofType || a.kind == NodeKind::SizeofExpr)
         && !any_dependent_name_ref(a) && !fold_template_arg(a, *maps.ti)) {
         return true;
+    }
+    // (6) a constant whose initializer calls a function that has yet to be chosen: `constexpr bool n =
+    // narrow('a');` of a template. The fold after the instantiator knows the value.
+    if (class_member_reads && a.kind == NodeKind::NameRef && a.resolved_decl) {
+        const Declaration& d = *a.resolved_decl;
+        if (d.kind == DeclKind::Variable && (d.is_constexpr || const_with_initializer(d)) && d.ast_node
+            && d.ast_node->kind == NodeKind::VarDecl && d.ast_node->children.size() >= 3 && d.ast_node->children[2]
+            && holds_call(*d.ast_node->children[2]) && !fold_template_arg(a, *maps.ti)) return true;
     }
     // (5) a member of a base class that is an instance to be made: `f` or
     // `D::f` for `struct D : B<int>`. The resolver binds the bare name then.
@@ -2481,6 +2490,18 @@ bool calls_member_of_template_id(const Node& n) {
                        [](const NodePtr& c) { return c && calls_member_of_template_id(*c); });
 }
 
+// `no(1)` with `constexpr auto no = [](auto x) { … };`: the call operator of the object is chosen, and
+// made for its arguments, after this pass.
+bool calls_object(const Node& n) {
+    if (n.kind == NodeKind::CallExpr && !n.children.empty() && n.children[0]) {
+        const Node* const callee = ast_helpers::peel_parens(n.children[0].get());
+        const Declaration* const d = callee->resolved_decl;
+        if (callee->kind == NodeKind::LambdaExpr
+            || (d && (d->kind == DeclKind::Variable || d->name.substr(0, 9) == "__lambda_"))) return true;
+    }
+    return std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return c && calls_object(*c); });
+}
+
 // The constant `name` of `cls`, a class outside any template: its own, or one of a base.
 const Declaration* static_member_of_plain_class(const Declaration* cls, std::string_view name) {
     if (!cls || cls->kind != DeclKind::Type || cls->is_template || cls->is_dependent
@@ -2638,7 +2659,7 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
             fold_template_arg_constants(*holder, *maps.st);
             requested[i] = holder->children[0].get();
             pad_storage.push_back(std::move(holder));
-            if (calls_member_of_template_id(*requested[i])) {
+            if (calls_member_of_template_id(*requested[i]) || calls_object(*requested[i])) {
                 if (decided) *decided = false;
                 return FoldSpecPick::Undecided;
             }
