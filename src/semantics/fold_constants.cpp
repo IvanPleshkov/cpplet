@@ -160,6 +160,8 @@ enum class EnumLeg : std::uint8_t { PerInstanceOnly, Any };
 // does not fold).
 struct ConstantSubobject;   // below
 
+bool arity_admits(const Node& fn, std::size_t nargs);
+
 struct EvalCtx {
     // T2 (#2300) — the target every width / signedness / promotion
     // question of this fold is asked of. Required: there is no default
@@ -193,6 +195,9 @@ struct EvalCtx {
     // non-static data members are what the body's unqualified member names
     // read. Null elsewhere.
     const ConstantSubobject* this_object = nullptr;
+    // The class of the complete object of `this`, for the virtual functions
+    // that the body calls. Null where it is not known.
+    const Declaration* this_class = nullptr;
 };
 
 // `depth` guards the #1186 constant-variable splice below against a
@@ -2161,6 +2166,80 @@ bool names_or_makes_an_object(const Node& e, int depth, const EvalCtx& ctx) {
                return a && eval(*a, depth + 1, ctx).kind != FoldedValue::None; });
 }
 
+// The type of the complete object that `e` names or makes: a reference leads to what it is
+// bound to. Null where that is not known.
+const Node* type_of_complete_object(const Node& e, int depth) {
+    const Node& o = *ast_helpers::peel_parens(&e);
+    if (depth > kMaxNameFoldDepth) return nullptr;
+    if (o.kind == NodeKind::CallExpr) return o.children.empty() ? nullptr : o.children[0].get();
+    if (o.kind != NodeKind::NameRef && o.kind != NodeKind::QualifiedName) return nullptr;
+    const Declaration* d = o.resolved_decl;
+    if (!d && !o.children.empty() && o.children.back()) d = o.children.back()->resolved_decl;
+    if (!d || d->kind != DeclKind::Variable || !d->ast_node || d->ast_node->kind != NodeKind::VarDecl
+        || d->ast_node->children.empty()) return nullptr;
+    const auto& parts = d->ast_node->children;
+    const Node* const type = through_pinned_aliases(parts[0].get());
+    if (!type || type->kind != NodeKind::ReferenceType) return type;
+    return d->is_constexpr && parts.size() >= 3 && parts[2] ? type_of_complete_object(*parts[2], depth + 1) : nullptr;
+}
+
+// The class `type`, of which `member` was found: an instance of a class template is known by its own members.
+const Declaration* class_of_object(const Node* type, const Declaration& member) {
+    if (const Declaration* const cls = type ? plain_class_of(type) : nullptr) return cls;
+    const Node* const id = type ? through_pinned_aliases(ast_helpers::peel_cv(type)) : nullptr;
+    const Declaration* const owner = member.owning_scope ? member.owning_scope->owning_decl : nullptr;
+    if (!id || !owner || id->kind != NodeKind::TemplateId || id->children.empty() || !id->children[0]) return nullptr;
+    const std::string_view head = id->children[0]->text;
+    return !head.empty() && owner->name.substr(0, head.size()) == head
+            && (owner->name.size() == head.size() || owner->name[head.size()] == '<') ? owner : nullptr;
+}
+
+const Scope* members_of(const Declaration& cls) {
+    const Scope* const s = cls.introduced_scope;
+    const Scope* const body = s && s->kind != ScopeKind::Class ? scope_pred::class_body_of_template_params(s) : nullptr;
+    return body ? body : s;
+}
+
+// Is the member function `d` virtual, by its own word or by that of a base ([class.virtual]/2)?
+// True also where a base has a virtual function of that name with other parameters.
+bool may_be_virtual(const Declaration& d, int depth = 0) {
+    if (d.is_virtual || d.is_override || d.is_final_member) return true;
+    const Scope* const s = d.owning_scope;
+    if (!s || s->kind != ScopeKind::Class || !s->owning_decl || depth > kMaxNameFoldDepth) return false;
+    for (const Declaration* base : s->owning_decl->bases) {
+        const Scope* const members = base ? members_of(*base) : nullptr;
+        const auto* const named = members ? members->find_direct(d.name) : nullptr;
+        if (named && std::any_of(named->begin(), named->end(), [&](const Declaration* f) {
+                return f && f->kind == DeclKind::Function && may_be_virtual(*f, depth + 1); })) return true;
+    }
+    return false;
+}
+
+// The function that a call of the virtual function `d` calls for a complete object of the class
+// `cls` ([class.virtual]/2). Null where that is not known here.
+const Declaration* final_overrider(const Declaration& d, const Declaration* cls) {
+    for (int hop = 0; cls && hop < kMaxNameFoldDepth; ++hop) {
+        const Scope* const members = members_of(*cls);
+        if (!members) return nullptr;
+        if (members == d.owning_scope) return &d;
+        if (const auto* const named = members->find_direct(d.name)) {
+            const Declaration* const f = named->size() == 1 ? named->front() : nullptr;
+            if (!f || f->kind != DeclKind::Function || !f->ast_node || !d.ast_node) return nullptr;
+            const auto parameters = [](const Declaration& of) {
+                for (const auto& c : of.ast_node->children)
+                    if (c && c->kind == NodeKind::ParamList) return static_cast<int>(c->children.size());
+                return -1;
+            };
+            const bool overrides = f->is_override || f->is_final_member
+                || (parameters(*f) == 0 && f->is_const_method == d.is_const_method);
+            return overrides && parameters(*f) == parameters(d) ? f : nullptr;
+        }
+        if (cls->bases.size() != 1) return nullptr;
+        cls = cls->bases[0];
+    }
+    return nullptr;
+}
+
 // The call operator of a closure without captures, which reads no object and is constexpr without
 // the word where it can be ([expr.prim.lambda.closure]/5).
 bool is_call_operator_of_a_stateless_closure(const Declaration& d) {
@@ -2183,7 +2262,8 @@ FoldedValue eval_function_body(const Node* fn, const Node* ret_type,
                                const std::vector<const Node*>& args, int depth,
                                const EvalCtx& ctx,
                                const ConstantSubobject* this_object = nullptr,
-                               Scope* body_scope = nullptr) {
+                               Scope* body_scope = nullptr,
+                               const Declaration* this_class = nullptr) {
     const target::TargetInfo& ti = *ctx.ti;
     // #1840 — a result of ENUMERATION type (`constexpr Fl operator|(Fl,
     // Fl)`) is held as the enumeration's value, the way an enumeration
@@ -2279,6 +2359,7 @@ FoldedValue eval_function_body(const Node* fn, const Node* ret_type,
     fresh.call_scope = body_scope;
     fresh.sizeof_query = ctx.sizeof_query;
     fresh.this_object = this_object;
+    fresh.this_class = this_class;
     if (one_return) {
         if (!bound.empty()) fresh.params = &bound;
         return returned(eval(*body->children[0]->children[0], depth + 1, fresh));
@@ -2957,6 +3038,29 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                                 : nullptr;
                             if (named && named->size() == 1) d = named->front();
                         }
+                        // Of several functions with the name, the one that the arguments select.
+                        if (expr.resolved_decl && expr.resolved_decl->kind == DeclKind::Function) {
+                            d = expr.resolved_decl;
+                        } else if (d && d->kind == DeclKind::Function && d->owning_scope && args.kind == NodeKind::ArgList) {
+                            const auto* const named = d->owning_scope->find_direct(d->name);
+                            const auto takes = [&](const Declaration* f) {
+                                return f && f->kind == DeclKind::Function && f->ast_node
+                                    && arity_admits(*f->ast_node, args.children.size());
+                            };
+                            const auto of_arity = named ? std::count_if(named->begin(), named->end(), takes) : 0;
+                            if (of_arity == 1) {
+                                d = *std::find_if(named->begin(), named->end(), takes);
+                            } else if (of_arity > 1) {
+                                if (!ctx.selected_definition) return {};
+                                d = (*ctx.selected_definition)(expr, ctx.call_scope).function;
+                            }
+                        }
+                        // `i.f()` calls the function of the object's class, `i.I::f()` that of `I`.
+                        const Node* const made = object.type && object.init
+                            ? object.type : type_of_complete_object(*callee->children[0], depth);
+                        const Declaration* const cls = d ? class_of_object(made, *d) : nullptr;
+                        if (d && callee->children[1]->kind == NodeKind::NameRef && may_be_virtual(*d))
+                            d = final_overrider(*d, cls);
                         if (!d || d->kind != DeclKind::Function || d->is_static_member
                             || (!d->is_constexpr && !d->is_consteval) || d->is_template
                             || !d->ast_node || d->ast_node->kind != NodeKind::FuncDef
@@ -2970,7 +3074,8 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                         std::vector<const Node*> arg_nodes;
                         for (const auto& a : args.children) arg_nodes.push_back(a.get());
                         return eval_function_body(d->ast_node, d->ast_node->children[0].get(),
-                                                  arg_nodes, depth, ctx, known ? &object : nullptr);
+                                                  arg_nodes, depth, ctx, known ? &object : nullptr,
+                                                  nullptr, cls);
                     }
                     if (ctx.selected_definition && depth < kMaxNameFoldDepth
                         && args.kind == NodeKind::ArgList
@@ -2989,6 +3094,9 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                         }
                         d = def.function;
                     }
+                    // `f()` in a member function is `this->f()`.
+                    if (d && callee->kind == NodeKind::NameRef && may_be_virtual(*d))
+                        d = final_overrider(*d, ctx.this_class);
                     const bool closure = d && is_call_operator_of_a_stateless_closure(*d);
                     if (!d || (!d->is_constexpr && !d->is_consteval && !closure) || d->is_template
                         || !d->ast_node || depth >= kMaxNameFoldDepth
@@ -3002,7 +3110,8 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                 }
                 std::vector<const Node*> arg_nodes;
                 for (const auto& a : args.children) arg_nodes.push_back(a.get());
-                return eval_function_body(fn, ret_type, arg_nodes, depth, ctx, nullptr, body_scope);
+                return eval_function_body(fn, ret_type, arg_nodes, depth, ctx, nullptr, body_scope,
+                                          callee->kind == NodeKind::NameRef ? ctx.this_class : nullptr);
             }
             if (args.kind != NodeKind::ArgList
                 && args.kind != NodeKind::InitList) {

@@ -1,0 +1,29 @@
+// `V<m.f(5)>::v` and `V<S{}(5)>::v` with `static constexpr int v = N;` were 5, the argument of
+// the call, silently: the callee was taken for a type and the call for a cast.
+// Of several member functions `f` the first one was evaluated.
+template <int N> struct V { static constexpr int v = N; };
+struct M { constexpr int f(int) const { return 7; } constexpr int f() const { return 8; } constexpr int f(double) const { return 9; } };
+struct S { constexpr int operator()(int) const { return 7; } constexpr int operator[](int) const { return 8; } };
+constexpr M m{};
+constexpr const M& rm = m;
+constexpr S s{};
+template <class T> struct U { static constexpr int v = V<T{}(3)>::v; };
+int main() {
+    if (V<m.f(1)>::v != 7) return 50;
+    if (V<m.f(1.0)>::v != 9) return 51;
+    if (V<m.f()>::v != 8) return 52;
+    int a[m.f(1)];
+    if (sizeof(a) != 7 * sizeof(int)) return 53;
+    if (V<M{}.f(1.0)>::v != 9) return 54;
+    if constexpr (m.f(1) != 7) return 55;
+    switch (7) { case m.f(1): break; default: return 56; }
+    if (V<rm.f(1.0)>::v != 9) return 57;
+    if (V<S{}(5)>::v != 7) return 58;
+    if (V<s(5)>::v != 7) return 59;
+    if (V<s[5]>::v != 8) return 60;
+    if (V<[](int n) { return n + 1; }(5)>::v != 6) return 61;
+    if (V<int(5)>::v != 5) return 62;
+    if (U<S>::v != 7) return 63;
+    if (V<(&s)->operator()(5)>::v != 7) return 64;
+    return 42;
+}

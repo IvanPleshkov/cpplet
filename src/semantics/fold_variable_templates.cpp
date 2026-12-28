@@ -6135,8 +6135,11 @@ NodePtr try_inline_class_member(
         // that returned the ARGUMENT as the member's value (`Box<sq(5)>
         // ::v` == 5). A callee pinned to a function keeps its call, and
         // so does an object (`Box<l(5)>::v`, `constexpr auto l = [](int x) …`).
+        // And `m.f(5)`, `S{}(5)`, `[](int n) { … }(5)` name no type at all.
         const Node& callee = *sub.tree->children[0];
-        const bool callee_is_function = callee.kind == NodeKind::TemplateId
+        const bool callee_is_function = callee.kind == NodeKind::MemberAccess || callee.kind == NodeKind::CallExpr
+                || callee.kind == NodeKind::LambdaExpr || callee.kind == NodeKind::UnaryOp ? true
+            : callee.kind == NodeKind::TemplateId
             // `f<int>(0)`: a cast only where a class or alias has the name.
             ? !maps.collected->class_templates_all.count(template_id_name(callee))
                   && !maps.collected->alias_templates_all.count(

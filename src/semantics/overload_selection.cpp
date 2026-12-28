@@ -601,6 +601,13 @@ semantics::SelectedDefinition constexpr_definition_of_call(SymbolTable& st, cons
         return {};
     if (semantics::SelectedDefinition member = static_member_of_template_id(st, *call.children[0]);
         member.tree) return member;
+    // `x.f(1)`: the function that is no template.
+    if (call.children[0]->kind == NodeKind::MemberAccess) {
+        semantics::SelectedDefinition def;
+        const Declaration* const f = pick_unevaluated_callee(st, call, scope).decl;
+        if (f && !f->is_template && !f->is_deleted) def.function = f;
+        return def;
+    }
     if (!scope) {
         // Asked away from the call: from where its pinned name is declared.
         // A qualified name is looked up from its first component.

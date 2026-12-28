@@ -4211,7 +4211,9 @@ static bool callee_names_type(const Node& callee) {
         return !callee.children.empty() && callee.children[0]
             && callee_names_type(*callee.children[0]);
     }
-    if (callee.kind == NodeKind::UnaryOp) return false;
+    // Nor do `x.f(5)` and `[](int n) { … }(5)`, whose value was 5.
+    if (callee.kind == NodeKind::UnaryOp || callee.kind == NodeKind::MemberAccess
+        || callee.kind == NodeKind::LambdaExpr || callee.kind == NodeKind::CallExpr) return false;
     switch (callee.kind) {
         case NodeKind::BuiltinType:
         case NodeKind::QualifiedType:
