@@ -1,0 +1,41 @@
+// A pack of function pointers as a template parameter, `int (*...Fs)(int)` ([temp.param]/17).
+int up(int i) { return i + 1; }
+int twice(int i) { return i * 2; }
+int minus(int a, int b) { return a - b; }
+void bump(int& i) { i += 5; }
+int zero() { return 0; }
+
+template <int (*...Fs)(int)> int sum(int v) { return (Fs(v) + ... + 0); }
+template <int (*First)(int), int (*...Rest)(int, int)> int mixed() { return First(1) * 100 + (Rest(9, 2) + ... + 0); }
+template <class T, int (*...Fs)(int)> T typed(T v) { ((v = Fs(v)), ...); return v; }
+template <int (*...Fs)(int)> struct Chain {
+    static constexpr int size = sizeof...(Fs);
+    static int run(int v) { ((v = Fs(v)), ...); return v; }
+    int operator()(int v) const { return run(v); }
+};
+template <class C> struct Longer;
+template <int (*...Fs)(int)> struct Longer<Chain<Fs...>> { using type = Chain<Fs..., up>; };
+template <int (*F)(int), int (*...Fs)(int)> struct Last { static int run(int v) { return Last<Fs...>::run(v); } };
+template <int (*F)(int)> struct Last<F> { static int run(int v) { return F(v); } };
+template <void (*...Fs)(int&)> void each(int& v) { (Fs(v), ...); }
+template <int (*...Fs)()> int none() { return sizeof...(Fs) + (Fs() + ... + 7); }
+template <int (*...Fs)(int)> int table(int at) { int (*all[])(int) = {Fs...}; return all[at](10); }
+template <int (*...Fs)(int)> int chained(Chain<Fs...>) { return sizeof...(Fs); }
+struct Host { template <int (*...Fs)(int)> int of(int v) const { return (Fs(v) + ... + base); } int base = 1; };
+
+int main() {
+    if (sum<>(3) != 0 || sum<up>(3) != 4 || sum<up, twice, up>(3) != 14) return 50;
+    if (mixed<twice>() != 200 || mixed<up, minus, minus>() != 214) return 51;
+    if (typed<long, up, twice>(4) != 10 || typed(4) != 4 || sizeof(typed<long, up>(1)) != sizeof(long)) return 52;
+    if (Chain<up, twice>::size != 2 || Chain<up, twice>::run(1) != 4 || Chain<twice, up>{}(1) != 3) return 53;
+    if (Longer<Chain<twice, twice>>::type::run(1) != 5 || Longer<Chain<>>::type::size != 1) return 54;
+    if (Last<up, up, twice>::run(8) != 16) return 55;
+    int v = 1;
+    each<bump, bump>(v);
+    if (v != 11) return 56;
+    if (none<>() != 7 || none<zero, zero>() != 9) return 57;
+    if (table<up, twice>(0) != 11 || table<up, twice>(1) != 20) return 58;
+    if (chained(Chain<up, up, up>{}) != 3) return 59;
+    if (Host{}.of<up, twice>(5) != 17) return 60;
+    return 42;
+}

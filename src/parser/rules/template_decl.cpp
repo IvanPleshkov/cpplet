@@ -377,19 +377,27 @@ NodePtr try_match_params(Node& p, std::size_t lt_idx, std::size_t gt_idx,
             // inside a ParenGroup respectively, so neither covers a
             // template head and the whole head stayed unfolded (#315).
             // Build the PointerType(FunctionType) here instead.
-            if (name && name->kind == NodeKind::ParenExpr
-                && name->children.size() == 1
-                && name->children[0]
-                && name->children[0]->kind == NodeKind::UnaryOp
-                && name->children[0]->punct_id == PunctuatorId::Star
-                && name->children[0]->children.size() == 1
-                && name->children[0]->children[0]
-                && name->children[0]->children[0]->kind == NodeKind::NameRef
+            // `R (*...F)(Params)` is a pack of them ([temp.param]/17): no expression, so the parentheses
+            // still hold their tokens `*`, `...`, `F`.
+            const bool fnptr_pack = !s.is_pack && name && name->kind == NodeKind::ParenGroup
+                && name->children.size() == 3 && is_punct(name->children[0].get(), PunctuatorId::Star)
+                && is_punct(name->children[1].get(), PunctuatorId::Ellipsis)
+                && name->children[2] && name->children[2]->kind == NodeKind::NameRef;
+            if (((name && name->kind == NodeKind::ParenExpr
+                  && name->children.size() == 1
+                  && name->children[0]
+                  && name->children[0]->kind == NodeKind::UnaryOp
+                  && name->children[0]->punct_id == PunctuatorId::Star
+                  && name->children[0]->children.size() == 1
+                  && name->children[0]->children[0]
+                  && name->children[0]->children[0]->kind == NodeKind::NameRef)
+                 || fnptr_pack)
                 && k + type_consume + 1 < gt_idx) {
                 const Node* params_pg = peek(p, k + type_consume + 1);
                 if (params_pg && params_pg->kind == NodeKind::ParenGroup) {
                     s.name_idx = k + type_consume;
                     s.fnptr_params_idx = k + type_consume + 1;
+                    s.is_pack = fnptr_pack;
                     std::size_t consume = type_consume + 2;
                     if (k + consume < gt_idx
                         && is_punct(peek(p, k + consume), PunctuatorId::Assign)) {
@@ -552,8 +560,9 @@ NodePtr try_match_params(Node& p, std::size_t lt_idx, std::size_t gt_idx,
                             fused.children[1]->children[0]->children[0]);
                     } else {
                         ret_type = std::move(p.children[s.type_or_inner_idx]);
-                        name_ref = std::move(
-                            p.children[s.name_idx]->children[0]->children[0]);
+                        Node& declarator = *p.children[s.name_idx];
+                        name_ref = std::move(s.is_pack ? declarator.children[2]
+                                                       : declarator.children[0]->children[0]);
                     }
                     fnt->children.push_back(std::move(ret_type));
                     fnt->children.push_back(take_param_list_from(
