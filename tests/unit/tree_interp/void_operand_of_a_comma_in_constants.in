@@ -1,0 +1,27 @@
+// #3246 — `(void)0` and `void(0)` have no value, and a constant may evaluate them left of a comma.
+enum { K = ((void)0, 4) };
+enum { L = (void(0), 5) };
+enum { M = ((void)K, (void)(1 + 1), 6) };
+constexpr int m = ((void)0, 7);
+static_assert(((void)0, true));
+char arr[((void)0, 3)];
+template <int N> struct Q { static constexpr int v = N; };
+constexpr int twice(int n) { return ((void)n, n * 2); }
+struct Bits { unsigned b : ((void)0, 3); };
+int main() {
+    if (K != 4) return 50;
+    if (L != 5) return 51;
+    if (M != 6) return 52;
+    if (m != 7) return 53;
+    if (sizeof arr != 3) return 54;
+    if (Q<((void)0, 9)>::v != 9 || Q<(void(0), K)>::v != 4) return 55;
+    char a[twice(4)];
+    if (sizeof a != 8) return 56;
+    Bits s{7};
+    if (++s.b != 0) return 57;
+    switch (K) {
+        case ((void)0, 4): break;
+        default: return 58;
+    }
+    return 42;
+}

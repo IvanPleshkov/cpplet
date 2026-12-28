@@ -2175,6 +2175,11 @@ bool run_for_effects(const Node& e, ConstexprFrame& frame, int depth, const Eval
     if ((e.kind == NodeKind::CastExpr || e.kind == NodeKind::NamedCast) && e.children.size() == 2 && e.children[1]
         && e.children[0]->kind == NodeKind::BuiltinType && e.children[0]->keyword_id == KeywordId::Void)
         return run_for_effects(*e.children[1], frame, depth, ctx);
+    if (e.kind == NodeKind::CallExpr && e.children.size() == 2 && e.children[1]   // `void(0)`, `void()`
+        && e.children[0]->kind == NodeKind::BuiltinType && e.children[0]->keyword_id == KeywordId::Void)
+        return e.children[1]->children.empty()
+            || (e.children[1]->children.size() == 1 && e.children[1]->children[0]
+                && run_for_effects(*e.children[1]->children[0], frame, depth, ctx));
     if (e.kind == NodeKind::TernaryExpr && e.children.size() == 3) {
         const FoldedValue c = eval_with_effects(*e.children[0], frame, depth, ctx, true);
         if (c.kind != FoldedValue::Bool && c.kind != FoldedValue::Int) return false;
@@ -3803,10 +3808,10 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
             // that does not fold leaves the whole unknown. A comma the
             // resolver dispatched to a user `operator,` is a call (#782).
             if (expr.children.empty() || expr.resolved_decl) return {};
+            // `(void)0` has no value and is a constant.
+            ConstexprFrame no_variables;
             for (std::size_t i = 0; i + 1 < expr.children.size(); ++i) {
-                if (!expr.children[i]
-                    || eval(*expr.children[i], depth, ctx).kind == FoldedValue::None)
-                    return {};
+                if (!expr.children[i] || !run_for_effects(*expr.children[i], no_variables, depth, ctx)) return {};
             }
             return expr.children.back() ? eval(*expr.children.back(), depth, ctx)
                                         : FoldedValue{};
