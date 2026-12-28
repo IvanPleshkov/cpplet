@@ -1171,6 +1171,21 @@ bool selected_member_provably_inaccessible(SymbolTable& st, const Node& access,
     return receiver && member_provably_inaccessible(*receiver, *receiver, member, from);
 }
 
+// The class nearest to `cls`, that class or a base of it, whose using-declaration names a member `name` of `owner`,
+// and the access that it gives.
+static std::pair<const Declaration*, Declaration::Access> named_by_using(const Declaration& cls, const Declaration* owner,
+                                                                         std::string_view name, int depth = 0) {
+    std::pair<const Declaration*, Declaration::Access> out{nullptr, Declaration::Access::Unspecified};
+    if (&cls == owner || !cls.ast_node || depth > 16) return out;
+    const auto here = using_declaration_access(*cls.ast_node, name);
+    if (here != Declaration::Access::Unspecified) return {&cls, here};
+    for (const Declaration* const base : cls.bases) {
+        const auto found = base ? named_by_using(*base, owner, name, depth + 1) : out;
+        if (found.first && (!out.first || found.second == Declaration::Access::Public)) out = found;
+    }
+    return out;
+}
+
 bool member_provably_inaccessible(const Declaration& naming, const Declaration& holder,
                                   const Declaration& member, const Scope* from,
                                   bool through_object) {
@@ -1179,13 +1194,12 @@ bool member_provably_inaccessible(const Declaration& naming, const Declaration& 
     Declaration::Access level = member.access == Declaration::Access::Unspecified && member.specialization_of
         ? member.specialization_of->access : member.access;
     const Declaration* const owner = member.owning_scope->owning_decl;
-    if (owner != &holder && holder.ast_node) {
-        const auto imported = using_declaration_access(*holder.ast_node, member.name);
-        if (imported != Declaration::Access::Unspecified) level = imported;
-    }
+    const auto [importer, imported] = named_by_using(holder, owner, member.name);
+    if (importer) level = imported;
     // A class derived from it has no more right to a private member than any other code.
     if (level == Declaration::Access::Private)
-        return outside_class(holder, from) && (!owner || outside_class(*owner, from));
+        return outside_class(holder, from) && (!owner || outside_class(*owner, from))
+            && (!importer || importer == &holder || outside_class(*importer, from));
     const bool strict = through_object && !member.is_static_member
         && (member.kind == DeclKind::Function || member.kind == DeclKind::Variable);
     return level == Declaration::Access::Protected && unprivileged_context(&naming, from, 0, strict);

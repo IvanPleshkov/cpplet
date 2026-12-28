@@ -1,0 +1,42 @@
+// The access of a member is the one that the nearest using-declaration gives, in a base class of the object's class too.
+#include <cstddef>
+class Raw {
+protected:
+    int cells[4] = {3, 5, 7, 11};
+    int& operator[](std::size_t i) { return cells[i]; }
+    int operator()(int k) const { return k * cells[0]; }
+    int operator-() const { return -cells[1]; }
+    const Raw* operator->() const { return this; }
+    int get(int i) const { return cells[i]; }
+public:
+    int size = 4;
+};
+class Open : public Raw {
+public:
+    using Raw::operator[];
+    using Raw::operator();
+    using Raw::operator-;
+    using Raw::operator->;
+    using Raw::get;
+};
+class Named : public Open {};
+class Last : public Named {};
+template <class T> class Base {
+protected:
+    T operator*(T k) const { return k * 2; }
+};
+template <class T> class Middle : public Base<T> {
+public:
+    using Base<T>::operator*;
+};
+template <class T> class Top : public Middle<T> {};
+int main() {
+    Last d;
+    if (d[1] != 5) return 50;
+    if (d(9) != 27) return 51;
+    if (-d != -5) return 52;
+    if (d->size != 4) return 53;
+    if (d.get(2) != 7) return 54;
+    if (Top<int>{} * 21 != 42) return 55;
+    return 42;
+}
