@@ -28,7 +28,7 @@ namespace {
 // ParenGroup the concept name must start a declaration: the token in
 // front of it is never `requires` / `&&` / `||` (a requires-clause
 // ending in a concept-id, `requires B<T> auto f()`, is NOT a
-// constrained placeholder), `operator` or `new`.
+// constrained placeholder) or `operator`. `new C auto(42)` folds as well.
 class ConstrainedAutoRule : public Rule {
 public:
     std::string_view name() const override { return "constrained-auto"; }
@@ -119,7 +119,6 @@ private:
         if (!prev) return true;
         return !is_kw(prev, KeywordId::Requires)
             && !is_kw(prev, KeywordId::Operator)
-            && !is_kw(prev, KeywordId::New)
             && !is_punct(prev, PunctuatorId::LogicalAnd)
             && !is_punct(prev, PunctuatorId::LogicalOr);
     }

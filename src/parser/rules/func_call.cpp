@@ -587,6 +587,9 @@ public:
         // when prev-prev is `::` (out-of-line definition). In a Block
         // body, `~Name(...)` is `~(Name(...))` bitwise-not of a call.
         if (i > 0 && is_punct(peek(p, i, -1), PunctuatorId::Tilde)) {
+            // `s.~decltype(s)()`: the call of a destructor.
+            if (i >= 2 && (is_punct(peek(p, i, -2), PunctuatorId::Dot)
+                           || is_punct(peek(p, i, -2), PunctuatorId::Arrow))) return {};
             const bool dtor_ctx = (p.kind == NodeKind::ClassBody
                 || is_decl_scope_kind(p.kind)
                 || (i >= 2

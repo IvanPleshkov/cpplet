@@ -224,6 +224,9 @@ public:
         const Node* type_node = peek(p, i);
         const Node* tail = peek(p, i, 1);
         if (!type_node) return {};
+        // `s.~decltype(s)()`: the call of a destructor.
+        if (i >= 2 && is_punct(peek(p, i, -1), PunctuatorId::Tilde)
+            && (is_punct(peek(p, i, -2), PunctuatorId::Dot) || is_punct(peek(p, i, -2), PunctuatorId::Arrow))) return {};
         // `decltype(e)` is a Type-shape node, so the same
         // functional-cast shape can be spelled with it as the
         // destination: `decltype(a)(a)`, and — the shape #697 was

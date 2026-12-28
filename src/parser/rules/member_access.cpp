@@ -71,7 +71,7 @@ public:
             if (name && name->kind == NodeKind::NameRef
                 && (is_punct(peek(p, i, tilde_off + 2), PunctuatorId::Less)
                     || opens_list(peek(p, i, tilde_off + 2)))) return {};
-            if (name && (name->kind == NodeKind::TemplateId
+            if (name && (name->kind == NodeKind::TemplateId || name->kind == NodeKind::DecltypeExpr
                          || (name->kind == NodeKind::NameRef
                              && !name->text.empty()))) {
                 pseudo_dtor = true;
@@ -109,7 +109,8 @@ public:
         if (member->kind != NodeKind::NameRef
             && member->kind != NodeKind::TemplateId
             && member->kind != NodeKind::QualifiedName
-            && member->kind != NodeKind::OperatorName) return {};
+            && member->kind != NodeKind::OperatorName
+            && !(pseudo_dtor && member->kind == NodeKind::DecltypeExpr)) return {};
         // `f<1 | 2>(4).m`: the object is the call.
         if (operand_waits_for_list(p, i)) return {};
         // `m.get1<P[4]>(1)`: the member is the template-id (angle_roles.h).

@@ -1,0 +1,43 @@
+// #2752, #1366 — `new C auto(42)`, and `p->~decltype(x)()`.
+template <class T> concept Four = sizeof(T) == 4;
+template <class T, class U> concept Same = __is_same(T, U);
+int gone = 0;
+struct S {
+    int v;
+    S(int x) : v(x) {}
+    S(const S&) = default;
+    ~S() { gone += v; }
+};
+void* operator new(decltype(sizeof 0), void* p) noexcept { return p; }
+template <class T> int through(T c) {
+    alignas(T) unsigned char buf[sizeof(T)];
+    T* p = ::new (static_cast<void*>(buf)) T(c);
+    p->~decltype(c)();
+    return gone;
+}
+int main() {
+    auto p = new Four auto(42);
+    static_assert(__is_same(decltype(p), int*));
+    if (*p != 42) return 50;
+    delete p;
+    auto q = new Same<char> auto('x');
+    static_assert(__is_same(decltype(q), char*));
+    if (*q != 'x') return 51;
+    delete q;
+    auto r = new const Four auto(7);
+    static_assert(__is_same(decltype(r), const int*));
+    if (*r != 7) return 52;
+    delete r;
+    S s(3);
+    alignas(S) unsigned char buf[sizeof(S)];
+    S* k = ::new (static_cast<void*>(buf)) S(s);
+    k->~decltype(s)();
+    if (gone != 3) return 53;
+    (*::new (static_cast<void*>(buf)) S(4)).~decltype(s)();
+    if (gone != 7) return 54;
+    if (through(s) != 10) return 55;
+    int n = 5;
+    n = ~decltype(n)(n);
+    if (n != -6) return 56;
+    return 42;
+}

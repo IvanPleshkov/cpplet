@@ -383,7 +383,7 @@ void walk(Node& parent, SynthNamePool& pool) {
 
 // #2723 — a constrained placeholder that types a VARIABLE or a
 // function's RETURN (`C auto x = e;`, `const C auto& r = v;`,
-// `C decltype(auto) d = e;`, `for (C auto x : r)`, `C auto f()`)
+// `C decltype(auto) d = e;`, `for (C auto x : r)`, `new C auto(e)`, `C auto f()`)
 // deduces exactly as the bare `auto` it constrains
 // ([dcl.type.auto.deduct]/2), so the slot becomes that `auto` again and
 // every deduction site reads it unchanged. The type-constraint rides
@@ -422,6 +422,8 @@ void unconstrain_placeholders_walk(Node& n) {
         && !n.children.empty()) {
         unconstrain_placeholder_slot(n.children[0]);
     }
+    const std::size_t allocated = n.is_pack ? 1 : 0;   // behind the arguments of a placement form
+    if (n.kind == NodeKind::NewExpr && n.children.size() > allocated) unconstrain_placeholder_slot(n.children[allocated]);
     for (auto& c : n.children)
         if (c) unconstrain_placeholders_walk(*c);
 }
