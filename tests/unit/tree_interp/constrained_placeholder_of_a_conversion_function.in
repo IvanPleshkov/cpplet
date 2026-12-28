@@ -1,0 +1,37 @@
+// `operator C auto()` is a conversion function to the deduced type, as `operator auto()` is
+// ([class.conv.fct], [dcl.spec.auto.general]).
+template <class T> concept Any = true;
+template <class T, class U> concept Same = __is_same(T, U);
+namespace n { template <class T> concept Small = sizeof(T) <= 4; }
+struct S { operator Any auto() const { return 42; } };
+struct R {
+    int v = 3;
+    operator Same<int> auto&() { return v; }
+    operator n::Small auto() const { return 'c'; }
+};
+template <class T> struct P {
+    T* p;
+    operator Any auto*() const { return p; }
+    explicit operator n::Small auto() const { return 'd'; }
+};
+int take(int v) { return v; }
+int main() {
+    S s;
+    int r = s;
+    if (r != 42) return 50;
+    if (static_cast<int>(s) != 42) return 51;
+    if (take(s) != 42) return 52;
+    R q;
+    int& i = q;
+    i = 4;
+    if (q.v != 4) return 53;
+    const R c{};
+    char ch = c;
+    if (ch != 'c') return 54;
+    int k = 9;
+    P<int> p{&k};
+    int* kp = p;
+    if (kp != &k) return 55;
+    if (static_cast<char>(p) != 'd') return 56;
+    return 42;
+}

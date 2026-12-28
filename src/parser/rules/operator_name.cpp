@@ -69,7 +69,19 @@ bool is_overloadable_punct(PunctuatorId p) {
 bool target_still_growing(Node& p, std::size_t i) {
     const Node* after = peek(p, i, 2);
     return is_punct(after, PunctuatorId::Less)
-        || is_punct(after, PunctuatorId::ScopeResolution);
+        || is_punct(after, PunctuatorId::ScopeResolution)
+        || is_kw(after, KeywordId::Auto);
+}
+
+// `operator C auto()` ([dcl.spec.auto.general]): the constraint `c` as the one
+// child of the `auto` after it, as `unconstrain_placeholder_slot` writes the return
+// type `C auto` (abbreviated_templates.cpp). Null when there is no `auto`.
+NodePtr constrained_placeholder(const Node& c, const Node* after) {
+    if (!after || after->kind != NodeKind::BuiltinType || after->keyword_id != KeywordId::Auto
+        || !after->children.empty()) return nullptr;
+    NodePtr placeholder = deep_copy(*after);
+    placeholder->children.push_back(deep_copy(c));
+    return placeholder;
 }
 
 // Does `t` bottom out in a conversion-type-id the ONE shared speller
@@ -346,13 +358,15 @@ public:
             // `constrained-auto` composer uses for `ns::C auto` /
             // `C<int> auto`.
             if (target_still_growing(p, i)) return {};
+            NodePtr placeholder = constrained_placeholder(*arg, peek(p, i, 2));
+            if (placeholder) alive = 3;
             // Conversion operator with a user-defined target type:
             // `operator MyClass()`. #1223 r2 — the NameRef rides as
             // the ONE child (it used to be flattened into `text`), so a
             // class template's `operator T()` is substituted with the
             // rest of the member and its instance spells `operator
             // int` from the name itself.
-            rep->children.push_back(deep_copy(*arg));
+            rep->children.push_back(placeholder ? std::move(placeholder) : deep_copy(*arg));
         } else if (arg->kind == NodeKind::TemplateId
                     || arg->kind == NodeKind::QualifiedName) {
             // #1217 — a conversion-type-id that is a TEMPLATE-ID
@@ -374,8 +388,13 @@ public:
             // typed` gets to `ns::W<int>`, so a QualifiedName still
             // trailed by `<` is only half the conversion-type-id.
             if (target_still_growing(p, i)) return {};
-            if (!spellable_conversion_target(*arg)) return {};
-            rep->children.push_back(deep_copy(*arg));
+            if (NodePtr placeholder = constrained_placeholder(*arg, peek(p, i, 2))) {
+                alive = 3;
+                rep->children.push_back(std::move(placeholder));
+            } else {
+                if (!spellable_conversion_target(*arg)) return {};
+                rep->children.push_back(deep_copy(*arg));
+            }
         } else if (arg->kind == NodeKind::QualifiedType
                    || arg->kind == NodeKind::DecltypeExpr
                    || arg->kind == NodeKind::PointerType
