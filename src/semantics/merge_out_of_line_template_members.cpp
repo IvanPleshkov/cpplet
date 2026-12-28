@@ -726,6 +726,36 @@ bool same_member_name(const Node& decl, const Node& def, const std::vector<std::
     return same_operator_name(decl, *renamed);
 }
 
+// The type `t`, written with the aliases of the class `body`, in the types that they stand for.
+void replace_class_aliases(NodePtr& t, const Node& body, int depth) {
+    if (!t || depth == 0 || t->kind == NodeKind::QualifiedName) return;
+    if (t->kind == NodeKind::NameRef) {
+        for (const auto& member : body.children) {
+            if (!member || member->children.size() != 2 || !member->children[0] || !member->children[1]) continue;
+            const bool is_using = member->kind == NodeKind::UsingAliasDecl;
+            if (!is_using && member->kind != NodeKind::TypedefDecl) continue;
+            const Node& alias = *member->children[is_using ? 0 : 1];
+            if (alias.kind != NodeKind::NameRef || alias.text != t->text) continue;
+            t = deep_copy(*member->children[is_using ? 1 : 0]);
+            return replace_class_aliases(t, body, depth - 1);
+        }
+        return;
+    }
+    for (NodePtr& c : t->children) replace_class_aliases(c, body, depth);
+}
+
+// Two conversion functions to one type: `operator V() const;` in the class, where `using V = T;`,
+// and `S<T>::operator T() const { … }`.
+bool same_conversion_type(const Node& decl, const Node& def, const Node& body,
+                          const std::vector<std::string_view>& from, const std::vector<std::string_view>& to) {
+    if (!conv_target_of_operator_name(decl) || !conv_target_of_operator_name(def)) return false;
+    NodePtr declared = deep_copy(decl), defined = deep_copy(def);
+    rename_template_params(*defined, from, to);
+    replace_class_aliases(declared, body, 8);
+    replace_class_aliases(defined, body, 8);
+    return same_operator_name(*declared, *defined);
+}
+
 // The bodiless `FuncDecl` in `body` that the out-of-line definition `def`
 // of `name` belongs to. Reported through `out`; false when there is no
 // unique match. Name + arity decides on its own when it picks out exactly
@@ -789,16 +819,22 @@ bool find_splice_target(Node& body, NodeKind want, NodeKind want_alt,
     if (!def_layout(want, lay)) return false;
     const std::size_t nparams = param_count(def);
     std::vector<Slot> found;
+    std::vector<Slot> other_spelling;
     for (std::size_t i = 0; i < body.children.size(); ++i) {
         Slot slot;
         if (!inner_decl_slot(body.children, i, slot)) continue;
         const Node* fn = slot.node();
         if (!fn || (fn->kind != want && fn->kind != want_alt)) continue;
         if (fn->children.size() <= lay.param_idx) continue;
-        if (!fn->children[lay.name_idx]) continue;
-        if (!same_member_name(*fn->children[lay.name_idx], name, from, to)) continue;
-        if (param_count(*fn) == nparams) found.push_back(slot);
+        if (!fn->children[lay.name_idx] || param_count(*fn) != nparams) continue;
+        const Node& declared = *fn->children[lay.name_idx];
+        if (same_member_name(declared, name, from, to)) {
+            found.push_back(slot);
+        } else if (same_conversion_type(declared, name, body, from, to)) {
+            other_spelling.push_back(slot);
+        }
     }
+    if (found.empty()) found = std::move(other_spelling);
     if (found.size() > 1) {
         const std::vector<Slot> overloads = found;
         keep_same_params(found, def, from, to);

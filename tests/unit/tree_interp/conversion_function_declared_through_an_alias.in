@@ -1,0 +1,95 @@
+// #1884: `operator V() const;` in the class, where `using V = T;`, is the function that
+// `S<T>::operator T() const { … }` defines, and the other way round. Each was "function
+// 'operator V' has no body" at the call.
+
+template <class T> struct Declared {
+    using V = T;
+    T v;
+    operator V() const;
+};
+template <class T> Declared<T>::operator T() const { return v; }
+
+template <class T> struct Defined {
+    typedef T V;
+    T v;
+    operator T() const;
+};
+template <class T> Defined<T>::operator V() const { return v; }
+
+// The names of the definition's own parameter, a pointer, two aliases in a row.
+template <class T> struct Pointers {
+    using V = T;
+    using P = V*;
+    T v;
+    operator P();
+    operator const V*() const;
+    operator V();
+};
+template <class U> Pointers<U>::operator U*() { return &v; }
+template <class U> Pointers<U>::operator const U*() const { return &v; }
+template <class U> Pointers<U>::operator U() { return v + 1; }
+
+// Told apart by `const`.
+template <class T> struct Quals {
+    using V = T;
+    operator V();
+    operator V() const;
+};
+template <class T> Quals<T>::operator T() { return 1; }
+template <class T> Quals<T>::operator T() const { return 2; }
+
+// Another alias of the class is another function.
+template <class T> struct Two {
+    using V = T;
+    using W = double;
+    operator V() const;
+    operator W() const;
+};
+template <class T> Two<T>::operator double() const { return 2.5; }
+template <class T> Two<T>::operator T() const { return 7; }
+
+// An explicit specialization of the member.
+template <class T> struct Special {
+    using V = T;
+    operator V() const { return 3; }
+};
+template <> Special<long>::operator long() const { return 4; }
+
+// A class in the class template.
+template <class T> struct Outer {
+    struct In {
+        using V = T;
+        operator V() const;
+    };
+};
+template <class T> Outer<T>::In::operator T() const { return 6; }
+
+int main() {
+    const Declared<int> a{5};
+    if (int(a) != 5) return 50;
+    const Defined<int> b{8};
+    if (int(b) != 8) return 51;
+
+    Pointers<int> p{20};
+    const Pointers<int> cp{30};
+    int* q = p;
+    const int* cq = cp;
+    if (q != &p.v || *q != 20) return 52;
+    if (cq != &cp.v || *cq != 30) return 53;
+
+    Quals<int> n;
+    const Quals<int> c;
+    if (int(n) != 1) return 54;
+    if (int(c) != 2) return 55;
+
+    const Two<int> t;
+    int i = static_cast<int>(t);
+    double d = static_cast<double>(t);
+    if (i != 7 || d != 2.5) return 56;
+
+    if (int(Special<int>{}) != 3) return 57;
+    if (long(Special<long>{}) != 4) return 58;
+
+    if (int(Outer<int>::In{}) != 6) return 59;
+    return 42;
+}
