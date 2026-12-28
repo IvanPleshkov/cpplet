@@ -6826,6 +6826,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
     v->ast_back = &n;
     Variable* v_ptr = v.get();
     current_fn_->locals.push_back(std::move(v));
+    if (n.keyword_id == KeywordId::This) this_var_ = v_ptr;   // see `take_explicit_object`
 
     if (current_scope_) {
         const auto* decls = current_scope_->find_direct(name_n.text);

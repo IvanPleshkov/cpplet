@@ -1,0 +1,22 @@
+// A lambda with an explicit object parameter AND captures, called through a class derived from it:
+// the captures are those of the closure inside the object, `self('a')` is the overload set of the
+// derived class. `[this]`, `[*this]`, `[&]`, `[=]`, `[k]`, an init-capture, a lambda inside, in a
+// class template. (clang++ 18 crashes for some of these: the values are computed by hand.)
+// 42 = ran to the end and passed; 50+ numbers the failing check.
+template <class... F> struct ov : F... { using F::operator()...; }; template <class... F> ov(F...) -> ov<F...>;
+struct Leaf { int v; }; struct Node2 { const Leaf* a; const Leaf* b; };
+struct Q { int base = 5; int go() { auto f = ov{[this](this const auto& self, int n) -> int { return n == 0 ? base : 1 + self('a'); }, [](char) { return 7; }}; return f(3) + f(0); } 
+  int cp() { return [*this](this auto&& self, int n) -> int { return n == 0 ? base : 1 + self(n - 1); }(4); } };
+template <class T> struct W { T t; int go(int n) { auto f = ov{[&](this const auto& self, int k) -> int { return k == 0 ? int(t) + n : 1 + self('a'); }, [=](char) { return n; }}; return f(3) * 100 + f(0); } };
+int main() {
+  int out = 0; auto v = ov{[&](this const auto& self, const Node2& n) -> void { self(*n.a); self(*n.b); out += 100; }, [&](const Leaf& l) { out += l.v; }};
+  Leaf a{1}, b{2}; v(Node2{&a, &b}); if (out != 103) return 50;
+  int k = 3; auto p = [&](this auto&& self, int n) -> int { return n ? k + self(n - 1) : 0; }; if (p(4) != 12) return 51;
+  auto q = [k](this auto self, int n) -> int { return n ? k + self(n - 1) : 0; }; k = 9; if (q(4) != 12) return 52;
+  auto r = [k, s = 2](this const auto& self, auto n) { if (n == 0) return n; return n * s + k * 0 + self(n - 1); }; if (r(3) != 12) return 53;
+  auto m = [n = 0](this auto& self) { return ++n; }; m(); if (m() != 2) return 54;
+  if (Q{}.go() != 13 || Q{}.cp() != 9) return 55;
+  if (W<char>{'\1'}.go(4) != 505) return 56;
+  auto w = [k](this const auto& self, int n) -> int { auto in = [&, k](int j) { return k + (n ? self(n - 1) : 0) + j; }; return in(1); }; if (w(1) != 20) return 57;
+  auto y = ov{[k](this const auto& self, int n) -> int { return n == 0 ? k : k + self('a'); }, [](char) { return 7; }}; if (y(5) != 16 || y(0) != 9) return 58;
+  return 42; }

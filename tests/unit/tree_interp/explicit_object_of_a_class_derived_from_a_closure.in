@@ -1,0 +1,37 @@
+// `overloaded{[](this const auto& self, int n) { … self('a') … }, [](char) { … }}`: `self` is the
+// object of the class derived from the closures, so `self('a')` calls the other lambda
+// ([dcl.fct]/7). It was the closure itself: the call went back to the same lambda without an end.
+// 42 = ran to the end and passed; 50+ numbers the failing check.
+template <class... F> struct ov : F... { using F::operator()...; };
+template <class... F> ov(F...) -> ov<F...>;
+template <class V> int vis(const V& v, int n) { return v(n); }
+struct Leaf { int v; };
+struct Pair { const void* l; const void* r; bool ll, rl; };
+template <class T> int in_template(T n) {
+    auto o = ov{[](this const auto& self, T n) -> int { return n == 0 ? 0 : 1 + self('a'); }, [](char) { return 6; }};
+    return o(n);
+}
+int main() {
+    ov o{[](this const auto& self, int n) -> int { return n == 0 ? 0 : 1 + self('a'); }, [](char) { return 7; }};
+    if (o(5) != 8 || o('c') != 7 || vis(o, 5) != 8 || vis(o, 0) != 0) return 50;
+    auto t = ov{[](this const auto& self, const Pair& n) -> int {
+                    return (n.ll ? self(*static_cast<const Leaf*>(n.l)) : self(*static_cast<const Pair*>(n.l)))
+                         + (n.rl ? self(*static_cast<const Leaf*>(n.r)) : self(*static_cast<const Pair*>(n.r)));
+                },
+                [](const Leaf& l) { return l.v; }};
+    Leaf a{1}, b{2}, c{39};
+    Pair x{&a, &b, true, true}, y{&x, &c, false, true};
+    if (t(y) != 42) return 51;
+    auto q = [](this auto self, int n) -> int { return n < 2 ? 1 : n * self(n - 1); };
+    if (q(5) != 120) return 52;
+    auto r = [](this auto&& self, auto x, int n) { if (n == 0) return x; return self(x + x, n - 1); };
+    if (r(2, 3) != 16 || r(0.5, 1) != 1.0) return 53;
+    if ([](this const auto& self, int n) -> int { return n == 0 ? 0 : 1 + self(n - 1); }(5) != 5) return 54;
+    int k = 3;
+    auto p = [&](this auto&& self, int n) -> int { return n ? k + self(n - 1) : 0; };
+    if (p(4) != 12) return 55;
+    auto s = ov{[](this const auto& self, int) -> int { return sizeof(self); }, [k = 5LL](char) { return int(k); }};
+    if (s(5) != int(sizeof(s)) || s('a') != 5) return 56;
+    if (in_template(4) != 7 || in_template(0LL) != 0) return 57;
+    return 42;
+}

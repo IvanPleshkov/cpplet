@@ -2,27 +2,29 @@
   (ClassDecl struct
     (NameRef __lambda_0)
     (ClassBody struct
-      (FuncDef
-        (BuiltinType int)
-        (OperatorName operator())
-        (ParamList
-          (ParamDecl
-            (BuiltinType int)
-            (NameRef n)))
-        (Block
-          (VarDecl
-            (ReferenceType
-              (NameRef __lambda_0 -> __lambda_0@18:15))
-            (NameRef self)
-            (UnaryOp *
-              (ThisExpr)))
-          (ReturnStmt
-            (BinaryOp +
-              (CallExpr -> operator()@18:15
-                (NameRef self -> operator()@18:15)
-                (ArgList
-                  (NameRef n -> n@18:36)))
-              (IntegerLit 1)))))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam typename
+            (NameRef __auto_0 dependent)))
+        (FuncDef
+          (BuiltinType int)
+          (OperatorName operator())
+          (ParamList
+            (ParamDecl
+              (ReferenceType
+                (NameRef __auto_0 dependent))
+              (NameRef self))
+            (ParamDecl
+              (BuiltinType int)
+              (NameRef n)))
+          (Block
+            (ReturnStmt
+              (BinaryOp +
+                (CallExpr -> self@18:23
+                  (NameRef self -> self@18:23)
+                  (ArgList
+                    (NameRef n -> n@18:36)))
+                (IntegerLit 1))))))))
   (FuncDef
     (BuiltinType int)
     (NameRef main)
@@ -51,8 +53,35 @@
                     (NameRef n -> n@18:36)))
                 (IntegerLit 1))))))
       (ReturnStmt
-        (CallExpr -> operator()@18:15
-          (NameRef sq -> operator()@18:15)
+        (CallExpr -> __lambda_0::operator()<__lambda_0&>@18:15
+          (QualifiedName -> __lambda_0::operator()<__lambda_0&>@18:15
+            (NameRef __lambda_0 -> __lambda_0@18:15)
+            (NameRef operator() -> __lambda_0::operator()<__lambda_0&>@18:15))
           (ArgList
+            (NameRef sq -> sq@18:5)
             (IntegerLit 5)))))))
+
+== Instance: __lambda_0::operator()<__lambda_0&> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef __lambda_0::operator()<__lambda_0&>)
+  (ParamList
+    (ParamDecl
+      (ReferenceType
+        (NameRef __lambda_0 -> __lambda_0@18:15))
+      (NameRef self))
+    (ParamDecl
+      (BuiltinType int)
+      (NameRef n)))
+  (Block
+    (ReturnStmt
+      (BinaryOp +
+        (CallExpr -> __lambda_0::operator()<__lambda_0&>@18:15
+          (QualifiedName -> __lambda_0::operator()<__lambda_0&>@18:15
+            (NameRef __lambda_0 -> __lambda_0@18:15)
+            (NameRef operator() -> __lambda_0::operator()<__lambda_0&>@18:15))
+          (ArgList
+            (NameRef self -> self@18:23)
+            (NameRef n -> n@18:36)))
+        (IntegerLit 1)))))
 

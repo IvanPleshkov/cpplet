@@ -64,9 +64,10 @@ void record_lambda_static_copies(const Node& orig, const Node& copy,
 // `abbreviate_function_template` (one declaration, for the copy).
 std::unique_ptr<Node> wrap_call_operator(std::unique_ptr<Node> op, const Node* tparams, const Node& le);
 
-// The explicit object parameter of a lambda, `this auto&& self` ([dcl.fct]/6), if `params` begins
-// with one: it is taken out, since a call gives no argument for it, and comes back as the
-// declaration `closure& self = *this;` that the body of the call operator begins with.
+// The explicit object parameter of a lambda ([dcl.fct]/6), if `params` begins with one. `this auto&& self`
+// stays a parameter; what comes back is the declaration `closure* __closure_object = &(closure&)self;`,
+// through which the body reads the captures (null without any). Another type is taken out and comes
+// back as `closure& self = *this;`. The body of the call operator begins with the declaration.
 // `const_object`: the operator is const for it. Both closure builders ask.
 std::unique_ptr<Node> take_explicit_object(Node& params, std::string_view closure,
                                            const Node& lambda, bool& const_object);

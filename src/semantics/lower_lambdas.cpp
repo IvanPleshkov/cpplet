@@ -2,6 +2,7 @@
 
 #include "parser/ast.h"
 #include "semantics/ast_helpers.h"
+#include "semantics/deduce.h"
 #include "semantics/symbol_table.h"
 
 #include <cstdio>
@@ -717,6 +718,34 @@ NodePtr take_explicit_object(Node& params, std::string_view closure, const Node&
     if (params.kind != NodeKind::ParamList || params.children.empty()
         || params.children.front()->kind != NodeKind::ParamDecl
         || params.children.front()->keyword_id != KeywordId::This) return nullptr;
+    // The object can be one of a class derived from the closure, `overloaded{[](this const auto& self,
+    // int n) { … self('a') … }, …}`: a parameter with `auto` stays, and what the body names of its own
+    // closure is read through `closure* this = &(closure&)self;`.
+    const Node& written = *params.children.front();
+    if (written.children.size() > 1 && written.children[0] && written.children[1]
+        && written.children[1]->kind == NodeKind::NameRef && type_contains_auto_anchor(*written.children[0])) {
+        const Node* const captures = ast_helpers::child_at(lambda, 0);
+        if (captures && captures->kind == NodeKind::CaptureList && captures->children.empty()
+            && captures->punct_id == PunctuatorId::Invalid) return nullptr;
+        const auto node = [&](NodeKind kind, PunctuatorId punct, NodePtr of) {
+            auto n = std::make_unique<Node>();
+            n->kind = kind;
+            n->punct_id = punct;
+            n->start_loc = lambda.start_loc;
+            n->end_loc = lambda.end_loc;
+            n->children.push_back(std::move(of));
+            return n;
+        };
+        auto cast = node(NodeKind::CastExpr, PunctuatorId::Invalid,
+                         node(NodeKind::ReferenceType, PunctuatorId::Amp, make_name_ref(closure, lambda)));
+        cast->children.push_back(make_name_ref(written.children[1]->text, lambda));
+        auto object = node(NodeKind::VarDecl, PunctuatorId::Invalid,
+                           node(NodeKind::PointerType, PunctuatorId::Invalid, make_name_ref(closure, lambda)));
+        object->keyword_id = KeywordId::This;
+        object->children.push_back(make_name_ref("__closure_object", lambda));
+        object->children.push_back(node(NodeKind::UnaryOp, PunctuatorId::Amp, std::move(cast)));
+        return object;
+    }
     NodePtr self = std::move(params.children.front());
     params.children.erase(params.children.begin());
     if (self->children.size() < 2) return nullptr;
