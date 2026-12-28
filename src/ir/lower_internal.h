@@ -7151,13 +7151,19 @@ private:
             }
             return builtin_operand_target(m->return_type);
         };
-        auto p = builtin_operand_conversion::pick<TypePtr, Function*>(
-            visible, is_scalar_kind(other) ? other : TypePtr{},
-            allow_explicit, target_of,
-            [](Function* m) { return m->is_explicit; },
-            [](const TypePtr& a, const TypePtr& b) {
-                return same_scalar_type(a, b);
-            });
+        const auto pick = [&](const auto& target) {
+            return builtin_operand_conversion::pick<TypePtr, Function*>(
+                visible, is_scalar_kind(other) ? other : TypePtr{},
+                allow_explicit, target,
+                [](Function* m) { return m->is_explicit; },
+                [](const TypePtr& a, const TypePtr& b) {
+                    return same_scalar_type(a, b);
+                });
+        };
+        auto p = pick(target_of);
+        // For an object that is not const, a function that is not const is better than one that is.
+        if (!p.target && !p.blocked && !src_const)
+            p = pick([&](Function* m) { return m && m->is_const_method ? TypePtr{} : target_of(m); });
         if (blocked) *blocked = p.blocked ? *p.blocked : nullptr;
         return p.target;
     }
@@ -8237,6 +8243,10 @@ private:
     // lowering (an initializer-list backing array inherits its
     // `definition_on_use`).
     GlobalVar* cmp_current_global_ = nullptr;
+    // Two conversion functions of `cls` give a built-in `op` with the arithmetic operand `other` two best candidates:
+    // `a < 7L` for `operator int` and `operator long` ([over.built]). Reported at `at`.
+    bool report_tied_builtin_operand(const Class& cls, const TypePtr& other, BinOp op, const Node& operand,
+                                     const Node& at);
     void convert_class_operands_for_builtin(IrNodePtr& lhs, IrNodePtr& rhs,
                                             const Node& src, BinOp op) {
         auto peel = [](const IrNodePtr& e) -> TypePtr {
@@ -8278,6 +8288,9 @@ private:
                                           opnd);
                 const TypePtr after = peel(side);
                 if (!after || after->kind != TypeKind::Struct) return;
+            } else if (idx < src.children.size() && src.children[idx]
+                       && report_tied_builtin_operand(*self->class_def, other, op, *src.children[idx], src)) {
+                return;
             }
             const bool allow_explicit =
                 builtin_operand_conversion::allows_explicit(contextual);
@@ -8300,9 +8313,16 @@ private:
                     ? src.children[idx].get() : nullptr;
             const bool src_const =
                 opnd_ast && ast_receiver_is_const(*opnd_ast);
-            TypePtr dst = pick_builtin_operand_conversion(
-                self->class_def, other, allow_explicit, &blocked,
-                src_const, src_volatile, &volatile_blocked);
+            const auto pick = [&](const TypePtr& meets) {
+                return pick_builtin_operand_conversion(self->class_def, meets, allow_explicit, &blocked,
+                                                       src_const, src_volatile, &volatile_blocked);
+            };
+            // `p + a`, `p - a`: what moves a pointer is a `ptrdiff_t` ([over.built]).
+            const bool moves_pointer = other && (other->kind == TypeKind::Pointer || other->kind == TypeKind::Array)
+                && (op == BinOp::Add || (op == BinOp::Sub && idx == 1));
+            const TypePtr ptrdiff = module_->types.int_t(module_->target.info.ptrdiff_type);
+            TypePtr dst = pick(moves_pointer && op == BinOp::Add ? ptrdiff : other);
+            if (!dst && !blocked && moves_pointer && op == BinOp::Sub) dst = pick(ptrdiff);
             if (!dst) {
                 if (volatile_blocked && !blocked) {
                     report_cv_blocked_conversion(*src.children[idx],

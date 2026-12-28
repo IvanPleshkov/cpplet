@@ -1,0 +1,30 @@
+// #1845: with `operator int` and `operator long` no built-in candidate is best for an operand of
+// a third arithmetic type, nor for one of the two: the other operand converts as well ([over.built], [over.match.best]).
+#include <compare>
+struct A {
+    int v;
+    operator int() const { return v; }
+    operator long() const { return v; }
+};
+struct D {
+    int v;
+    operator int() const { return v; }
+    operator double() const { return v; }
+};
+int main() {
+    A a{7};
+    D d{7};
+    int n = 0;
+    n += a < 7L;
+    n += (a <=> 7L) == 0;
+    n += a == 7;
+    n += 7LL > a;
+    n += a + 1;
+    n += a * 2.0;
+    n += d * 2.0;
+    n += a % 2;
+    n += a << 1;
+    n += 1 & a;
+    n -= a;
+    return n;
+}

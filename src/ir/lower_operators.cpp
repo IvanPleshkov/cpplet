@@ -258,6 +258,35 @@ bool Lowerer::slice_to_base_subobject(IrNodePtr& expr, TypePtr target_t,
     return true;
 }
 
+bool Lowerer::report_tied_builtin_operand(const Class& cls, const TypePtr& other, BinOp op, const Node& operand,
+                                          const Node& at) {
+    if (constexpr_if_depth_ != 0 || !other || !is_arithmetic_kind(other) || source_is_volatile(operand)) return false;
+    const bool integral = op == BinOp::Mod || op == BinOp::BitShl || op == BinOp::BitShr || op == BinOp::BitAnd
+        || op == BinOp::BitOr || op == BinOp::BitXor;
+    const bool is_const = ast_receiver_is_const(operand);
+    std::vector<const Function*> found;   // the first two whose results are different promoted arithmetic types
+    std::optional<bool> found_const;
+    for (Function* const f : callable_select::conversion_functions_in_hierarchy(&cls)) {
+        if (!f || !is_conversion_op(f) || f->is_explicit || !viable_on_object(f, is_const)) continue;
+        // One that is not const is better for an object that is not, as the hosts have it.
+        if (f->ref_qualifier != Function::RefQualifier::None || (!is_const && f->is_const_method != found_const.value_or(f->is_const_method)))
+            return false;
+        found_const = f->is_const_method;
+        const TypePtr to = builtin_operand_target(f->return_type);
+        if (!to || !is_arithmetic_kind(to) || to->enum_of || (integral && to->kind == TypeKind::Float)) continue;
+        // g++ takes `operator int` beside `operator char`, clang++ refuses the two.
+        const auto promoted = to->kind == TypeKind::Float ? std::nullopt : promoted_int_kind_of(module_->target.info, to);
+        if (to->kind != TypeKind::Float && (to->kind != TypeKind::Int || promoted != to->int_.kind)) continue;
+        if (found.empty() || !same_scalar_type(builtin_operand_target(found[0]->return_type), to)) found.push_back(f);
+        if (found.size() == 2) break;
+    }
+    if (found.size() < 2) return false;
+    if (deleted_call_reported_.count(NodeKey{&operand}) || !deleted_call_reported_.insert(NodeKey{&at}).second) return true;
+    report_lowering_error(diag_loc(at), "use of a built-in operator is ambiguous: '" + std::string(cls.name) + "' has '"
+        + std::string(found[0]->name) + "' and '" + std::string(found[1]->name) + "'");
+    return true;
+}
+
 void Lowerer::report_inaccessible_operator(const Node& op, const Function& target) {
     const Declaration* const member = op.resolved_decl;
     if (constexpr_if_depth_ != 0 || !target.owning_class || !member || member->kind != DeclKind::Function
@@ -2321,7 +2350,9 @@ IrNodePtr Lowerer::lower_binary_operands(const Node& n) {
                 && (is_arithmetic_kind(lt) || moves_pointer)) {
                 const TypePtr wanted = moves_pointer
                     ? module_->types.int_t(module_->target.info.ptrdiff_type) : lt;
-                TypePtr via = pick_builtin_operand_conversion(
+                TypePtr via = !moves_pointer
+                        && report_tied_builtin_operand(*rt->class_def, lt, compound_op, *n.children[1], n)
+                    ? TypePtr{} : pick_builtin_operand_conversion(
                     rt->class_def, wanted, /*allow_explicit=*/false, nullptr,
                     ast_receiver_is_const(*n.children[1]));
                 if (via && (is_arithmetic_kind(lt) || is_arithmetic_kind(via))) {
