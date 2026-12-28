@@ -1,0 +1,23 @@
+// `r++` where the class of `r` is derived from the instance that declares the two operators, in every way of naming it.
+template <class T> struct Base { T* p; Base(T& x) : p(&x) {} };
+template <class T, bool Integer> struct Ops;
+template <class T> struct Ops<T, false> : Base<T> { using Base<T>::Base; using Base<T>::p; T add(T x) const { T old = *p; *p += x; return old; } };
+template <class T> struct Ops<T, true> : Ops<T, false> {
+    using Ops<T, false>::Ops; using Base<T>::p; using Ops<T, false>::add;
+    T operator++() const { return add(1) + 1; } T operator++(int) const { return add(1); }
+    T operator--() const { return add(-1) - 1; } T operator--(int) const { return add(-1); }
+};
+template <class T> struct Ref : Ops<T, true> { using Ops<T, true>::Ops; Ref(T& x) : Ops<T, true>(x) {} Ref(const Ref&) = default; T operator=(T v) const { *this->p = v; return v; } };
+struct Plain { int v = 5; int operator++() { return ++v; } int operator++(int) { return v++; } };
+struct FromPlain : Plain {};
+template <class R> int through(R r) { int a = r++; int b = ++r; int c = r--; int d = --r; return a * 1000 + b * 100 + c * 10 + d; }
+int main() {
+    short s = 5; Ref<short> r(s);
+    int a = r++; if (a != 5 || s != 6) return 50;
+    int b = r--; if (b != 6 || s != 5) return 51;
+    if (++r != 6 || --r != 5 || through(r) != 5775) return 52;
+    const Ref<short> c(s); if (c++ != 5 || c-- != 6 || s != 5) return 53;
+    long l = 1; Ref<long> q(l); if (q++ != 1 || q++ != 2 || l != 3) return 54;
+    FromPlain f; if (f++ != 5 || ++f != 7 || f.v != 7) return 55;
+    return 42;
+}

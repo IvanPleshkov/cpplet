@@ -2461,6 +2461,8 @@ Function* Lowerer::resolve_unary_op_target(const Node& n) {
     // re-pick by arity here for postfix on a class operand.
     // The pinned function is the postfix one where it has the parameter for the `int`: `find_method`
     // knows no function with an explicit object parameter (`auto operator++(this Self&, int)`).
+    // Without a pin `target` is the prefix function here.
+    bool postfix_pinned = false;
     if (const Node* const pinned = n.kind == NodeKind::PostfixUnaryOp && n.resolved_decl ? n.resolved_decl->ast_node : nullptr;
         pinned && pinned->children.size() > 2 && pinned->children[2]
         && pinned->children[2]->kind == NodeKind::ParamList) {
@@ -2468,10 +2470,12 @@ Function* Lowerer::resolve_unary_op_target(const Node& n) {
         const bool object_is_implicit = owner && owner->kind == ScopeKind::Class
             && !ast_helpers::has_explicit_object_parameter(*pinned);
         const auto lowered = fn_ast_to_ir_.find(NodeKey{pinned});
-        if (lowered != fn_ast_to_ir_.end() && pinned->children[2]->children.size() == (object_is_implicit ? 1 : 2))
+        if (lowered != fn_ast_to_ir_.end() && pinned->children[2]->children.size() == (object_is_implicit ? 1 : 2)) {
             target = lowered->second;
+            postfix_pinned = target != nullptr;
+        }
     }
-    if (!target && n.kind == NodeKind::PostfixUnaryOp
+    if (!postfix_pinned && n.kind == NodeKind::PostfixUnaryOp
         && (n.punct_id == PunctuatorId::PlusPlus
              || n.punct_id == PunctuatorId::MinusMinus)
         && !n.children.empty()) {
