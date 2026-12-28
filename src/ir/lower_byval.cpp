@@ -243,8 +243,11 @@ IrNodePtr Lowerer::contextual_convert(IrNodePtr expr, BuiltinOperand target,
             // to the bound ADDRESS: `!s` read `false` whatever the
             // referent held, so the pick of the identity conversion
             // over `operator int()` ran and was then ignored.
-            return referent_value(to_rvalue(make_conversion_call(
-                p.fn, cls, std::move(this_addr), src)));
+            auto call = make_conversion_call(p.fn, cls, std::move(this_addr), src);
+            const TypePtr referent = rt && rt->kind == TypeKind::Reference ? rt->pointee : nullptr;
+            if (referent && (referent->kind == TypeKind::Array || referent->kind == TypeKind::Function))
+                return to_rvalue(std::move(call));   // #2536
+            return referent_value(to_rvalue(std::move(call)));
         }
         // No ordinary conversion function: the pre-r3 by-name step (a
         // filed specialisation the pick skips), then — #2159 — a

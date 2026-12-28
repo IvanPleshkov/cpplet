@@ -1268,6 +1268,12 @@ ScalarConversionPick pick_scalar_conversion(const ScalarConversionQuery& q) {
         // Nothing converts to an enumeration but itself.
         if (dst->enum_of && yt->enum_of != dst->enum_of) return;
         int r = second_standard_conversion_rank(q.ti, yt, dst);
+        // An lvalue of an array or a function decays ([conv.array], [conv.func]).
+        if (yt->kind == TypeKind::Array || yt->kind == TypeKind::Function) {
+            if (dst->kind == TypeKind::Bool) r = kScalarConvPointerToBool;
+            else if (dst->kind == TypeKind::Pointer
+                     && dst->pointee == (yt->kind == TypeKind::Array ? yt->array.elem : yt)) r = kScalarConvExact;
+        }
         // `std::nullptr_t` lowers to the type of `void*`, but converts to every pointer
         // ([conv.ptr]/1).
         if (r <= 0 && dst->kind == TypeKind::Pointer) {

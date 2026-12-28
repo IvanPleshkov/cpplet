@@ -1,0 +1,30 @@
+// The lvalue of an array or a function that a conversion function gives decays, so the class
+// converts to a pointer and to `bool` ([over.match.conv]/1, [conv.array], [conv.func]).
+int g() { return 1; }
+using F = int();
+int arr[3] = {4, 5, 6};
+using A = int[3];
+struct SF { operator F&() const { return g; } };
+struct SA { operator A&() const { return arr; } };
+template <class T> concept Not = requires(T t) { !t; };
+static_assert(Not<SF> && Not<SA>);
+int main() {
+    SF f;
+    if (!f) return 50;
+    if (f) {} else return 51;
+    SA s;
+    if (!s) return 52;
+    bool b = s ? true : false;
+    if (!b) return 53;
+    int n = 0;
+    while (s && n < 2) ++n;
+    if (n != 2) return 54;
+    bool c(s);
+    if (!c) return 55;
+    int* p = s;
+    if (p != arr) return 56;
+    int (*fp)() = f;
+    if (fp() != 1) return 57;
+    if (f() != 1) return 58;
+    return 42;
+}

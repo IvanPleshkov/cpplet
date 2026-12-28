@@ -1,0 +1,17 @@
+// `Tgt& r = a;` with `template<class T> operator T&()` calls the specialization that is deduced from the
+// type of the reference ([dcl.init.ref]/5.1.2, [temp.deduct.conv]).
+struct Tgt { int k = 1; };
+Tgt gt;
+struct Any { template <class T> operator T&() { return reinterpret_cast<T&>(gt); } };
+struct AnyC { template <class T> operator const T&() const { return reinterpret_cast<const T&>(gt); } };
+int main() {
+    Any a;
+    Tgt& r1 = a;
+    if (r1.k != 1) return 50;
+    r1.k = 5;
+    if (gt.k != 5) return 51;
+    AnyC c;
+    const Tgt& r2 = c;
+    if (&r2 != &gt) return 52;
+    return 42;
+}
