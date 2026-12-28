@@ -131,12 +131,16 @@ bool has_unbound_pack(const Node& n, const SubstitutionMap& mapping,
     return false;
 }
 
-// Does a pattern name a template parameter pack without a value yet, outside a nested expansion?
-bool names_unbound_template_pack(const Node& n, const SubstitutionMap& mapping, const SubstitutionPackMap& packs) {
+// Does a pattern name a pack without a value yet, outside a nested expansion? A template parameter pack, or a
+// function parameter pack: `static_cast<A>(u)...` in a member template with the parameter `U... u`.
+bool names_unbound_pack(const Node& n, const SubstitutionMap& mapping, const SubstitutionPackMap& packs) {
     if (n.kind == NodeKind::PackExpansion || n.kind == NodeKind::FoldExpr || n.kind == NodeKind::SizeofPack) return false;
-    if (n.kind == NodeKind::NameRef && n.is_parameter_pack_ref && !mapping.count(n.text) && !packs.count(n.text)) return true;
+    if (n.kind == NodeKind::NameRef && !mapping.count(n.text) && !packs.count(n.text)) {
+        const Node* const declared = n.resolved_decl ? n.resolved_decl->ast_node : nullptr;
+        if (n.is_parameter_pack_ref || (declared && declared->kind == NodeKind::ParamDecl && declared->is_pack)) return true;
+    }
     return std::any_of(n.children.begin(), n.children.end(),
-                       [&](const NodePtr& c) { return c && names_unbound_template_pack(*c, mapping, packs); });
+                       [&](const NodePtr& c) { return c && names_unbound_pack(*c, mapping, packs); });
 }
 
 // #3043 — [basic.type.qualifier]/3, [dcl.array]/6: a cv-qualifier
@@ -210,7 +214,7 @@ std::vector<NodePtr> expand_pack(
     // name first, then bind each pack's i-th element on iteration i.
     std::vector<std::string_view> pack_names;
     collect_pack_names_in_pattern(pattern, pack_mapping, pack_names);
-    if (pack_names.empty() || names_unbound_template_pack(pattern, mapping, pack_mapping)) {
+    if (pack_names.empty() || names_unbound_pack(pattern, mapping, pack_mapping)) {
         // Pack not bound — keep the original PackExpansion shape
         // (a later substitute() pass with a wider mapping may bind
         // it). So too where one pack of several is the class's and is

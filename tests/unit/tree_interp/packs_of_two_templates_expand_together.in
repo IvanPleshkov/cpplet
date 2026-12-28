@@ -1,0 +1,39 @@
+// #3424, #3358: a pattern with a pack of the class template and one of its member template, or a parameter of
+// that, waits for the second: `count(pair<U, W>{U(), w}...)`, `f(static_cast<A>(u)...)`.
+template <class T, class V> struct pair { T a; V b; };
+template <class... T> int count(T...) { return sizeof...(T); }
+int total() { return 0; }
+template <class T, class... R> int total(T t, R... r) { return int(t) + total(r...); }
+
+template <class... U> struct packs {
+    template <class V> struct inner {
+        template <class... W> int pairs(W... w) { return count(pair<U, W>{U(), w}...) + sizeof(V); }
+        template <class... W> int casts(W... w) { return total(U(w)...); }
+    };
+    struct plain {
+        template <class... W> int pairs(W... w) { return count(pair<U, W>{U(), w}...); }
+        template <class... W> int sizes(W...) { return total((sizeof(U) * 10 + sizeof(W))...); }
+    };
+    template <class... W> int casts(W... w) { return total(static_cast<U>(w)...); }
+    template <class... W> int added(W... w) { return total((w + U(1))...); }
+};
+
+template <class F, class... A> struct call {
+    template <class... U> static void run(F f, U... u) { f(static_cast<A>(u)...); }
+};
+int seen = 0;
+void fn(int a, char b) { seen = a + b; }
+
+int main() {
+    packs<int, char>::inner<short> i;
+    if (i.pairs(1, 2) != 2 + int(sizeof(short))) return 50;
+    if (i.casts(3.5, 4.5) != 7) return 51;
+    packs<int, char>::plain p;
+    if (p.pairs(1, 2) != 2) return 52;
+    if (p.sizes('a', 'b') != int(sizeof(int)) * 10 + 1 + 11) return 53;
+    packs<int, char> o;
+    if (o.casts(1.5, 2.5) != 3) return 54;
+    if (o.added(1, 2) != 5) return 55;
+    call<void (*)(int, char), int, char>::run(fn, 40.9, 2L);
+    return seen == 42 ? 42 : 56;
+}

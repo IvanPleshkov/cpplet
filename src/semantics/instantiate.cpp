@@ -1203,7 +1203,10 @@ const Node* instance_argument_list(const Declaration& inst,
     return nullptr;
 }
 
-void augment_class_template_bindings(const Declaration* outer_class_inst,
+namespace {
+
+// `augment_class_template_bindings` for the one class `outer_class_inst`.
+void bind_arguments_of_class(const Declaration* outer_class_inst,
         SubstitutionMap& effective_mapping, SubstitutionPackMap& effective_pack_mapping,
         std::vector<NodePtr>& outer_binding_storage, SymbolTable& st,
         const InstanceRegistry* registry) {
@@ -1294,5 +1297,19 @@ void augment_class_template_bindings(const Declaration* outer_class_inst,
             }
             outer_binding_storage.push_back(std::move(outer_tid));
         }
+    }
+}
+
+}  // namespace
+
+void augment_class_template_bindings(const Declaration* outer_class_inst,
+        SubstitutionMap& mapping, SubstitutionPackMap& packs,
+        std::vector<NodePtr>& storage, SymbolTable& st,
+        const InstanceRegistry* registry) {
+    // `count(pair<U, W>{}...)` in `packs<U...>::inner<V>::g<W...>` waits for `W` in an instance of `inner`.
+    while (outer_class_inst) {
+        bind_arguments_of_class(outer_class_inst, mapping, packs, storage, st, registry);
+        const Scope* const around = class_scope_around(outer_class_inst->owning_scope);
+        outer_class_inst = around ? around->owning_decl : nullptr;
     }
 }
