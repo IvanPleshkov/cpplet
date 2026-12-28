@@ -1,0 +1,45 @@
+// `R::num` in an instance over `lib::kilo`, an alias in a namespace, is a value: `Q<Quotient<A, B>>` had no
+// type until the call was lowered, and each question about it folded the program again (std::ratio_divide
+// with std::kilo: 3 s for this program, 71 s for a small library of units).
+namespace lib {
+constexpr long gcd(long a, long b) { return b == 0 ? a : gcd(b, a % b); }
+template <long N, long D = 1> struct rat {
+    static constexpr long num = N / gcd(N, D);
+    static constexpr long den = D / gcd(N, D);
+    using type = rat<num, den>;
+};
+template <class R1, class R2> struct quotient {
+    static constexpr long g1 = gcd(R1::num, R2::num);
+    static constexpr long g2 = gcd(R2::den, R1::den);
+    using type = typename rat<(R1::num / g1) * (R2::den / g2), (R1::den / g2) * (R2::num / g1)>::type;
+};
+template <class R1, class R2> using divide = typename quotient<R1, R2>::type;
+using kilo = rat<1000>;
+using thousand = kilo;
+}  // namespace lib
+
+template <class, class> constexpr bool same = false;
+template <class T> constexpr bool same<T, T> = true;
+
+template <class S> struct Q { double v; };
+template <class A, class B> auto operator/(const Q<A>& a, const Q<B>& b) { return Q<lib::divide<A, B>>{a.v / b.v}; }
+
+template <class S> struct Scale {
+    static constexpr long n = S::num;
+    template <class S2> static constexpr long to = lib::divide<S2, S>::den;
+};
+
+int main() {
+    Q<lib::kilo> k{36};
+    Q<lib::rat<3600>> h{2};
+    auto r = k / h;
+    if (!same<decltype(r), Q<lib::rat<5, 18>>>) return 50;
+    if (r.v != 18) return 51;
+    Q<lib::thousand> t{36};
+    if (!same<decltype(t / h), Q<lib::rat<5, 18>>>) return 52;
+    if (!same<decltype(h / t), Q<lib::rat<18, 5>>>) return 53;
+    if (Scale<lib::thousand>::n != 1000) return 54;
+    if (Scale<lib::rat<3600>>::to<lib::kilo> != 18) return 55;
+    if (!same<lib::divide<lib::kilo, lib::thousand>, lib::rat<1>>) return 56;
+    return 42;
+}

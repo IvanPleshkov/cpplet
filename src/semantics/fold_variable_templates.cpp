@@ -5724,6 +5724,12 @@ NodePtr try_inline_class_member(
         if (NodePtr inlined = try_inline_type_alias(*head_raw, maps)) {
             inlined_owner = std::move(inlined);
             head_raw = inlined_owner.get();
+        } else {
+            // `R::num` in an instance over `std::kilo`.
+            const Node* target = head_raw;
+            for (int hops = 0; target && target->kind != NodeKind::TemplateId && hops < 32; ++hops)
+                target = canonical::peel_alias_target(*target);
+            if (target) head_raw = target;
         }
     }
     // `D<long>::period::den` or `ms::period::den`, `period` an alias of
