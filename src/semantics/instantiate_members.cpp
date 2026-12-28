@@ -458,6 +458,9 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
     }
     const long cuts = cut_evaluation_count(), waits = class_requests_waited_for();
     const long guesses = undecided_alias_pick_count();
+    // `typename weaker<T, typename common<Ts...>::type>::type` asks for the tail to select `weaker` and to name its
+    // argument: a class without a type yet would be asked for twice at each level.
+    const DecltypeAnswersKept one_question;
     NodePtr named = read_qname_member(qname, st);
     if (!key.empty() && cuts == cut_evaluation_count() && st.reduced_member_names_instances == registry->entries().size()) {
         const bool waited = waits != class_requests_waited_for(), guessed = guesses != undecided_alias_pick_count();

@@ -1,0 +1,29 @@
+// The tail of a list that an argument names is asked for once: 24 levels, not 2^24 questions.
+struct S{}; struct W{};
+template<class A, class B> struct weaker { using type = void; };
+template<> struct weaker<S,S> { using type = S; };
+template<> struct weaker<S,W> { using type = W; };
+template<> struct weaker<W,S> { using type = W; };
+template<> struct weaker<W,W> { using type = W; };
+template<class... Ts> struct common { using type = S; };
+template<class T, class... Ts> struct common<T, Ts...> { using type = typename weaker<T, typename common<Ts...>::type>::type; };
+template<class... Ts> using common_t = typename common<Ts...>::type;
+template<class T> struct tr { using cat = S; };
+template<class C, class T = tr<C>> struct str { C v = 0; };
+template<class C, class T> typename T::cat operator<=>(const str<C, T>& a, const str<C, T>& o) { return typename T::cat{}; }
+using M = str<char>;
+template<class T> T&& declv() noexcept;
+#define X decltype(declv<const M&>() <=> declv<const M&>())
+struct Item {
+    int v = 0;
+    common_t<X, X, X, X, X, X, X, X, X, X, X, X, X, X, X, X, X, X, X, X, X, X, X, X, S> f() const { return S{}; }
+    common_t<X, X, W, X, X, X, X, X, X, X, X, X, X, X, X, X, X, X, X, X, X, X, X, X, S> g() const { return W{}; }
+};
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+int main() {
+    Item a;
+    if (!same<decltype(a.f()), S>) return 50;
+    if (!same<decltype(a.g()), W>) return 51;
+    return 42;
+}
