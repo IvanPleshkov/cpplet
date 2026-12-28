@@ -445,10 +445,26 @@ void expand_integer_seq(NodePtr& slot, SymbolTable& st, const Node* tu_root) {
     wrapper.end_loc = slot->end_loc;
     wrapper.children.push_back(deep_copy(*slot));
     // The length is the last argument of each of the names.
-    Node& args = *wrapper.children[0]->children[1];
-    if (!args.children.empty() && args.children.back() && nttp_arg_needs_value_fold(*args.children.back(), st.target_info()))
-        (void)fold_nttp_slot_to_value(args.children.back(), st, tu_root);
+    const auto fold_length = [&] {
+        Node* const tid = wrapper.children.size() == 1 ? wrapper.children[0].get() : nullptr;
+        if (!tid || tid->kind != NodeKind::TemplateId || tid->children.size() < 2 || !names_integer_seq(*tid)) return;
+        auto& args = tid->children[1]->children;
+        if (!args.empty() && args.back() && nttp_arg_needs_value_fold(*args.back(), st.target_info()))
+            (void)fold_nttp_slot_to_value(args.back(), st, tu_root);
+        // `tuple_size_v<T>` is the cast `size_t(3)`.
+        if (const auto length = !args.empty() && args.back() && args.back()->kind == NodeKind::CastExpr
+                ? semantics::nttp_value(*args.back(), st.target_info()) : std::nullopt) {
+            auto literal = std::make_unique<Node>();
+            literal->kind = NodeKind::IntegerLit;
+            literal->int_value = *length;
+            literal->start_loc = args.back()->start_loc;
+            literal->end_loc = args.back()->end_loc;
+            args.back() = std::move(literal);
+        }
+    };
+    fold_length();
     semantics::fold_variable_templates_in(wrapper, sources, &st);
+    fold_length();
     semantics::fold_intrinsics(wrapper, st);
     if (wrapper.children.size() == 1 && wrapper.children[0]
         && wrapper.children[0]->kind == NodeKind::TemplateId && !names_integer_seq(*wrapper.children[0]))

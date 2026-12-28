@@ -1,0 +1,42 @@
+// The type of `d` comes from a deduced return type, so it is known after the constants of the program are folded.
+// `out << same_v<decltype(d)::rep, int>` (`std::is_same_v` printed) was "unsupported template-id expr", and
+// `ints<size_v<decltype(d)>>` (`std::make_index_sequence<std::tuple_size_v<decltype(t)>>`) was never made a list.
+using size_t = decltype(sizeof 0);
+template <class A, class B> struct same { static constexpr bool value = false; };
+template <class A> struct same<A, A> { static constexpr bool value = true; };
+template <class A, class B> inline constexpr bool same_v = same<A, B>::value;
+template <class... A> struct Tup {};
+template <class T> struct size;
+template <class... A> struct size<Tup<A...>> { static constexpr size_t value = sizeof...(A); };
+template <class T> inline constexpr size_t size_v = size<T>::value;
+template <class R> struct Dur { using rep = R; R r; };
+template <class T, T... I> struct Ints {};
+template <size_t N> using ints = __make_integer_seq<Ints, size_t, N>;
+
+template <class T> auto pass(const T& t) { return t; }
+template <size_t... I> int sum(Ints<size_t, I...>) { return (int(I) + ... + (100 * int(sizeof...(I)))); }
+struct Out {
+    int last = -1;
+    Out& operator<<(const bool& b) { last = b; return *this; }
+};
+
+int main() {
+    auto d = pass(Dur<int>{1});
+    Out o;
+    o << same_v<decltype(d)::rep, int>;
+    if (o.last != 1) return 50;
+    o << same_v<typename decltype(d)::rep, long>;
+    if (o.last != 0) return 51;
+    using D = decltype(d);
+    o << same_v<D::rep, int>;
+    if (o.last != 1) return 52;
+
+    auto t = pass(Tup<int, char, long>{});
+    if (sum(ints<size_v<decltype(t)>>{}) != 303) return 53;
+    if (sum(ints<size<decltype(t)>::value>{}) != 303) return 54;
+    if (sum(ints<sizeof(d)>{}) != 406) return 55;
+    int n = [&]<size_t... I>(Ints<size_t, I...>) { return (int(I) + ... + 0); }(ints<size_v<decltype(t)>>{});
+    if (n != 3) return 56;
+    if (sum(ints<size_v<decltype(pass(Tup<>{}))>>{}) != 0) return 57;
+    return 42;
+}

@@ -16,6 +16,7 @@
 #include "semantics/deduce.h"
 #include "semantics/fold_constants.h"
 #include "semantics/instantiate.h"
+#include "semantics/instantiate_internal.h"
 #include "semantics/lookup.h"
 #include "semantics/lower_lambdas.h"
 #include "semantics/object_class.h"
@@ -7727,11 +7728,18 @@ void walk(Node& node, SymbolTable& st,
         // concrete args. N must be a concrete IntegerLit (post
         // `fold_template_arg_constants`); dependent N is left
         // untouched and re-tried after substitution.
-        if (child->kind == NodeKind::TemplateId
-            && child->children.size() >= 2
-            && child->children[0]
-            && child->children[0]->kind == NodeKind::NameRef
-            && child->children[0]->text == "__make_integer_seq") {
+        const auto is_integer_seq = [](const Node& n) {
+            return n.kind == NodeKind::TemplateId && n.children.size() >= 2 && n.children[0]
+                && n.children[0]->kind == NodeKind::NameRef && n.children[0]->text == "__make_integer_seq";
+        };
+        // `make_index_sequence<std::tuple_size_v<decltype(t)>>{}`: the type of `t` is known since the last round.
+        if (registry && st.tu_root() && child->kind == NodeKind::TemplateId
+            && !(is_integer_seq(*child) && !child->children[1]->children.empty()
+                 && child->children[1]->children.back()->kind == NodeKind::IntegerLit)) {
+            instantiate_internal::expand_integer_seq(node.children[i], st, st.tu_root());
+            child = node.children[i].get();
+        }
+        if (is_integer_seq(*child)) {
             const Node& args = *child->children[1];
             if (args.kind == NodeKind::TemplateArgList
                 && args.children.size() == 3

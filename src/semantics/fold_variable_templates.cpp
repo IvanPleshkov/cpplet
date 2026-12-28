@@ -9662,6 +9662,9 @@ bool fold_variable_ids_over_calls(Node& root, InstanceRegistry& registry, Symbol
     int aliases = 0;
     const std::function<bool(const Node&)> names_a_type_of_an_expression = [&](const Node& n) {
         if (n.kind == NodeKind::DecltypeExpr) return true;
+        // `decltype(d)::rep`: the class has been put in for the `decltype`.
+        if (n.kind == NodeKind::QualifiedName && n.resolved_decl && !n.children.empty() && n.children[0]
+            && n.children[0]->kind == NodeKind::TemplateId) return true;
         const Declaration* const d = n.kind == NodeKind::NameRef ? n.resolved_decl : nullptr;
         if (const Node* target = d && d->ast_node && !d->is_template && aliases < 16
                 ? ast_helpers::alias_target_of(*d->ast_node) : nullptr) {
