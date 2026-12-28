@@ -9766,6 +9766,11 @@ NodePtr type_naming_nttp_to_evaluate(const Node& arg, SymbolTable& st, int hops)
             return deep_copy(*named);
         return type_naming_nttp_to_evaluate(*named, st, hops + 1);
     }
+    if (arg.kind == NodeKind::DecltypeExpr) {
+        // `decltype(p)` with a `Box<S<int>::type> p;`
+        const NodePtr named = hops > 16 || any_dependent_name_ref(arg) ? nullptr : infer_decltype_type(arg, st, nullptr, st.instance_registry());
+        return named ? type_naming_nttp_to_evaluate(*named, st, hops + 1) : nullptr;
+    }
     const long guesses = undecided_alias_pick_count();
     NodePtr type;
     if (arg.kind == NodeKind::QualifiedName) {
@@ -9777,6 +9782,21 @@ NodePtr type_naming_nttp_to_evaluate(const Node& arg, SymbolTable& st, int hops)
         if (alias && !any_dependent_name_ref(arg))
             if (const NodePtr target = expand_alias_template_pattern(arg, *alias))
                 return type_naming_nttp_to_evaluate(*target, st, hops + 1);
+        // `Box<S<int>::type>`
+        if (!type && !alias && hops <= 16 && class_template_decl_of(arg)) {
+            NodePtr whole;
+            for (std::size_t i = 0; i < arg.children[1]->children.size(); ++i) {
+                const Node* const inner = arg.children[1]->children[i].get();
+                if (!inner || any_dependent_name_ref(*inner)) continue;
+                NodePtr named = type_naming_nttp_to_evaluate(*inner, st, hops + 1);
+                // No specialization is compared with a member's type inside of a type, one with its values either.
+                if (!named && inner->kind == NodeKind::QualifiedName) named = member_alias_type_as_written(*inner, st);
+                if (!named || undecided_alias_pick_count() != guesses) continue;
+                if (!whole) whole = deep_copy(arg);
+                whole->children[1]->children[i] = std::move(named);
+            }
+            return whole;
+        }
     } else {
         // `S<int>::type*`, `const S<int>::type&`
         if (arg.kind != NodeKind::PointerType && arg.kind != NodeKind::ReferenceType
@@ -9815,9 +9835,9 @@ bool pick_specialization_evaluating_args(
         const Node* const param = i < params.children.size() ? params.children[i].get() : nullptr;
         if (param && param->kind == NodeKind::TemplateTypeParam) {
             if (NodePtr r = type_naming_nttp_to_evaluate(*requested[i], st)) {
+                (nested_nttp_arg_wants_evaluation(*r, st.target_info(), 0) ? wants : sizes_known) = true;
                 requested[i] = r.get();
                 reduced.push_back(std::move(r));
-                wants = true;
             }
         }
         if (wants) continue;

@@ -1,0 +1,49 @@
+// `Box<Table<int, 1>::iterator>` is `Box<It<int, 2>>` when `iterator` is `It<V, is_map ? 2 : 1>` over a static member of
+// the table: the pick of a partial specialization `same<A, A>` sees both arguments evaluated, at any depth.
+template<class A, class B> struct same { static constexpr bool value = false; };
+template<class A> struct same<A, A> { static constexpr bool value = true; };
+template<class A, class B> constexpr bool same_v = same<A, B>::value;
+template<class V, int K> struct It { V* p; };
+template<class V, int F> struct Table {
+    static constexpr bool is_map = (F & 1) != 0;
+    using iterator = It<V, is_map ? 2 : 1>;
+    using pointer = V*;
+};
+template<class A> struct Box { A a; };
+template<class A, class B> struct Pair { A first; B second; };
+namespace n {
+template<class A, class B> struct Pair { A first; B second; };
+template<class V, int K> struct It { V* p; };
+template<class V> struct Map { static constexpr int kind = sizeof(V) == 4 ? 2 : 1; using iterator = It<V, kind>; };
+}
+template<class T> struct is_box { static constexpr int value = 0; };
+template<class V> struct is_box<Box<It<V, 2>>> { static constexpr int value = 2; };
+template<class V> struct is_box<Box<It<V, 1>>> { static constexpr int value = 1; };
+template<class K> struct Derived : Table<K, 1> {
+    using table = Table<K, 1>;
+    using typename table::iterator;
+    Box<iterator> put() { return Box<iterator>(); }
+};
+template<class K> struct Named { using table = Table<K, 1>; using iterator = typename table::iterator; };
+
+int main() {
+    if (!same<Table<int, 1>::iterator, It<int, 2>>::value) return 50;
+    if (!same<Box<Table<int, 1>::iterator>, Box<It<int, 2>>>::value) return 51;
+    if (same<Box<Table<int, 1>::iterator>, Box<It<int, 1>>>::value) return 52;
+    if (!same_v<Box<Table<int, 2>::iterator>, Box<It<int, 1>>>) return 53;
+    if (!same_v<Pair<Table<int, 1>::iterator, bool>, Pair<It<int, 2>, bool>>) return 54;
+    if (!same_v<n::Pair<n::Map<int>::iterator, bool>, n::Pair<n::It<int, 2>, bool>>) return 55;
+    if (!same_v<n::Pair<bool, n::Map<char>::iterator>, n::Pair<bool, n::It<char, 1>>>) return 56;
+    if (!same_v<Box<Box<Table<long, 3>::iterator>>, Box<Box<It<long, 2>>>>) return 57;
+    if (!same_v<Box<const Table<int, 1>::iterator*>, Box<const It<int, 2>*>>) return 58;
+    if (!same_v<Box<Table<int, 1>::pointer>, Box<int*>>) return 59;
+    if (is_box<Box<Table<int, 1>::iterator>>::value != 2) return 60;
+    if (is_box<Box<Table<int, 0>::iterator>>::value != 1) return 61;
+    if (is_box<Table<int, 0>::iterator>::value != 0) return 62;
+    Box<Derived<int>::iterator> p = Derived<int>().put();
+    if (!same_v<decltype(p), Box<It<int, 2>>> || !same_v<decltype(p), decltype(Derived<int>().put())>) return 63;
+    Box<Named<long>::iterator> q{};
+    if (!same_v<decltype(q), Box<It<long, 2>>> || !same_v<Box<decltype(q)>, Box<Box<It<long, 2>>>>) return 64;
+    if (same_v<decltype(p), Box<Named<long>::iterator>> || is_box<decltype(q)>::value != 2) return 65;
+    return 42;
+}
