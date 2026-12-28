@@ -9811,6 +9811,21 @@ bool nested_nttp_arg_wants_evaluation(const Node& arg,
     return false;
 }
 
+}  // namespace
+
+bool calls_in_a_template_argument(const Node& t, bool in_argument) {
+    if (t.kind == NodeKind::DecltypeExpr || t.kind == NodeKind::SizeofExpr) return false;
+    if (in_argument && t.kind == NodeKind::CallExpr) return true;
+    return std::any_of(t.children.begin(), t.children.end(), [&](const NodePtr& c) {
+        return c && calls_in_a_template_argument(*c, in_argument || t.kind == NodeKind::TemplateArgList);
+    });
+}
+
+bool type_waits_for_a_value(const Node& type, const target::TargetInfo& ti) {
+    return nested_nttp_arg_wants_evaluation(type, ti);
+}
+
+namespace {
 // The type `arg` names through a member alias, where that type is one
 // `nested_nttp_arg_wants_evaluation` asks for; null otherwise, and where the
 // member was read from a primary template on a guess.

@@ -1,0 +1,43 @@
+// `f(4)` has a value ([expr.const]), though only the evaluator that runs the lowered body can tell it: a type over it is
+// not compared, and no default argument is read from the primary template, before that. Each was a silent wrong answer.
+#include <array>
+#include <tuple>
+#include <type_traits>
+constexpr int f(int k) { int n = 1; int& r = n; r = k; return n; }
+template <int N> struct Is { static constexpr int v = N; };
+template <bool B, class T, class F> struct cond { using type = F; };
+template <class T, class F> struct cond<true, T, F> { using type = T; };
+template <bool B, class T, class F> using cond_t = typename cond<B, T, F>::type;
+template <int K, class = typename cond<(f(K) > 3), int, void>::type> struct Q { static constexpr int v = 1; int w = 1; };
+template <int K> struct Q<K, int> { static constexpr int v = 2; int w = 2; };
+template <int K, class U = cond_t<(f(K) > 3), int, char>> struct Room { U u; };
+struct Holds { Q<4> q; Q<1> p; };
+template <int N> struct Nested { Q<N> q; };
+template <int N> using Alias = Q<N>;
+template <int N> int through() { return Q<N>::v; }
+int g(const Q<4>& q) { return q.w; }
+Q<4> global;
+int main() {
+    if (!std::is_same_v<std::array<int, f(4)>, std::array<int, 4>>) return 50;
+    if (std::is_same_v<std::array<int, f(4)>, std::array<int, 5>>) return 51;
+    if (!std::is_same<std::array<int, f(4)>, std::array<int, 4>>::value) return 52;
+    if (std::is_same<std::array<int, f(4)>, int>::value) return 53;
+    if (!std::is_same_v<std::tuple<int, Is<f(4)>>, std::tuple<int, Is<4>>>) return 54;
+    if (!std::is_same_v<std::conditional_t<(f(4) > 3), int, char>, int>) return 55;
+    if (!std::is_same_v<std::conditional_t<(f(2) > 3), int, char>, char>) return 56;
+    if (!std::is_floating_point_v<cond_t<(f(4) > 3), double, int>>) return 57;
+    if (Q<4>::v != 2 || Q<1>::v != 1) return 58;
+    Q<4> q;
+    if (q.w != 2 || q.v != 2 || global.w != 2) return 59;
+    if (sizeof(Room<4>) != sizeof(int) || sizeof(Room<1>) != 1) return 60;
+    Holds h;
+    if (h.q.w != 2 || h.p.w != 1) return 61;
+    Nested<4> n;
+    Nested<1> m;
+    if (n.q.w != 2 || m.q.w != 1) return 62;
+    Alias<4> a;
+    if (a.w != 2 || through<4>() != 2 || through<1>() != 1) return 63;
+    if (g(Q<4>{}) != 2 || g({}) != 2) return 64;
+    const auto lambda = [] { return Q<4>{}.w; };
+    return lambda() == 2 ? 42 : 65;
+}

@@ -2201,6 +2201,8 @@ int Compiler::run_pipeline(Stage stop) {
             (void)refold_waiting_instances(st, registry, diagnostics_);
         });
         semantics::drain_var_template_objects(*root, st);   // #2791
+        // So did `__is_same(array<int, f(4)>, array<int, 4>)`.
+        timed("fold_intrinsics#2", [&] { semantics::fold_intrinsics(*root, st, input_path_, &registry, &diagnostics_, /*final_pass=*/true); });
         timed("evaluate_if_constexpr#2", [&] { semantics::evaluate_if_constexpr_with_instances(*root, registry, st, /*final_pass=*/true); });
         timed("resolve_auto_types#3", [&] { resolve_auto_types_with_instances(st, *root, registry); });
         timed("resolve_overloads#2", [&] { resolve_overloads(st, registry, diagnostics_, *root); });

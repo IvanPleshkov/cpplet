@@ -820,10 +820,16 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
             // resolved against vector<int>'s class body so the
             // canonical name lookup against the registered `less<int>`
             // matches. CB-74.
+            const long guesses = undecided_alias_pick_count();
+            NodePtr written = semantics::calls_in_a_template_argument(*filled) ? deep_copy(*filled) : nullptr;
             reduce_typename_member_aliases(*filled, st);
             if (NodePtr again = try_reduce_qname_member(*filled, st)) {
                 filled = std::move(again);
             }
+            // `class U = cond<(f(K) > 3), int, char>::type` without a value for `f(4)`: no guess is filed.
+            // The argument stays as the default wrote it, and the request waits as one written so does.
+            const bool waits = written && undecided_alias_pick_count() != guesses;
+            if (waits) filled = std::move(written);
             // `U = Fst<const T>` is the type the alias template names: the
             // class is keyed `S<int, const int>`, and a lookup through an alias
             // of `S<T>` finds it by the arguments written here.
@@ -851,7 +857,7 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
             // consumers (the build_mapping skip-guard at lines 479/524)
             // only ever query the PARENT TemplateId, so adding leaf arg
             // nodes here is inert for them.
-            default_filled_tids().insert(NodeKey{filled.get()});
+            if (!waits) default_filled_tids().insert(NodeKey{filled.get()});
             // CB-201 (a) — also set the Node-level flag so the mark
             // survives the deep_copy that substitute() performs when
             // it splices an outer-use-site TID into a substituted body.
@@ -861,7 +867,7 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
             // substituted body's TID still goes through build_mapping
             // to fill its OWN defaults). The flag carries the
             // per-arg "this came from a default" signal alongside.
-            filled->is_default_filled_arg = true;
+            filled->is_default_filled_arg = !waits;
             mut_args.children.push_back(std::move(filled));
             mut_args.live_ticket_.edited();   // #3296
             // Unnamed param — nothing to bind in the

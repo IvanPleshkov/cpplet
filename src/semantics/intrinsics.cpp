@@ -4411,6 +4411,9 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             // one is built, so the two rewrite steps below chain the
             // way they did when they wrote through the AST.
             const Node* a = args.children[ai].get();
+            // `conditional_t<(f(4) > 3), int, char>` read from the primary template, because only the backend knows
+            // the value: the second wave of the driver answers.
+            const auto waits_for_a_value = [&] { return semantics::calls_in_a_template_argument(*args.children[ai]); };
             // #2755 — no answer YET for a `decltype` of a member named
             // through its class, wherever it sits in the argument
             // (`decltype(p.v)`, `decltype(p.v)*`, `Box<decltype(p.v)>`,
@@ -4525,8 +4528,10 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             if (a->kind != NodeKind::DecltypeExpr
                 && operand_type_spells_alias_template(*a)
                 && !any_dependent(*a)) {
+                const long guesses = undecided_alias_pick_count();
                 NodePtr r = deep_copy(*a);
                 reduce_inferred_alias_ids(r, st);
+                if (undecided_alias_pick_count() != guesses && waits_for_a_value()) return nullptr;
                 stage(std::move(r));
             }
             // #3050 — an alias template whose type-id is a member of a
@@ -4543,7 +4548,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 // A specialization picked before its constraint has an answer is a guess: a later pass answers.
                 const long guesses = undecided_alias_pick_count();
                 NodePtr m = reduce_member_alias_for_key(*a, st);
-                if (!t_final_fold && undecided_alias_pick_count() != guesses) return nullptr;
+                if (undecided_alias_pick_count() != guesses && (!t_final_fold || waits_for_a_value())) return nullptr;
                 if (m) stage(std::move(m));
             }
             // `const F` and `const decltype(f)` for a function or a reference have no cv.
@@ -4583,7 +4588,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             // class traits must see through).
             if (ty) reduce_inferred_alias_ids(ty, st);
             // `Info<C>::elem` whose `conditional_t<is_vec(), long long, double>` has no value yet.
-            if (ty && !t_final_fold && registry && undecided_alias_pick_count() != guesses) return nullptr;
+            if (ty && registry && undecided_alias_pick_count() != guesses && (!t_final_fold || waits_for_a_value())) return nullptr;
             // An answer that is not yet a value (deduce.h
             // `decltype_answer_not_yet_a_value`): an EARLY answer that
             // still names a member nothing has looked up (`Out::In`
@@ -5396,8 +5401,12 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         const InstanceRegistry* const made = st.instance_registry();
         const auto has_no_value = [&](const Node& t) { return names_alias_with_arguments(t) || names_unfolded_argument(t, st, 0); };
         if ((!made || !made->root_ast()) && (has_no_value(*lv) || has_no_value(*rv))) return nullptr;
-        return make_bool_lit(types_equal_with_identity(*lv, *rv, st.target_info())
-                                 || same_canonical_type(*lv, *rv, st.target_info()), call);
+        if (types_equal_with_identity(*lv, *rv, st.target_info()) || same_canonical_type(*lv, *rv, st.target_info()))
+            return make_bool_lit(true, call);
+        // `array<int, f(4)>` beside `array<int, 4>`: the second wave of the driver answers.
+        if (lv->kind == rv->kind && (type_waits_for_a_value(*lv, st.target_info()) || type_waits_for_a_value(*rv, st.target_info())))
+            return nullptr;
+        return make_bool_lit(false, call);
     }
     if (name == "__is_integral") {
         // [basic.fundamental] integer types: every kind the ONE mapping

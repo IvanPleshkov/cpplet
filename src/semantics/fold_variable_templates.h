@@ -115,6 +115,12 @@ bool holds_class_pattern(const Node& n);
 // The ids left in the tree and in the instances whose argument is the type of an expression:
 // `same<decltype(f(a)), int>` has a value only when overload resolution has chosen `f`.
 // true = some name an object, now in `root` with an initializer that no pass has seen.
+// `array<int, f(4)>`: has `type` a non-type argument whose value only the backend can tell? Until it
+// has, nobody knows whether two such types are one.
+bool type_waits_for_a_value(const Node& type, const target::TargetInfo& ti);
+// `cond<(f(4) > 3), int, char>::type`: does a template argument in `t` call a function?
+bool calls_in_a_template_argument(const Node& t, bool in_argument = false);
+
 bool fold_variable_ids_over_calls(Node& root, InstanceRegistry& registry, SymbolTable& st);
 
 // The template `C<int>::vt<2>` names once `C<int>` is a class, and `A::vt<2>`
