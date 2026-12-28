@@ -4396,6 +4396,29 @@ bool means_function(const Node& name, const SymbolTable* st, const Node* class_t
                        [](const Declaration* d) { return d && d->kind == DeclKind::Function; });
 }
 
+// `make()(41)`, `R<int>::f(41)` for a closure `f`: the callee is no name of a type, so
+// the call is no cast. (`std::size_t(-1)`, `A<int>::type(4)` are.)
+bool calls_an_object(const Node& callee) {
+    switch (callee.kind) {
+    case NodeKind::CallExpr: case NodeKind::ParenExpr: case NodeKind::LambdaExpr:
+    case NodeKind::MemberAccess: case NodeKind::SubscriptExpr: case NodeKind::TernaryExpr:
+        return true;
+    case NodeKind::QualifiedName: break;
+    default: return false;
+    }
+    if (callee.children.size() < 2 || !callee.children.back()) return false;
+    const auto no_type = [](const Declaration* d) {
+        return d && (d->kind == DeclKind::Function || d->kind == DeclKind::Variable); };
+    if (no_type(callee.resolved_decl) || no_type(callee.children.back()->resolved_decl)) return true;
+    const Node* cls = callee.children[callee.children.size() - 2].get();
+    if (cls && cls->kind == NodeKind::TemplateId && !cls->children.empty()) cls = cls->children[0].get();
+    if (cls && cls->kind == NodeKind::QualifiedName && !cls->resolved_decl && !cls->children.empty()) cls = cls->children.back().get();
+    const Declaration* const of = cls ? cls->resolved_decl : nullptr;
+    const Scope* const members = of ? class_scope_of(*of) : nullptr;
+    const auto* const named = members ? members->find_direct(callee.children.back()->text) : nullptr;
+    return named && !named->empty() && std::all_of(named->begin(), named->end(), no_type);
+}
+
 NodePtr try_inline_alias_template(const Node& tid, const TargetMaps& maps);
 
 // The answer to "is this static data member explicitly specialised for the
@@ -6183,7 +6206,20 @@ NodePtr try_inline_class_member(
             : callee.resolved_decl ? callee.resolved_decl->kind == DeclKind::Function
                                          || callee.resolved_decl->kind == DeclKind::Variable
             : means_function(callee, maps.st, primary_tdecl);
-        if (is_lit && !callee_is_function) {
+        if (is_lit && !callee_is_function && !calls_an_object(callee)) {
+            // `Id<char>::type(300)` is 44, which the class `Id<char>` tells.
+            const NodePtr cast = deep_copy(*sub.tree);
+            const NodePtr of = maps.st && callee.kind == NodeKind::DecltypeExpr
+                ? infer_decltype_type(callee, *maps.st, nullptr) : nullptr;
+            const Node* const type = of ? of.get() : maps.st
+                ? peel_type_alias_chain(&callee, *maps.st, nullptr, maps.st->instance_registry()) : &callee;
+            if (type && type != &callee) cast->children[0] = deep_copy(*type);
+            else if (callee.kind == NodeKind::QualifiedName && callee.children.size() >= 2
+                     && callee.children[callee.children.size() - 2]->kind == NodeKind::TemplateId) return nullptr;
+            const auto converted = semantics::nttp_value(*cast, *maps.ti);
+            if (converted && converted != semantics::nttp_value(*arg, *maps.ti))
+                if (NodePtr value = semantics::fold_template_arg(*cast, *maps.ti))
+                    return keep_member_value_type(std::move(value), member_type, mapping, pack_map, maps);
             NodePtr lit_owned =
                 std::move(sub.tree->children[1]->children[0]);
             lit_owned->start_loc = qname.start_loc;

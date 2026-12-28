@@ -1,0 +1,64 @@
+// `I<make()(41)>::v`, `I<R<int>::f(41)>::v` for a closure or an object with a call operator: a call with one literal
+// was taken for the cast `T(41)`, and its value was the argument, 41. A cast converts: `Id<char>::type(300)` is 44.
+template <int N> struct I { static constexpr int v = N; };
+template <class T> struct Id {
+    using type = T;
+    static constexpr int up(int a) { return a + 1; }
+    static constexpr int up(char) { return 2; }
+};
+struct F { constexpr int operator()(int a) const { return a + 1; } };
+constexpr F object() { return {}; }
+template <class T> constexpr F object_of() { return {}; }
+constexpr auto closure() { return [](int a) { return a + 1; }; }
+template <class T> constexpr auto closure_of() { return [](int a) { T x = T(a); return int(x) + int(sizeof(T)); }; }
+template <class T> constexpr auto generic_of() { return [](auto a) { T x = T(a); return int(x) + int(sizeof(T)); }; }
+template <class T> struct R {
+    static constexpr F object{};
+    static constexpr auto f = [](int a) { return a + 1; };
+    static constexpr auto g = [](auto a) { return int(sizeof(T)) + a; };
+    static constexpr int z = [](auto a) { return int(sizeof(T)) + a; }(38);
+};
+namespace ns {
+using Small = signed char;
+template <class T> struct Q { static constexpr auto f = [](int a) { return a + 1; }; using U = T; static constexpr int g(int a) { return a + 3; } };
+constexpr auto h = [](int a) { return a + 5; };
+constexpr int k(int a) { return a + 6; }
+}
+template <class T> struct W {
+    static constexpr int a = I<ns::Q<T>::f(41)>::v;
+    static constexpr int b = I<typename Id<T>::type(300)>::v;
+    static constexpr int c = I<Id<T>::up(41)>::v;
+};
+
+int main() {
+    // 1. the object is what a call returns
+    if (I<object()(41)>::v != 42) return 50;
+    if (I<object_of<int>()(41)>::v != 42) return 51;
+    if (I<closure()(41)>::v != 42) return 52;
+    if (I<closure_of<char>()(41)>::v != 42) return 53;
+    if (I<closure_of<int>()(38)>::v != 38 + (int)sizeof(int)) return 54;
+    if (I<generic_of<char>()(41)>::v != 42) return 55;
+    // 2. a static member of a class template
+    if (I<R<int>::object(41)>::v != 42) return 56;
+    if (I<R<int>::f(41)>::v != 42) return 57;
+    if (I<R<char>::g(41)>::v != 42) return 58;
+    if (I<R<char>::z>::v != 39 || I<R<int>::z>::v != 38 + (int)sizeof(int)) return 59;
+    if (I<ns::Q<int>::f(41)>::v != 42) return 60;
+    // 3. a lambda, a variable and functions of a namespace, a static member function
+    if (I<[](int a) { return a + 1; }(41)>::v != 42) return 61;
+    if (I<([](int a) { return a + 1; })(41)>::v != 42) return 62;
+    if (I<ns::h(41)>::v != 46) return 63;
+    if (I<ns::k(41)>::v != 47) return 64;
+    if (I<ns::Q<int>::g(41)>::v != 44) return 65;
+    if (I<Id<int>::up(41)>::v != 42) return 66;
+    // 4. a cast
+    if (I<Id<char>::type(300)>::v != 44) return 67;
+    if (I<ns::Small(300)>::v != 44) return 68;
+    if (I<ns::Q<char>::U(300)>::v != 44) return 69;
+    if (I<decltype('a')(300)>::v != 44) return 70;
+    // 5. in a class template
+    if (W<char>::a != 42) return 71;
+    if (W<char>::b != 44) return 72;
+    if (W<int>::c != 42) return 73;
+    return 42;
+}
