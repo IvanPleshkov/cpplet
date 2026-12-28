@@ -8,16 +8,16 @@
     (Methods U U ~U))
   (Class HasBrace
     (Field m_ (Struct U))
-    (Methods ~HasBrace))
+    (Methods HasBrace ~HasBrace))
   (Class HasEqList
     (Field m_ (Struct U))
-    (Methods ~HasEqList))
+    (Methods HasEqList ~HasEqList))
   (Class HasMemInit
     (Field m_ (Struct U))
     (Methods HasMemInit ~HasMemInit))
   (Class HasEqInt
     (Field m_ (Struct U))
-    (Methods ~HasEqInt))
+    (Methods HasEqInt ~HasEqInt))
   (Class std::initializer_list<int>
     (Field begin_ (Pointer (Int int)))
     (Field size_ (Int unsigned int))
@@ -212,15 +212,30 @@
     (Local p (Struct U))
     (Body
       (Block
-        (VarDecl a)
-        (VarDecl b)
+        (Block
+          (VarDecl a)
+          (ExprStmt
+            (Call HasBrace
+              (UnaryOp AddrOf
+                (VarRef a)))))
+        (Block
+          (VarDecl b)
+          (ExprStmt
+            (Call HasEqList
+              (UnaryOp AddrOf
+                (VarRef b)))))
         (Block
           (VarDecl c)
           (ExprStmt
             (Call HasMemInit
               (UnaryOp AddrOf
                 (VarRef c)))))
-        (VarDecl d)
+        (Block
+          (VarDecl d)
+          (ExprStmt
+            (Call HasEqInt
+              (UnaryOp AddrOf
+                (VarRef d)))))
         (Block
           (VarDecl p)
           (ExprStmt
@@ -283,6 +298,57 @@
             (FieldAccess std::initializer_list<int>.size_
               (UnaryOp Deref
                 (VarRef this))))))))
+  (Function HasBrace::HasBrace
+    (Returns (Void))
+    (Param this (Pointer (Struct HasBrace)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (NsdmiInit HasBrace.m_)
+        (Try
+          (Block)
+          (Catch cleanup
+            (Block
+              (ExprStmt
+                (Call ~U
+                  (UnaryOp AddrOf
+                    (FieldAccess HasBrace.m_
+                      (UnaryOp Deref
+                        (VarRef this))))))))))))
+  (Function HasEqList::HasEqList
+    (Returns (Void))
+    (Param this (Pointer (Struct HasEqList)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (NsdmiInit HasEqList.m_)
+        (Try
+          (Block)
+          (Catch cleanup
+            (Block
+              (ExprStmt
+                (Call ~U
+                  (UnaryOp AddrOf
+                    (FieldAccess HasEqList.m_
+                      (UnaryOp Deref
+                        (VarRef this))))))))))))
+  (Function HasEqInt::HasEqInt
+    (Returns (Void))
+    (Param this (Pointer (Struct HasEqInt)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (NsdmiInit HasEqInt.m_)
+        (Try
+          (Block)
+          (Catch cleanup
+            (Block
+              (ExprStmt
+                (Call ~U
+                  (UnaryOp AddrOf
+                    (FieldAccess HasEqInt.m_
+                      (UnaryOp Deref
+                        (VarRef this))))))))))))
   (Function std::max_align_t::~max_align_t
     (Returns (Void))
     (Param this (Pointer (Struct std::max_align_t)))
