@@ -1831,10 +1831,11 @@ std::uint64_t g_constant_outer_read = 0;
 int g_constant_read_nesting = 0;
 
 FoldedValue read_integral_constant_anew(const Node& type, const Node& init,
-                                        int depth, const EvalCtx& ctx);
+                                        int depth, const EvalCtx& ctx, Scope* written_in);
 
+// `written_in`: the class of a static member, whose names the initializer means before they are resolved.
 FoldedValue read_integral_constant(const Node& type, const Node& init,
-                                  int depth, const EvalCtx& ctx) {
+                                  int depth, const EvalCtx& ctx, Scope* written_in = nullptr) {
     if (depth > kMaxNameFoldDepth) return {};
     if (g_constant_read_memo_target != ctx.ti) {
         g_constant_read_memo[0].clear();
@@ -1861,14 +1862,14 @@ FoldedValue read_integral_constant(const Node& type, const Node& init,
     FoldedValue v;
     {
         Nest nest;
-        v = read_integral_constant_anew(type, init, depth, ctx);
+        v = read_integral_constant_anew(type, init, depth, ctx, written_in);
     }
     memo.insert_or_assign(key, ConstantReadMemo{type_key, v, read, depth, sizes, definitions});
     return v;
 }
 
 FoldedValue read_integral_constant_anew(const Node& type, const Node& init,
-                                        int depth, const EvalCtx& ctx) {
+                                        int depth, const EvalCtx& ctx, Scope* written_in) {
     const Node* value = &init;
     while (value->kind == NodeKind::InitList && value->children.size() == 1
            && value->children[0]) value = value->children[0].get();
@@ -1877,6 +1878,7 @@ FoldedValue read_integral_constant_anew(const Node& type, const Node& init,
     // `constexpr int k = sizeof(C);`, `constexpr int k = sz<char>();`
     fresh.sizeof_query = ctx.sizeof_query;
     fresh.selected_definition = ctx.selected_definition;
+    fresh.call_scope = written_in;
     const FoldedValue v = eval(*value, depth + 1, fresh);
     if (type.keyword_id == KeywordId::Bool) {
         if (v.kind == FoldedValue::Bool) return v;
@@ -1927,11 +1929,125 @@ const FoldedValue* frame_value(const ConstexprFrame& frame, const Node& name) {
     return i < frame.size() ? &frame[i].second : nullptr;
 }
 
+// `v` as a slot of the frame holds it: converted to the declared type of the slot.
+bool store_in_frame(std::pair<const Node*, FoldedValue>& slot, const FoldedValue& v, const target::TargetInfo& ti) {
+    const FoldedValue converted = cast_to_builtin(ti, slot.first->children[0].get(), v);
+    if (converted.kind == FoldedValue::None) return false;
+    slot.second = converted;
+    return true;
+}
+
+// The operator of a compound assignment, `=` for `=`, or nothing.
+std::optional<PunctuatorId> operator_of_assignment(PunctuatorId op) {
+    switch (op) {
+        case PunctuatorId::Assign:           return PunctuatorId::Assign;
+        case PunctuatorId::PlusAssign:       return PunctuatorId::Plus;
+        case PunctuatorId::MinusAssign:      return PunctuatorId::Minus;
+        case PunctuatorId::StarAssign:       return PunctuatorId::Star;
+        case PunctuatorId::SlashAssign:      return PunctuatorId::Slash;
+        case PunctuatorId::PercentAssign:    return PunctuatorId::Percent;
+        case PunctuatorId::AmpAssign:        return PunctuatorId::Amp;
+        case PunctuatorId::PipeAssign:       return PunctuatorId::Pipe;
+        case PunctuatorId::CaretAssign:      return PunctuatorId::Caret;
+        case PunctuatorId::LeftShiftAssign:  return PunctuatorId::LeftShift;
+        case PunctuatorId::RightShiftAssign: return PunctuatorId::RightShift;
+        default:                             return std::nullopt;
+    }
+}
+
+bool is_increment(const Node& e) {
+    return (e.kind == NodeKind::UnaryOp || e.kind == NodeKind::PostfixUnaryOp)
+        && (e.punct_id == PunctuatorId::PlusPlus || e.punct_id == PunctuatorId::MinusMinus);
+}
+
+bool changes_an_object(const Node& e) {
+    return is_increment(e) || (e.kind == NodeKind::BinaryOp && operator_of_assignment(e.punct_id))
+        || std::any_of(e.children.begin(), e.children.end(), [](const NodePtr& c) { return c && changes_an_object(*c); });
+}
+
+bool run_for_effects(const Node& e, ConstexprFrame& frame, int depth, const EvalCtx& ctx);
+
+// The value of `e`, which may assign to a slot of the frame or step it: by itself, in
+// parentheses, or in an operand of `,`, `&&` or `||`. All else is a question for `eval`.
+FoldedValue eval_with_effects(const Node& e, ConstexprFrame& frame, int depth, const EvalCtx& ctx,
+                              bool condition = false) {
+    if (!changes_an_object(e)) return condition ? eval_condition(e, depth, ctx) : eval(e, depth, ctx);
+    if (e.resolved_decl || e.children.empty() || !e.children[0]) return {};   // an operator function
+    if (e.kind == NodeKind::ParenExpr) return eval_with_effects(*e.children[0], frame, depth, ctx, condition);
+    if (e.kind == NodeKind::CommaExpr) {
+        for (std::size_t i = 0; i + 1 < e.children.size(); ++i)
+            if (!e.children[i] || !run_for_effects(*e.children[i], frame, depth, ctx)) return {};
+        return e.children.back() ? eval_with_effects(*e.children.back(), frame, depth, ctx, condition) : FoldedValue{};
+    }
+    // The slot of the left operand, itself an assignment in `(m += 1) += 2`.
+    const auto slot = [&]() {
+        const Node* left = ast_helpers::peel_parens(e.children[0].get());
+        if (left->kind != NodeKind::NameRef && left->kind != NodeKind::PostfixUnaryOp
+            && eval_with_effects(*left, frame, depth, ctx).kind == FoldedValue::None) return frame.size();
+        while ((left->kind == NodeKind::BinaryOp && operator_of_assignment(left->punct_id))
+               || (left->kind == NodeKind::UnaryOp && is_increment(*left)))
+            left = ast_helpers::peel_parens(left->children[0].get());
+        return frame_slot(frame, *left);
+    };
+    const auto arithmetic = [&](PunctuatorId op, const FoldedValue& l, const FoldedValue& r) {
+        Node shape;
+        shape.kind = NodeKind::BinaryOp;
+        shape.punct_id = op;
+        const auto promoted = [&](const FoldedValue& v) {   // `b |= x > 1`
+            return v.kind == FoldedValue::Bool ? int_of(*ctx.ti, v.bool_val, IntKind::Int) : v; };
+        return eval_binary(*ctx.ti, shape, promoted(l), promoted(r));
+    };
+    if (is_increment(e)) {
+        const std::size_t at = slot();
+        if (e.children.size() != 1 || at >= frame.size() || frame[at].second.kind != FoldedValue::Int) return {};
+        const FoldedValue before = frame[at].second;
+        const PunctuatorId op = e.punct_id == PunctuatorId::PlusPlus ? PunctuatorId::Plus : PunctuatorId::Minus;
+        if (!store_in_frame(frame[at], arithmetic(op, before, int_of(*ctx.ti, 1, IntKind::Int)), *ctx.ti)) return {};
+        return e.kind == NodeKind::PostfixUnaryOp ? before : frame[at].second;
+    }
+    if (e.kind != NodeKind::BinaryOp || e.children.size() != 2 || !e.children[1]) return {};
+    if (e.punct_id == PunctuatorId::LogicalAnd || e.punct_id == PunctuatorId::LogicalOr) {
+        FoldedValue v;
+        for (const NodePtr& operand : e.children) {
+            v = eval_with_effects(*operand, frame, depth, ctx, true);
+            if (v.kind != FoldedValue::Bool && v.kind != FoldedValue::Int) return {};
+            v = {FoldedValue::Bool, 0, v.kind == FoldedValue::Bool ? v.bool_val : v.int_val != 0};
+            if (v.bool_val == (e.punct_id == PunctuatorId::LogicalOr)) break;
+        }
+        return v;
+    }
+    const std::optional<PunctuatorId> op = operator_of_assignment(e.punct_id);
+    if (!op) return {};
+    FoldedValue v = eval_with_effects(*e.children[1], frame, depth, ctx);   // before the left one ([expr.assign]/1)
+    const std::size_t at = v.kind != FoldedValue::None ? slot() : frame.size();
+    if (at >= frame.size()) return {};
+    if (*op != PunctuatorId::Assign) v = arithmetic(*op, frame[at].second, v);
+    return v.kind != FoldedValue::None && store_in_frame(frame[at], v, *ctx.ti) ? frame[at].second : FoldedValue{};
+}
+
+// `e` without its value: a statement, a left operand of `,`, what is behind `(void)`.
+bool run_for_effects(const Node& e, ConstexprFrame& frame, int depth, const EvalCtx& ctx) {
+    if (e.children.empty() || !e.children[0] || e.resolved_decl) return eval(e, depth, ctx).kind != FoldedValue::None;
+    if (e.kind == NodeKind::ParenExpr) return run_for_effects(*e.children[0], frame, depth, ctx);
+    if (e.kind == NodeKind::CommaExpr)
+        return std::all_of(e.children.begin(), e.children.end(), [&](const NodePtr& c) {
+            return c && run_for_effects(*c, frame, depth, ctx); });
+    if ((e.kind == NodeKind::CastExpr || e.kind == NodeKind::NamedCast) && e.children.size() == 2 && e.children[1]
+        && e.children[0]->kind == NodeKind::BuiltinType && e.children[0]->keyword_id == KeywordId::Void)
+        return run_for_effects(*e.children[1], frame, depth, ctx);
+    if (e.kind == NodeKind::TernaryExpr && e.children.size() == 3) {
+        const FoldedValue c = eval_with_effects(*e.children[0], frame, depth, ctx, true);
+        if (c.kind != FoldedValue::Bool && c.kind != FoldedValue::Int) return false;
+        const NodePtr& arm = e.children[(c.kind == FoldedValue::Bool ? c.bool_val : c.int_val != 0) ? 1 : 2];
+        return arm && run_for_effects(*arm, frame, depth, ctx);
+    }
+    return eval_with_effects(e, frame, depth, ctx).kind != FoldedValue::None;
+}
+
 // #2945 — the statements of a constexpr function body ([dcl.constexpr]/3,
 // [expr.const]/5) a noexcept condition calls, run over its frame: a
 // declaration of a builtin integral / bool local with an initializer,
-// `=` / compound assignment and `++` / `--` of a frame slot (each value
-// converted to the slot's type), `if` / `else`, nested blocks,
+// an expression with its effects on the frame (`run_for_effects`), `if` / `else`, nested blocks,
 // `for` / `while` / `do` with `break` / `continue` ([stmt.iter],
 // [stmt.jump]) and `return`. Anything else — a call for its side
 // effect, a class local, a declaration as a condition — leaves the call
@@ -1955,19 +2071,6 @@ StmtResult exec_constexpr_stmt(const Node& s, ConstexprFrame& frame, int depth,
             return exec_constexpr_stmt(s, frame, depth, inner, ret, budget);
         }
     }
-    auto store = [&](std::size_t slot, const FoldedValue& v) {
-        const Node* decl = frame[slot].first;
-        const FoldedValue converted = cast_to_builtin(ti, decl->children[0].get(), v);
-        if (converted.kind == FoldedValue::None) return false;
-        frame[slot].second = converted;
-        return true;
-    };
-    auto arithmetic = [&](PunctuatorId op, const FoldedValue& l, const FoldedValue& r) {
-        Node shape;
-        shape.kind = NodeKind::BinaryOp;
-        shape.punct_id = op;
-        return eval_binary(ti, shape, l, r);
-    };
     switch (bare_effect ? NodeKind::ExprStmt : s.kind) {
         case NodeKind::Block: {
             const std::size_t mark = frame.size();
@@ -1998,7 +2101,7 @@ StmtResult exec_constexpr_stmt(const Node& s, ConstexprFrame& frame, int depth,
                 || s.children[1]->kind != NodeKind::NameRef
                 || !nttp_param_builtin(*s.children[0])) return StmtResult::Unknown;
             const FoldedValue v = cast_to_builtin(ti, s.children[0].get(),
-                                                  eval(*s.children[2], depth, ctx));
+                                                  eval_with_effects(*s.children[2], frame, depth, ctx));
             if (v.kind == FoldedValue::None) return StmtResult::Unknown;
             frame.emplace_back(&s, v);
             return StmtResult::Next;
@@ -2045,15 +2148,20 @@ StmtResult exec_constexpr_stmt(const Node& s, ConstexprFrame& frame, int depth,
                 return r;
             };
             if (is_for) {
-                const StmtResult r = exec_constexpr_stmt(*s.children[0], frame, depth, ctx,
-                                                         ret, budget);
-                if (r != StmtResult::Next) return leave(StmtResult::Unknown);
+                // `int i = 0, j = n` is a block of two declarations, whose names are those of the loop.
+                const Node& init = *s.children[0];
+                const bool several = init.kind == NodeKind::Block;
+                for (std::size_t i = 0; i < (several ? init.children.size() : 1); ++i) {
+                    const Node* const one = several ? init.children[i].get() : &init;
+                    if (!one || exec_constexpr_stmt(*one, frame, depth, ctx, ret, budget) != StmtResult::Next)
+                        return leave(StmtResult::Unknown);
+                }
             }
             bool first = true;
             for (;;) {
                 if (--budget < 0) return leave(StmtResult::Unknown);
                 if (cond && !(first && s.kind == NodeKind::DoStmt)) {
-                    const FoldedValue c = eval_condition(*cond, depth, ctx);
+                    const FoldedValue c = eval_with_effects(*cond, frame, depth, ctx, true);
                     bool go = false;
                     if (c.kind == FoldedValue::Bool)      go = c.bool_val;
                     else if (c.kind == FoldedValue::Int)  go = c.int_val != 0;
@@ -2079,50 +2187,14 @@ StmtResult exec_constexpr_stmt(const Node& s, ConstexprFrame& frame, int depth,
             if (!bare_effect && (s.children.size() != 1 || !s.children[0])) {
                 return StmtResult::Unknown;
             }
-            const Node& e = bare_effect ? *bare_effect : *s.children[0];
-            if (e.kind == NodeKind::BinaryOp && e.children.size() == 2 && e.children[0]
-                && e.children[1] && !e.resolved_decl) {
-                const std::size_t slot = frame_slot(frame, *e.children[0]);
-                if (slot >= frame.size()) return StmtResult::Unknown;
-                const FoldedValue r = eval(*e.children[1], depth, ctx);
-                if (r.kind == FoldedValue::None) return StmtResult::Unknown;
-                PunctuatorId op = PunctuatorId::Assign;
-                switch (e.punct_id) {
-                    case PunctuatorId::Assign:           break;
-                    case PunctuatorId::PlusAssign:       op = PunctuatorId::Plus; break;
-                    case PunctuatorId::MinusAssign:      op = PunctuatorId::Minus; break;
-                    case PunctuatorId::StarAssign:       op = PunctuatorId::Star; break;
-                    case PunctuatorId::SlashAssign:      op = PunctuatorId::Slash; break;
-                    case PunctuatorId::PercentAssign:    op = PunctuatorId::Percent; break;
-                    case PunctuatorId::AmpAssign:        op = PunctuatorId::Amp; break;
-                    case PunctuatorId::PipeAssign:       op = PunctuatorId::Pipe; break;
-                    case PunctuatorId::CaretAssign:      op = PunctuatorId::Caret; break;
-                    case PunctuatorId::LeftShiftAssign:  op = PunctuatorId::LeftShift; break;
-                    case PunctuatorId::RightShiftAssign: op = PunctuatorId::RightShift; break;
-                    default: return StmtResult::Unknown;
-                }
-                const FoldedValue v = op == PunctuatorId::Assign
-                    ? r : arithmetic(op, frame[slot].second, r);
-                return store(slot, v) ? StmtResult::Next : StmtResult::Unknown;
-            }
-            if ((e.kind == NodeKind::UnaryOp || e.kind == NodeKind::PostfixUnaryOp)
-                && (e.punct_id == PunctuatorId::PlusPlus || e.punct_id == PunctuatorId::MinusMinus)
-                && e.children.size() == 1 && e.children[0] && !e.resolved_decl) {
-                const std::size_t slot = frame_slot(frame, *e.children[0]);
-                if (slot >= frame.size()
-                    || frame[slot].second.kind != FoldedValue::Int) return StmtResult::Unknown;
-                const FoldedValue v = arithmetic(
-                    e.punct_id == PunctuatorId::PlusPlus ? PunctuatorId::Plus : PunctuatorId::Minus,
-                    frame[slot].second, int_of(ti, 1, IntKind::Int));
-                return store(slot, v) ? StmtResult::Next : StmtResult::Unknown;
-            }
-            return StmtResult::Unknown;
+            return run_for_effects(bare_effect ? *bare_effect : *s.children[0], frame, depth, ctx)
+                ? StmtResult::Next : StmtResult::Unknown;
         }
         case NodeKind::IfStmt: {
             if (s.children.size() < 2 || s.children.size() > 3 || !s.children[0]
                 || !s.children[1] || s.children[0]->kind == NodeKind::VarDecl
                 || s.children[0]->kind == NodeKind::ExprStmt) return StmtResult::Unknown;
-            const FoldedValue c = eval_condition(*s.children[0], depth, ctx);
+            const FoldedValue c = eval_with_effects(*s.children[0], frame, depth, ctx, true);
             bool taken = false;
             // `if consteval` holds its run-time answer as a literal; this is
             // a constant evaluation ([stmt.if]/3).
@@ -2140,7 +2212,7 @@ StmtResult exec_constexpr_stmt(const Node& s, ConstexprFrame& frame, int depth,
         }
         case NodeKind::ReturnStmt: {
             if (s.children.size() != 1 || !s.children[0]) return StmtResult::Unknown;
-            ret = eval(*s.children[0], depth, ctx);
+            ret = eval_with_effects(*s.children[0], frame, depth, ctx);
             return ret.kind == FoldedValue::None ? StmtResult::Unknown : StmtResult::Returned;
         }
         default:
@@ -2310,14 +2382,18 @@ FoldedValue eval_function_body(const Node* fn, const Node* ret_type,
     } active_guard;
     if (++calls > kMaxFoldedCalls) return {};
     ConstexprFrame bound;
-    if (params->children.size() < args.size()) return {};
+    // No statement reads what `...` takes.
+    const bool ellipsis = !params->children.empty() && params->children.back()
+        && params->children.back()->kind == NodeKind::VariadicEllipsis;
+    const std::size_t declared_params = params->children.size() - (ellipsis ? 1 : 0);
+    if (!ellipsis && declared_params < args.size()) return {};
     // A default argument is evaluated where the function is declared.
     EvalCtx declared(ti);
     declared.leg = ctx.leg;
     declared.selected_definition = ctx.selected_definition;
     declared.call_scope = body_scope;
     declared.sizeof_query = ctx.sizeof_query;
-    for (std::size_t i = 0; i < params->children.size(); ++i) {
+    for (std::size_t i = 0; i < declared_params; ++i) {
         const Node* param = params->children[i].get();
         const bool omitted = i >= args.size();
         if (omitted && (!param || param->children.size() < 3)) return {};
@@ -2331,7 +2407,8 @@ FoldedValue eval_function_body(const Node* fn, const Node* ret_type,
         // unknown, one that never does (`ok(A) { return
         // true; }`) folds. Its argument is a constant
         // expression in a valid call, so its value is moot.
-        if (!nttp_param_builtin(*param->children[0])) {
+        const Node* const builtin = nttp_param_builtin(*param->children[0]);
+        if (!builtin || is_floating_nttp_type(*builtin, ti)) {
             // #1840 — a parameter of ENUMERATION type holds its
             // argument's value: an unscoped one in the type it promotes
             // to ([conv.prom]/3-4, as the folder carries every value
@@ -2361,7 +2438,7 @@ FoldedValue eval_function_body(const Node* fn, const Node* ret_type,
     fresh.this_class = this_class;
     if (one_return) {
         if (!bound.empty()) fresh.params = &bound;
-        return returned(eval(*body->children[0]->children[0], depth + 1, fresh));
+        return returned(eval_with_effects(*body->children[0]->children[0], bound, depth + 1, fresh));
     }
     fresh.params = &bound;
     FoldedValue result;
@@ -2868,15 +2945,17 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                 return integral_as_written(*init, ctx) ? read_promoted(*init, depth, ctx) : FoldedValue{};
             if (!type) return {};
             const Node* init = constant_var_initializer(expr);
-            if (const Declaration* d = constant_name_decl(expr);
-                d && !d->member_specializations.empty()
+            const Declaration* const d = constant_name_decl(expr);
+            if (d && !d->member_specializations.empty()
                 && expr.kind == NodeKind::QualifiedName) {
                 const MemberConstant own = member_constant_of_instance(expr, *d, ti);
                 if (own.unknown) return {};
                 if (own.specialization) init = own.specialization->children[2].get();
             }
             if (!init) return {};
-            return read_integral_constant(*type, *init, depth, ctx);
+            Scope* const in = d && scope_pred::is_class(d->owning_scope) && !scope_inside_template(d->owning_scope)
+                ? const_cast<Scope*>(d->owning_scope) : nullptr;
+            return read_integral_constant(*type, *init, depth, ctx, in);
         }
         case NodeKind::SubscriptExpr:
         case NodeKind::MemberAccess: {
@@ -3133,7 +3212,8 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                     }
                     if (ctx.selected_definition && depth < kMaxNameFoldDepth
                         && args.kind == NodeKind::ArgList
-                        && (d ? d->is_template
+                        // (A name can be bound to the member of the template: the instance has its own.)
+                        && (d ? d->is_template || (ctx.call_scope && scope_inside_template(d->owning_scope))
                               : callee->kind == NodeKind::TemplateId
                                     || callee->kind == NodeKind::NameRef
                                     || callee->kind == NodeKind::QualifiedName)) {

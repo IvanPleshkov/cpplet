@@ -1,0 +1,65 @@
+// The body of a constexpr function assigns inside of an expression: `(m = …), …`, `x && ++n`. As the
+// size of an array its value was "not an integral constant expression cpplet can evaluate".
+template <class... Ts> constexpr unsigned most() {
+    unsigned m = 0;
+    ((m = sizeof(Ts) > m ? sizeof(Ts) : m), ...);
+    return m;
+}
+template <class... Ts> struct Storage {
+    static constexpr unsigned size = most<Ts...>();
+    alignas(double) unsigned char bytes[size];
+};
+
+template <class T, class U> constexpr bool same = false;
+template <class T> constexpr bool same<T, T> = true;
+
+template <class T, class... Ts> constexpr int index_of() {
+    int i = 0;
+    bool found = false;
+    ((found ? 0 : (same<T, Ts> ? (found = true, 0) : ++i)), ...);
+    return found ? i : -1;
+}
+template <class T, class... Ts> constexpr int index_or() {
+    int i = 0;
+    (void)((same<T, Ts> || (++i, false)) || ...);
+    return i;
+}
+template <int... Ns> constexpr int digits() {
+    int r = 0;
+    ((r = r * 10 + Ns), ...);
+    return r;
+}
+template <class... Ts> constexpr int bytes() {
+    int m = 1;
+    (void)(m += ... += sizeof(Ts));
+    return m;
+}
+template <int N> struct Int { char c[N]; };
+
+constexpr int comma(int x) { return x += 2, x *= 3, x; }
+constexpr int chain(int x) { int a = 0, b = 0; a = b = x; a += b -= 1; return a * 10 + b; }
+constexpr int logic(int x) { int n = 0; (x > 1 && ++n) || (n += 5); bool b = x > 1 || ++n; return n * 2 + b; }
+constexpr int length(int x) { int d = 1; while (x /= 10) ++d; return d; }
+constexpr int post(int x) { int y = x++; int z = ++x; return y * 10 + z; }
+constexpr int both(int n) { int r = 0; for (int i = 0, j = n; i < j; ++i, --j) r += j; return r; }
+constexpr int flags(int x) { bool b = false; b = x; b |= x > 7; unsigned char c = 250; c += x; return b * 100 + c; }
+
+#define CHECK(code, call, arg) \
+    { char size[call(arg)]; int a = arg; if (sizeof(size) != call(a)) return code; }
+
+int main() {
+    if (sizeof(Storage<char, double, int>) != 8 || Storage<char, short>::size != 2) return 50;
+    if (sizeof(Int<index_of<int, char, int, long long>()>) != 1 || index_of<int, char>() != -1) return 51;
+    if (sizeof(Int<index_or<int, char, short, int, long long>()>) != 2) return 52;
+    if (sizeof(Int<digits<1, 2, 3>()>) != 123) return 53;
+    if (sizeof(Int<bytes<char, int>()>) != 6) return 54;
+    CHECK(55, comma, 3)
+    CHECK(56, chain, 3)
+    CHECK(57, logic, 1)
+    CHECK(58, logic, 2)
+    CHECK(59, length, 12345)
+    CHECK(60, post, 3)
+    CHECK(61, both, 5)
+    CHECK(62, flags, 9)
+    return 42;
+}
