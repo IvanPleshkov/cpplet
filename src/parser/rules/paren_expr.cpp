@@ -45,10 +45,23 @@ bool is_lambda_declarator_paren(const Node& p, std::size_t i) {
     }
     const Node* head = peek(p, i, back - 1);
     if (is_kw(head, KeywordId::Delete)) return false;
-    if (head && is_expr_kind(head->kind)) return false;          // subscript
+    if (head && is_expr_kind(head->kind) && !opens_braceless_body(p, i, back - 1)) return false;   // subscript
     if (head && is_type_kind(head->kind)
         && is_kw(peek(p, i, back - 2), KeywordId::New)) return false;
     return true;
+}
+
+// The arguments of a lambda called where it is written, `[&]<std::size_t... I>(…) { … }(make<N>{});`,
+// while the lambda waits for its template parameters. As a ParenExpr they were a statement of their own.
+bool calls_waiting_lambda(const Node& p, std::size_t i) {
+    const Node* const body = peek(p, i, -1);
+    if (!body || body->kind != NodeKind::Block) return false;
+    for (long off = -1; off > -16; --off) {     // the specifiers and `-> T`, the parameters
+        const Node* const n = peek(p, i, off);
+        if (!n || is_punct(n, PunctuatorId::Semicolon) || (off != -1 && n->kind == NodeKind::Block)) return false;
+        if (is_lambda_declarator_paren(p, index_alive_offset(p, i, off))) return true;
+    }
+    return false;
 }
 
 // #2747 — `V (operator+)(V a, V b) {…}`, `int (C::f)() const {…}`, and `V (f)(V a);` in a class: at
@@ -122,7 +135,7 @@ public:
         // #728 — a lambda's declarator parens are a param list, not an
         // expression; leave them for `lambda-expr` however many passes
         // it needs.
-        if (is_lambda_declarator_paren(p, i)) return {};
+        if (is_lambda_declarator_paren(p, i) || calls_waiting_lambda(p, i)) return {};
         // #916 — `(Alias)f()`: the parens are a CAST type, not a value.
         // `cast-named-primary-ambig` outranks us but has deliberately
         // deferred, waiting for `func-call` (which we outrank) to fold

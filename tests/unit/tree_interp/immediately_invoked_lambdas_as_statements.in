@@ -1,0 +1,71 @@
+// A lambda called where it is written is a whole statement: with template parameters of its own that
+// deduce from the arguments, and as the substatement of `if`, `for`, `while`, `do`, `switch`.
+using size_type = decltype(sizeof(0));
+template <size_type... I> struct Seq {};
+template <class T, size_type... I> int spread(const T& t, Seq<I...>) {
+    int sum = 0;
+    [&]<size_type... J>(Seq<J...>) { ((sum += t.at(J)), ...); }(Seq<I...>{});
+    return sum;
+}
+struct Row {
+    int v[3] = {1, 2, 3};
+    int at(size_type i) const { return v[i]; }
+    int each() {
+        int n = 0;
+        [this, &n]<size_type... J>(Seq<J...>) { ((n = n * 10 + this->v[J]), ...); }(Seq<2, 0, 1>{});
+        return n;
+    }
+};
+int next(int x) { return x + 1; }
+using Fn = int (*)(int);
+struct Table {
+    Fn operator[](int i) const { return i ? next : nullptr; }
+};
+
+int main() {
+    int g = 0;
+    [&]<size_type... I>(Seq<I...>) { ((g += I), ...); }(Seq<1, 2, 3>{});
+    if (g != 6) return 50;
+    [&]<size_type... I>(Seq<I...>) mutable noexcept -> void { ((g -= I), ...); }(Seq<1, 2>{});
+    if (g != 3) return 51;
+    if (spread(Row{}, Seq<0, 2>{}) != 4) return 52;
+    if (Row{}.each() != 312) return 53;
+    (void)[&]<size_type... I>(Seq<I...>) { ((g += I), ...); return 1; }(Seq<4>{});
+    if (g != 7) return 54;
+
+    int a[3] = {1, 2, 3};
+    if (g) [&]<size_type K>(int (&x)[K]) { g = K + x[0]; }(a);
+    else [&]<size_type K>(int (&x)[K]) { g = -1; }(a);
+    if (g != 4) return 55;
+    for (int v : a) [&](int (&x)[3]) { g += v * x[0]; }(a);
+    if (g != 10) return 56;
+    for (int i = 0; i < 2; ++i) [&g]<size_type K>(int (&x)[K]) { g += K; }(a);
+    if (g != 16) return 57;
+    while (g < 20) [&g](int (&x)[3], int k = 1) { g += x[2] + k; }(a);
+    if (g != 20) return 58;
+    do [&](int (&x)[3]) { g += x[1]; }(a);
+    while (g < 24);
+    if (g != 24) return 59;
+    if (int z = g; z > 1) [z, &g](int (&x)[3]) { g = z + x[0]; }(a);
+    if (g != 25) return 60;
+    if constexpr (sizeof(a) == 3 * sizeof(int)) [&g]<size_type K>(int (&x)[K]) { g += K; }(a);
+    if (g != 28) return 61;
+    switch (g) {
+        case 28: [&](int (&x)[3]) { g += x[0]; }(a);
+        default: [&g](int (&x)[3]) { g += x[0]; }(a);
+    }
+    if (g != 30) return 62;
+    if (g) { g = 1; } [&](int (&x)[3], int (*f)(int)) { g += f(x[2]); }(a, next);
+    if (g != 5) return 63;
+    (void)[g](int (&x)[3]) { return g + x[0]; }(a);
+
+    // and the subscripts that look like one
+    Fn t[2] = {next, next};
+    Fn (*p)[2] = &t;
+    int i = 1;
+    if ((*p)[i](4) != 5 || (*p)[0](7) != 8) return 64;
+    Table table;
+    if ((table)[i](1) != 2 || Table{}[i](2) != 3 || Table()[i](3) != 4) return 65;
+    while (i--) (*p)[i](2);
+    return 42;
+}

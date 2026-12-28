@@ -719,13 +719,24 @@ bool paren_opens_lambda_declarator(const std::vector<NodePtr>& sibs) {
         case NodeKind::TokenFloatLit:
         case NodeKind::TokenStringLit:
         case NodeKind::TokenCharLit:
-        case NodeKind::ParenGroup:
         case NodeKind::ParenExpr:
         case NodeKind::BracketGroup:
         case NodeKind::InitList:
-        case NodeKind::Block:
         case NodeKind::ClassBody:
             return false;
+        // `for (…) [&](int (&x)[2]) { … }(a);`: no subscript is empty or begins with a lone `&` or `=`,
+        // and none stands behind the head of a statement or `(void)`.
+        case NodeKind::ParenGroup:
+        case NodeKind::Block: {
+            const auto& in = n->children;
+            if (in.empty() || ((rules::is_punct(in[0].get(), PunctuatorId::Amp)
+                                || rules::is_punct(in[0].get(), PunctuatorId::Assign))
+                               && (in.size() == 1 || rules::is_punct(in[1].get(), PunctuatorId::Comma)))) return true;
+            if (head->children.size() == 1 && rules::is_kw(head->children[0].get(), KeywordId::Void)) return true;
+            const Node* const kw = head->kind == NodeKind::ParenGroup ? live_before(head_idx, head_idx) : nullptr;
+            return rules::is_kw(kw, KeywordId::If) || rules::is_kw(kw, KeywordId::For)
+                || rules::is_kw(kw, KeywordId::While) || rules::is_kw(kw, KeywordId::Constexpr);
+        }
         case NodeKind::TokenKw: {
             // `operator[](…)` — the subscript operator's own name, in
             // BOTH its spellings: the declarator `int operator[](int)`

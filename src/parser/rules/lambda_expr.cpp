@@ -108,10 +108,11 @@ public:
         const Node* bg = peek(p, i);
         if (!bg || bg->kind != NodeKind::BracketGroup) return {};
         // Lambda introducer can't follow an Expr — that would be a
-        // subscript, already absorbed by subscript-expr.
+        // subscript, already absorbed by subscript-expr. The `(c)` of
+        // `if (c) [&]<int N>(…) { … }(a);` is no operand.
         if (i > 0) {
             const Node* before = peek(p, i, -1);
-            if (before && is_expr_kind(before->kind)) return {};
+            if (before && is_expr_kind(before->kind) && !opens_braceless_body(p, i, -1)) return {};
             // `auto [a, b]{e};` — a structured binding (#2554).
             if (is_binding_identifier_list(p, i)) return {};
             // …nor an array-new bound: `new int[n]{1,2,3}` (#687).
