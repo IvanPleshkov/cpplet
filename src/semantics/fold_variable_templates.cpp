@@ -8,6 +8,7 @@
 #include "semantics/constraint.h"
 
 #include "parser/ast.h"
+#include "parser/rules/intrinsic_names.h"
 #include "semantics/declaration.h"
 #include "semantics/default_args.h"
 #include "semantics/deduce.h"
@@ -2310,7 +2311,9 @@ bool calls_function_in_argument(const Node& t, bool in_argument, const target::T
         const Declaration* d = head->resolved_decl;
         if (!d && head->kind == NodeKind::QualifiedName && !head->children.empty() && head->children.back())
             d = head->children.back()->resolved_decl;
-        if (callee->kind != NodeKind::BuiltinType && !(d && d->kind == DeclKind::Type)) return true;
+        // An intrinsic, `nth_t<__variant_fun_index(T, Types...), Types...>`, has its value from the folder.
+        const bool intrinsic = !d && callee->kind == NodeKind::NameRef && rules::is_intrinsic_callee_name(callee->text);
+        if (callee->kind != NodeKind::BuiltinType && !intrinsic && !(d && d->kind == DeclKind::Type)) return true;
     }
     return std::any_of(t.children.begin(), t.children.end(), [&](const NodePtr& c) {
         const bool argument = t.kind == NodeKind::TemplateArgList;
@@ -2346,10 +2349,8 @@ bool member_type_over_a_call(const Declaration& cls, std::string_view name, int 
     return target && (calls_function_in_argument(*target, false) || over_a_call(*target));
 }
 
-// Does the type `type` hang on a call that only the backend has the value of: `conditional_t<(g(1) < 0), int*, A>`,
-// where `g` has a local reference? The calls that the folder has a value for become their values in `type`, and an
-// alias template id becomes what it stands for when there is a call in that (`shown`).
-bool hangs_on_a_call(NodePtr& type, SymbolTable& st, bool& shown, int hops) {
+// Is there a name in `type` whose declaration has such a call (see `hangs_on_a_call`)?
+bool names_what_hangs_on_a_call(NodePtr& type, SymbolTable& st, bool& shown, int hops) {
     if (hops > 16) return false;
     if (type->kind == NodeKind::DecltypeExpr) {
         // `decltype(x)` with an `Is<f(4)> x;`: that declaration has the call.
@@ -2365,16 +2366,6 @@ bool hangs_on_a_call(NodePtr& type, SymbolTable& st, bool& shown, int hops) {
         NodePtr copy = deep_copy(*target);
         bool in_the_copy = false;
         return hangs_on_a_call(copy, st, in_the_copy, hops + 1);
-    }
-    if (mentions_alias_template(*type, st) && expose_values_behind_aliases(type, st)) shown = true;
-    if (calls_function_in_argument(*type, false)) {
-        auto holder = std::make_unique<Node>();
-        holder->kind = NodeKind::TemplateArgList;
-        holder->children.push_back(deep_copy(*type));
-        fold_template_arg_constants(*holder, st);
-        if (calls_function_in_argument(*holder->children[0], false, &st.target_info())) return true;
-        type = std::move(holder->children[0]);
-        shown = true;
     }
     // `S<5>::type` with a `using type = conditional_t<(g(N) > 3), int*, A>;` in `S`.
     if (type->kind == NodeKind::QualifiedName && type->children.size() == 2 && type->children[0] && type->children[1]
@@ -2402,8 +2393,26 @@ bool hangs_on_a_call(NodePtr& type, SymbolTable& st, bool& shown, int hops) {
         }
     }
     bool hangs = false;
-    for (NodePtr& c : type->children) if (c) hangs |= hangs_on_a_call(c, st, shown, hops + 1);
+    for (NodePtr& c : type->children) if (c) hangs |= names_what_hangs_on_a_call(c, st, shown, hops + 1);
     return hangs;
+}
+
+// Does the type `type` hang on a call that only the backend has the value of: `conditional_t<(g(1) < 0), int*, A>`,
+// where `g` has a local reference? The calls that the folder has a value for become their values in `type`, and an
+// alias template id becomes what it stands for when there is a call in that (`shown`).
+bool hangs_on_a_call(NodePtr& type, SymbolTable& st, bool& shown, int hops) {
+    if (hops > 16) return false;
+    if (expose_values_behind_aliases(type, st)) shown = true;
+    if (calls_function_in_argument(*type, false)) {
+        auto holder = std::make_unique<Node>();
+        holder->kind = NodeKind::TemplateArgList;
+        holder->children.push_back(deep_copy(*type));
+        fold_template_arg_constants(*holder, st);
+        if (calls_function_in_argument(*holder->children[0], false, &st.target_info())) return true;
+        type = std::move(holder->children[0]);
+        shown = true;
+    }
+    return names_what_hangs_on_a_call(type, st, shown, hops);
 }
 
 // The instance `head`, a template-id of `primary_tdecl`, is named through;

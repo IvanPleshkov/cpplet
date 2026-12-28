@@ -1,0 +1,21 @@
+// `is_assignable_v<nth_t<__variant_fun_index(T, A...), A...>&, T>`, as in std::variant: the index comes from the compiler, not
+// from a function that has to run first. A trait over that type had no answer, and the constraint was taken as satisfied.
+template <unsigned long I, class T, class... R> struct nth { using type = typename nth<I - 1, R...>::type; };
+template <class T, class... R> struct nth<0, T, R...> { using type = T; };
+template <unsigned long I, class... T> using nth_t = typename nth<I, T...>::type;
+template <class T, class... A> using alt = nth_t<__variant_fun_index(T, A...), A...>;
+struct Fixed { const int k = 1; };
+struct Free { int k = 1; };
+template <class... A> struct V {
+    V() = default;
+    V(const V&) = default;
+    V& operator=(const V&) = delete;
+    template <class T> requires (__variant_fun_index(T, A...) < sizeof...(A)) && __is_assignable(alt<T, A...>&, T)
+    V& operator=(T&&) { return *this; }
+};
+int main() {
+    if (__is_assignable(V<int, Fixed>&, Fixed)) return 50;
+    if (!__is_assignable(V<int, Free>&, Free)) return 51;
+    if (!__is_assignable(V<int, Fixed>&, int)) return 52;
+    return 42;
+}
