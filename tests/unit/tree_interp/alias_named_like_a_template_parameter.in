@@ -1,0 +1,27 @@
+// A program's `using C = char;` has nothing to do with the parameter `C` of a
+// function template declared elsewhere: `begin(C& c) -> decltype(c.begin())` was
+// judged with `c` a `char`, so no `begin` could be called and the concept was
+// false, silently. g++ and clang++ return 42.
+template<class T, class U> concept same = __is_same(T, U);
+namespace lib {
+template<class T> struct Vec {
+    T* p = nullptr;
+    T* begin() { return p; }
+    const T* begin() const { return p; }
+};
+template<class C> auto begin(C& c) -> decltype(c.begin()) { return c.begin(); }
+template<class C> auto begin(const C& c) -> decltype(c.begin()) { return c.begin(); }
+}
+using C = char;
+template<class R> constexpr bool of_parameter = requires(R& r) { requires same<decltype(lib::begin(r)), char*>; };
+template<class R> constexpr bool of_const = requires(R& r) { requires same<decltype(lib::begin(r)), const char*>; };
+template<class R> constexpr bool in_id = same<decltype(lib::begin(*(R*)0)), char*>;
+int main() {
+    if (!of_parameter<lib::Vec<char>>) return 50;
+    if (of_parameter<const lib::Vec<char>>) return 51;
+    if (!of_const<const lib::Vec<char>>) return 52;
+    if (!in_id<lib::Vec<C>>) return 53;
+    lib::Vec<char> v;
+    if (!same<decltype(lib::begin(v)), C*>) return 54;
+    return 42;
+}
