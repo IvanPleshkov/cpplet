@@ -487,6 +487,14 @@ bool converting_ctor_accepts(const Declaration& target_cls_ref,
     return usable;
 }
 
+// The type that an alias names, a step nearer to its class; null where there is none. `pmr::string` is
+// `basic_string<char>` of an alias TEMPLATE of its namespace, and goes on from there.
+static const Node* alias_step(const Node& t, SymbolTable& st, const Scope* scope) {
+    const Node* const next = t.kind == NodeKind::TemplateId ? type_behind_alias_template(t, st, /*of_decltype=*/false)
+        : t.kind == NodeKind::NameRef || t.kind == NodeKind::QualifiedName ? alias_target_type(t, st, scope) : nullptr;
+    return next == &t ? nullptr : next;
+}
+
 int user_defined_conversion(const Node& arg_type,
                              const Node& param_type,
                              SymbolTable& st,
@@ -523,16 +531,8 @@ int user_defined_conversion(const Node& arg_type,
         // because a materialised `basic_string_view(R&&)`
         // specialisation had lost its `explicit` (instantiate.cpp, w85).
         const Node* src = &strip_const(arg_type);
-        for (int hop = 0; hop < 8 && src->kind != NodeKind::TemplateId;
-             ++hop) {
-            if (src->kind != NodeKind::NameRef
-                && src->kind != NodeKind::QualifiedName) {
-                break;
-            }
-            const Node* next = alias_target_type(*src, st, scope);
-            if (!next || next == src) break;
+        for (int hop = 0; const Node* next = hop < 8 ? alias_step(*src, st, scope) : nullptr; ++hop)
             src = &strip_const(*next);
-        }
         const Declaration* cls = src->kind == NodeKind::TemplateId
             ? resolve_templateid_instance(*src, st.target_info())
             : nullptr;
@@ -561,16 +561,8 @@ int user_defined_conversion(const Node& arg_type,
     // names no class scope, so its converting constructors were never
     // seen.
     const Node* target_peeled = &strip_const(param_type);
-    for (int hop = 0; hop < 8 && target_peeled->kind != NodeKind::TemplateId;
-         ++hop) {
-        if (target_peeled->kind != NodeKind::NameRef
-            && target_peeled->kind != NodeKind::QualifiedName) {
-            break;
-        }
-        const Node* next = alias_target_type(*target_peeled, st, scope);
-        if (!next || next == target_peeled) break;
+    for (int hop = 0; const Node* next = hop < 8 ? alias_step(*target_peeled, st, scope) : nullptr; ++hop)
         target_peeled = &strip_const(*next);
-    }
     const Node& target_node = *target_peeled;
     if (target_node.kind == NodeKind::NameRef
         || target_node.kind == NodeKind::QualifiedName
@@ -776,13 +768,7 @@ const Declaration* class_of(const Node& t, SymbolTable& st,
     if (!x) return nullptr;
     // Through an alias spelling (`std::string`), the way
     // `user_defined_conversion` reaches a class-template instance.
-    for (int hop = 0; hop < 8 && x->kind != NodeKind::TemplateId; ++hop) {
-        if (x->kind != NodeKind::NameRef
-            && x->kind != NodeKind::QualifiedName) {
-            break;
-        }
-        const Node* next = alias_target_type(*x, st, scope);
-        if (!next || next == x) break;
+    for (int hop = 0; const Node* next = hop < 8 ? alias_step(*x, st, scope) : nullptr; ++hop) {
         x = peel_ref_and_cv(next);
         if (!x) return nullptr;
     }
