@@ -3928,27 +3928,13 @@ static NodePtr infer_type_as_spelled(const Node& expr,
             // class name the lookup below can enter: the member was
             // never found, a deduced return stayed `auto` and every call
             // of the function was untyped. Put the specifier — at the
-            // top or under the reference / cv / pointer wrappers the
-            // peels below strip — through `infer_decltype_type`, the one
+            // top, under the reference / cv / pointer wrappers the peels
+            // below strip, or in the arguments of an alias template
+            // (`decay_t<decltype(c)>`), whose reduction has no scope to
+            // look `c` up in — through `infer_decltype_type`, the one
             // authority for what a `decltype` denotes ([dcl.type.decltype]
             // /1); kept as written when it has no answer.
-            for (NodePtr* slot = &recv; slot && *slot;) {
-                Node& n = **slot;
-                if (n.kind == NodeKind::DecltypeExpr) {
-                    if (NodePtr denoted =
-                            infer_decltype_type(n, st, scope, registry)) {
-                        *slot = std::move(denoted);
-                    }
-                    break;
-                }
-                if ((n.kind != NodeKind::ReferenceType
-                     && n.kind != NodeKind::QualifiedType
-                     && n.kind != NodeKind::PointerType)
-                    || n.children.empty()) {
-                    break;
-                }
-                slot = &n.children[0];
-            }
+            overload_internal::name_decltypes(recv, st, scope);
             // w118 (#2136) — inside a `decltype` operand the receiver
             // is typed before anything is instantiated: a call PINNED
             // to a function template answers its substituted return

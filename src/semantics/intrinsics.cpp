@@ -725,6 +725,13 @@ NodePtr call_expr_return_type(const Node& call,
     if (!rank_scope && pin && pin->kind == DeclKind::Function) {
         rank_scope = pin->owning_scope;
     }
+    // `std::begin(e)` out of an alias template: a qualified name is looked up
+    // from its first component, and an overload set has no pin of its own.
+    if (!rank_scope && head->kind == NodeKind::QualifiedName && head->children.size() > 1) {
+        const Node* first = head->children.front().get();
+        if (first && first->kind == NodeKind::TemplateId && !first->children.empty()) first = first->children[0].get();
+        if (first && first->resolved_decl) rank_scope = first->resolved_decl->owning_scope;
+    }
     if (!rank_scope || call.children.size() < 2 || !call.children[1]) {
         return nullptr;
     }

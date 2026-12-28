@@ -2495,7 +2495,7 @@ ConstraintResult eval_requires_expr(const Node& re,
         if (body->kind == ScopeKind::TemplateParams)
             for (const Scope* const c : body->children)
                 if (c && c->kind == ScopeKind::Class) return c;
-        return body;
+        return body->kind == ScopeKind::Class ? body : nullptr;   // an alias template has no members
     };
     // `template <class U> operator U();` is what `x.operator int()` may name.
     const auto has_conversion_template = [&](const Declaration& cls) {

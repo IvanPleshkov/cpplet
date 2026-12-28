@@ -1,0 +1,91 @@
+// The element type of a range, `decay_t<decltype(*std::begin(std::declval<C&>()))>`, named in the return type
+// of a function template or a generic lambda: `lib::begin` is an overload set, looked up in the namespace that
+// the alias template names, whoever asks; `decltype(c)` is the parameter of the function that says it, not the
+// `c` of `begin(C& c)`.
+namespace lib {
+using size_t = decltype(sizeof 0);
+template <class T> T&& declval() noexcept;
+template <class T, size_t N> constexpr T* begin(T (&a)[N]) noexcept { return a; }
+template <class C> constexpr auto begin(C& c) -> decltype(c.begin()) { return c.begin(); }
+template <class C> constexpr auto begin(const C& c) -> decltype(c.begin()) { return c.begin(); }
+template <class T> struct decay { using type = T; };
+template <class T> struct decay<const T> { using type = T; };
+template <class T> struct decay<T&> { using type = T; };
+template <class T> struct decay<const T&> { using type = T; };
+template <class T> using decay_t = typename decay<T>::type;
+template <class T, class U> struct same { static constexpr bool value = false; };
+template <class T> struct same<T, T> { static constexpr bool value = true; };
+}
+
+template <class C> using value_of = lib::decay_t<decltype(*lib::begin(lib::declval<C&>()))>;
+template <class C> using item_of = lib::decay_t<decltype(*lib::declval<C&>().begin())>;
+
+template <class T> struct Row {
+    T cells[2];
+    T* begin() { return cells; }
+    const T* begin() const { return cells; }
+};
+template <class T> struct Vec {
+    T v;
+    const T& at() const { return v; }
+};
+struct Out {   // `out << x` of an unknown type was "no implicit conversion from 'Out' to a built-in operand type"
+    int sum = 0;
+    Out& operator<<(int n) { sum += n; return *this; }
+    Out& operator<<(char c) { sum += 100 * (c - 'a' + 1); return *this; }
+    explicit operator bool() const { return true; }
+};
+
+template <class C> Vec<value_of<C>> first_of(const C& c) { return {*c.begin()}; }
+template <class C> auto first_after(const C& c) -> Vec<value_of<C>> { return {*c.begin()}; }
+template <class C> auto of_parameter(const C& c) -> Vec<item_of<lib::decay_t<decltype(c)>>> { return {*c.begin()}; }
+auto of_auto(const auto& c) -> item_of<lib::decay_t<decltype(c)>> { return *c.begin(); }
+
+template <class C> constexpr int which() {
+    int r = 0;
+    if (requires(C& c) { typename lib::decay<decltype(lib::declval<lib::decay_t<decltype(c)>&>().begin())>::type; }) r |= 1;
+    if (requires(C& c) { typename lib::decay<decltype(lib::declval<lib::decay_t<decltype(c)>&>().end())>::type; }) r |= 2;
+    return r;
+}
+
+int main() {
+    Row<int> row{{7, 8}};
+    Row<char> word{{'b', 'c'}};
+    {
+        Out o;
+        auto a = first_of(row);
+        auto b = first_of(word);
+        o << a.at() << b.at();
+        if (o.sum != 207) return 50;
+    }
+    {
+        Out o;
+        auto a = first_after(row);
+        o << a.at() << first_after(word).at();
+        if (o.sum != 207) return 51;
+    }
+    {
+        auto f = []<class C>(const C& c) -> Vec<value_of<C>> { return {*c.begin()}; };
+        Out o;
+        auto a = f(row);
+        o << a.at() << f(word).at();
+        if (o.sum != 207) return 52;
+    }
+    {
+        auto f = [](const auto& c) -> Vec<value_of<decltype(c)>> { return {*c.begin()}; };
+        Out o;
+        o << f(row).at() << f(word).at();
+        if (o.sum != 207) return 53;
+    }
+    {
+        auto f = [](const auto& c) -> Vec<item_of<lib::decay_t<decltype(c)>>> { return {*c.begin()}; };
+        Out o;
+        o << f(row).at() << f(word).at();
+        if (o.sum != 207) return 54;
+    }
+    if (of_parameter(row).at() != 7 || of_parameter(word).at() != 'b') return 55;
+    if (of_auto(row) != 7 || sizeof(of_auto(word)) != 1) return 56;
+    if (which<Row<int>>() != 1) return 57;
+    if (!lib::same<value_of<int[3]>, int>::value) return 58;
+    return 42;
+}

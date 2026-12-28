@@ -249,6 +249,17 @@ bool splice_auto_anchor_copy(Node& t, NodePtr inferred) {
 
 }  // namespace
 
+// An `x` in `type` that is looked up: not the member of `p.x` or `N::x`.
+static const Node* name_in_type(const Node& type, std::string_view name) {
+    if (type.kind == NodeKind::NameRef) return type.text == name ? &type : nullptr;
+    const bool member = type.kind == NodeKind::MemberAccess || type.kind == NodeKind::QualifiedName;
+    for (const auto& c : type.children) {
+        if (const Node* const found = c ? name_in_type(*c, name) : nullptr) return found;
+        if (member) break;
+    }
+    return nullptr;
+}
+
 // The type of a name the capture list of a lambda in the tree declares: the
 // captured variable's, or what `[v = e]` deduces from `e`, both read where the
 // lambda is written. Null for another declaration and when not known yet.
@@ -258,7 +269,12 @@ thread_local int t_read_through_captures = 0;
 // The declared type of `d`, `decltype(v)` or `const decltype(v)*`, as the type it denotes.
 void name_types_of_decltypes(NodePtr& type, const Declaration& d, SymbolTable& st, const Scope* scope,
                              const InstanceRegistry* registry) {
-    if (NodePtr denoted = answer_operand_decltype_leaf(*type, st, d.owning_scope ? d.owning_scope : scope, registry))
+    const Scope* from = d.owning_scope ? d.owning_scope : scope;
+    // A variable is not in scope in its own type: the `c` of `decltype(c)`, bound to
+    // the `C` of `begin(C& c)`, is the caller's.
+    if (const Node* const other = from ? name_in_type(*type, d.name) : nullptr; other && other->resolved_decl != &d)
+        from = other->resolved_decl ? nullptr : from->parent;
+    if (NodePtr denoted = answer_operand_decltype_leaf(*type, st, from, registry))
         type = std::move(denoted);
 }
 

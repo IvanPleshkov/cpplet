@@ -1318,6 +1318,7 @@ NodePtr infer_operand_type_core(const Node& expr,
         }
     }
     if (operand_type_spells_alias_template(*t)) {
+        overload_internal::name_decltypes(t, st, scope);   // `bare<decltype(c)>&`: `c` is found from here only
         reduce_inferred_operand_type(t, st);
         return t;
     }

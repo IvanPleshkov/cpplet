@@ -48,6 +48,10 @@
 #include <unordered_map>
 #include <unordered_set>
 
+namespace overload_internal {
+void name_decltypes(NodePtr& n, SymbolTable& st, const Scope* scope);   // see overload_internal.h
+}
+
 namespace deduce_internal {}
 using namespace deduce_internal;
 
