@@ -2,6 +2,7 @@
 // members, aliases of the class, `decltype` of members.
 // The other files of the subject: docs/maps/resolve.md.
 
+#include "semantics/aggregate.h"
 #include "semantics/instantiate_internal.h"
 
 namespace instantiate_internal {
@@ -1266,6 +1267,8 @@ NodePtr reduce_member_in_class_body(const Node& qname, const Node& leaf,
             if (!named || named->kind != NodeKind::QualifiedName || named->children.size() < 2
                 || !named->children.back() || named->children.back()->kind != NodeKind::NameRef
                 || named->children.back()->text != target_name) continue;
+            // `using base::Table;` over `using base = Table<K>;` names the constructors, no member.
+            if (semantics::inherits_constructors(*body_decl, *m)) continue;
             SubstitutionResult of_base = carry_out_of_class(*named, qname, *body_decl, plain_body,
                                                             mapping, pack_mapping, st);
             return of_base.ok && of_base.tree ? try_reduce_qname_member(*of_base.tree, st) : nullptr;

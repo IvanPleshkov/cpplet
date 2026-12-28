@@ -1,0 +1,56 @@
+// `using base::Table;` over `using base = Table<…>;` names the constructors of
+// the base; it is no member type `Table`, with which `base` named itself.
+// g++ takes it as the standard says ([class.qual]/1); clang refuses the
+// dependent form and takes `Plain`.
+namespace s {
+template<class V, class A, int K> struct Table {
+    using iterator = V*;
+    using value_type = V;
+    V v;
+    Table() : v(0) {}
+    Table(int k) : v(k) {}
+    Table(const A&, int k) : v(k + 1) {}
+    iterator begin() { return &v; }
+};
+template<class T> struct Alloc {};
+template<class A, class B> struct pair { A first; B second; };
+template<class Key, class A = Alloc<const Key>> struct Map : public Table<Key, A, 2> {
+private:
+    using base = Table<Key, A, 2>;
+public:
+    using typename base::iterator;
+    using typename base::value_type;
+    using base::Table;
+    pair<iterator, bool> put(value_type x) { this->v = x; return {this->begin(), true}; }
+};
+template<class Key> struct Deep : Map<Key> {
+    using base = Map<Key>;
+    using typename base::iterator;
+    using base::Map;
+    iterator first() { return this->begin(); }
+};
+struct Plain : Table<int, Alloc<int>, 1> {
+    using base = Table<int, Alloc<int>, 1>;
+    using base::Table;
+    pair<int*, bool> put(int x) { v = x; return {begin(), true}; }
+};
+}
+int main() {
+    s::Map<int> m(5);
+    s::pair<s::Map<int>::iterator, bool> p = m.put(7);
+    if (*p.first != 7 || !p.second) return 50;
+    s::Map<int>::value_type x = *m.begin();
+    if (x != 7) return 51;
+    s::Map<long, s::Alloc<int>> n(s::Alloc<int>{}, 3);
+    s::Map<long, s::Alloc<int>>::iterator i = n.begin();
+    if (*i != 4) return 52;
+    s::Deep<int> d(9);
+    s::Deep<int>::iterator j = d.first();
+    if (*j != 9) return 53;
+    s::Map<int> none;
+    if (none.v != 0) return 54;
+    s::Plain q(6);
+    int* r = q.begin();
+    if (*r != 6 || *q.put(8).first != 8) return 55;
+    return 42;
+}
