@@ -918,6 +918,15 @@ Function* find_method(Class* cls, std::string_view name,
                       int call_arg_count,
                       bool receiver_is_rvalue);
 
+// A type-id node with its alias names resolved; null for a name that
+// resolves to nothing.
+const Node* peel_type_alias_node(const Node* t);
+// Is `std::nullptr_t` what a declared type names (cv and references left
+// out)? Its IR type is that of `void*`.
+bool names_nullptr_t(const Node* t);
+// Is an object of type `t`, declared `decl`, one or an array of them?
+bool stores_nullptr_t(TypePtr t, const Node* decl);
+
 }  // namespace callable_select
 }  // namespace detail
 }  // namespace ir

@@ -2052,7 +2052,8 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
         // default-initialised, i.e. indeterminate for a scalar. The
         // executor's byte heap reads the flag (`IrNode::bool_value` on a
         // New: "value-initialise").
-        if (init_n) out->bool_value = true;
+        if (init_n || callable_select::stores_nullptr_t(elem, type_n.children[0].get()))
+            out->bool_value = true;
         if (!init_n || (init_n->kind != NodeKind::InitList
                          && init_n->kind != NodeKind::Block)) {
             add_new_array_element_ctor(*out, n);
@@ -2319,6 +2320,12 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
     out->type = module_->types.pointer_to(pointee);
     if (pointee->kind == TypeKind::Struct) {
         out->class_ref = pointee->class_def;
+    }
+    // `new std::nullptr_t`: reads as a null pointer (#2515).
+    if (n.children.size() < 2 && callable_select::stores_nullptr_t(pointee, &type_n)) {
+        out->int_value = 2;  // scalar-with-init marker
+        out->children.push_back(zero_init_const(pointee, n));
+        return apply_class_operator_new(std::move(out), n);
     }
     // CB-68 precursor — `new int(42)` carries the init expression
     // in the second NewExpr child (`(IntegerLit 42)` wrapped in

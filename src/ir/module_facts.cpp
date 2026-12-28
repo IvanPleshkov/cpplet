@@ -34,10 +34,13 @@ void stamp_function(Function& f) {
 void stamp_class(Class& c) {
     c.lacks_default_ctor = class_lacks_default_ctor(&c);
     c.field_init_empty.assign(c.fields.size(), false);
-    for (std::size_t i = 0; i < c.fields.size() && i < c.field_init_ast.size(); ++i)
-        c.field_init_empty[i] =
-            c.field_init_ast[i]
-            && !(i < c.field_init_ir.size() && c.field_init_ir[i]);
+    for (std::size_t i = 0; i < c.fields.size(); ++i) {
+        const bool in_union = i < c.field_union_rep.size() && c.field_union_rep[i] >= 0;
+        // An uninitialised `std::nullptr_t` reads as a null pointer (#2515).
+        c.field_init_empty[i] = i < c.field_init_ast.size() && c.field_init_ast[i]
+            ? !(i < c.field_init_ir.size() && c.field_init_ir[i])
+            : !in_union && stores_nullptr_t(c.fields[i].type, c.fields[i].type_ast);
+    }
 }
 
 // The member function `name` of class `c`: its own, else the one its

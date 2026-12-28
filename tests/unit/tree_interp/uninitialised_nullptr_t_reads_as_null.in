@@ -1,0 +1,45 @@
+// Reading an object of the type `std::nullptr_t` gives a null pointer, also where nothing has
+// initialised it ([conv.lval]/3.1, #2515).
+#include <cstddef>
+using N = std::nullptr_t;
+struct S { int k; std::nullptr_t n; N a[2]; const char* p = "x"; };
+struct C { std::nullptr_t n; int v; C(int x) : v(x) {} };
+struct D : C { decltype(nullptr) m; D() : C(3) {} };
+template<class T> T fresh() { T t; return t; }
+struct Agg { std::nullptr_t n; };
+void dirty() { volatile long a[40]; for (int i = 0; i < 40; ++i) a[i] = -1; }
+int from_locals() {
+    std::nullptr_t n; N a[3]; const volatile std::nullptr_t* q = &n;
+    void* v = n; int* p = a[1]; bool b = (n == nullptr);
+    if (v) return 50;
+    if (p) return 51;
+    if (!b) return 52;
+    if (*q != nullptr) return 53;
+    return 0;
+}
+int from_members() {
+    S s; C c(7); D d; Agg g;
+    if (static_cast<void*>(s.n)) return 54;
+    if (static_cast<int*>(s.a[1])) return 55;
+    if (static_cast<int*>(c.n) || c.v != 7) return 56;
+    if (static_cast<int*>(d.m) || static_cast<int*>(d.n) || d.v != 3) return 57;
+    if (static_cast<int*>(g.n)) return 58;
+    S* h = new S; int* r = h->n; delete h;
+    if (r) return 59;
+    return 0;
+}
+int from_new() {
+    auto* p = new std::nullptr_t; int* r = *p; delete p;
+    if (r) return 60;
+    auto* q = new N[2]; void* w = q[1]; delete[] q;
+    if (w) return 61;
+    return 0;
+}
+int main() {
+    dirty(); if (int r = from_locals()) return r;
+    dirty(); if (int r = from_members()) return r;
+    dirty(); if (int r = from_new()) return r;
+    int* z = fresh<std::nullptr_t>();
+    if (z) return 62;
+    return 42;
+}

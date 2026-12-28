@@ -792,6 +792,59 @@ static const Node* param_type_ast_peeled(const Variable& pv) {
     return pty;
 }
 
+// A type-id node with its alias names resolved (`using BP = B*;` → the
+// `B*` node). Null when a name does not resolve (a dependent name, an
+// unresolved one): the caller then answers "unknown".
+const Node* peel_type_alias_node(const Node* t) {
+    for (int hop = 0; t && hop < 32; ++hop) {
+        if (t->kind != NodeKind::NameRef && t->kind != NodeKind::QualifiedName)
+            return t;
+        if (t->is_dependent) return nullptr;
+        const Declaration* d = t->resolved_decl;
+        if (!d && t->kind == NodeKind::QualifiedName && !t->children.empty()
+            && t->children.back())
+            d = t->children.back()->resolved_decl;
+        if (!d || !d->ast_node) return nullptr;
+        t = ast_helpers::alias_target_of(*d->ast_node);
+    }
+    return nullptr;
+}
+
+// #2511 — does a declared type name `std::nullptr_t` (`cv
+// std::nullptr_t`, a reference to it, `decltype(nullptr)`, an alias of
+// any of them)? Its lowered type is the `void*` carrier (#1314), so the
+// question is read off the declaration, aliases resolved.
+bool names_nullptr_t(const Node* t) {
+    for (int hop = 0; t && hop < 64; ++hop) {
+        t = peel_type_alias_node(t);
+        if (!t) return false;
+        if (t->kind == NodeKind::QualifiedType
+            || t->kind == NodeKind::ReferenceType) {
+            t = t->children.empty() ? nullptr : t->children[0].get();
+            continue;
+        }
+        if (t->kind == NodeKind::BuiltinType)
+            return t->keyword_id == KeywordId::Nullptr;
+        return t->kind == NodeKind::DecltypeExpr && !t->children.empty()
+            && t->children[0] && t->children[0]->kind == NodeKind::NullPtrLit;
+    }
+    return false;
+}
+
+// Does an object of type `t`, declared with the type `decl`, hold a
+// `std::nullptr_t`, or an array of them?
+bool stores_nullptr_t(TypePtr t, const Node* decl) {
+    for (; t && t->kind == TypeKind::Array; t = t->array.elem) {
+        decl = peel_type_alias_node(decl);
+        while (decl && decl->kind == NodeKind::QualifiedType && !decl->children.empty())
+            decl = peel_type_alias_node(decl->children[0].get());
+        if (!decl || decl->kind != NodeKind::ArrayType || decl->children.empty()) return false;
+        decl = decl->children[0].get();
+    }
+    return t && t->kind == TypeKind::Pointer && !t->member_of && t->pointee
+        && t->pointee->kind == TypeKind::Void && names_nullptr_t(decl);
+}
+
 // Does `pty` spell `std::nullptr_t`? CB-130 residual / #1314.
 //
 // `nullptr_t` is a DISTINCT type ([basic.fundamental]/16), but cpplet's

@@ -2174,40 +2174,20 @@ IrNodePtr Lowerer::lower_try(const Node& n) {
     return out;
 }
 
-namespace {
-// A type-id node with its alias names resolved (`using BP = B*;` → the
-// `B*` node). Null when a name does not resolve (a dependent name, an
-// unresolved one): the caller then answers "unknown".
-const Node* peel_type_alias_node(const Node* t) {
-    for (int hop = 0; t && hop < 32; ++hop) {
-        if (t->kind != NodeKind::NameRef && t->kind != NodeKind::QualifiedName)
-            return t;
-        if (t->is_dependent) return nullptr;
-        const Declaration* d = t->resolved_decl;
-        if (!d && t->kind == NodeKind::QualifiedName && !t->children.empty()
-            && t->children.back())
-            d = t->children.back()->resolved_decl;
-        if (!d || !d->ast_node) return nullptr;
-        t = ast_helpers::alias_target_of(*d->ast_node);
-    }
-    return nullptr;
-}
-}  // namespace
-
 // [except.handle]/3.3 and /3.4 admit a conversion only for a handler of
 // type `cv T` or `const T&`: is the declared type an lvalue reference to
 // a pointer or pointer to member that is NOT const-qualified (`B*&`,
 // `BP&`, `B* volatile&`, `int S::*&`)? Unknown (an unresolved alias)
 // answers false — the permissive old rule.
 static bool handler_is_ref_to_nonconst_pointer(const Node* t) {
-    t = peel_type_alias_node(t);
+    t = callable_select::peel_type_alias_node(t);
     if (!t || t->kind != NodeKind::ReferenceType
         || t->punct_id != PunctuatorId::Amp || t->children.empty())
         return false;
     bool is_const = false;
     const Node* r = t->children[0].get();
     for (int hop = 0; r && hop < 64; ++hop) {
-        r = peel_type_alias_node(r);
+        r = callable_select::peel_type_alias_node(r);
         if (!r) return false;
         if (r->kind != NodeKind::QualifiedType) break;
         if (r->keyword_id == KeywordId::Const) is_const = true;
@@ -2299,27 +2279,6 @@ static bool pointer_cv_chain(const Node* t, std::uint32_t& out) {
     return true;
 }
 
-// #2511 — does a handler's declared type name `std::nullptr_t` (`cv
-// std::nullptr_t`, a reference to it, `decltype(nullptr)`, an alias of
-// any of them)? Its lowered type is the `void*` carrier (#1314), so the
-// question is read off the declaration, aliases resolved.
-static bool handler_names_nullptr_t(const Node* t) {
-    for (int hop = 0; t && hop < 64; ++hop) {
-        t = peel_type_alias_node(t);
-        if (!t) return false;
-        if (t->kind == NodeKind::QualifiedType
-            || t->kind == NodeKind::ReferenceType) {
-            t = t->children.empty() ? nullptr : t->children[0].get();
-            continue;
-        }
-        if (t->kind == NodeKind::BuiltinType)
-            return t->keyword_id == KeywordId::Nullptr;
-        return t->kind == NodeKind::DecltypeExpr && !t->children.empty()
-            && t->children[0] && t->children[0]->kind == NodeKind::NullPtrLit;
-    }
-    return false;
-}
-
 IrNodePtr Lowerer::lower_catch_clause(const Node& n) {
     auto out = make_node(IrKind::Catch, n);
     // Wildcard form `catch(...)`: parser tags the CatchClause node
@@ -2379,7 +2338,7 @@ IrNodePtr Lowerer::lower_catch_clause(const Node& n) {
             && !out->type->member_of && out->type->pointee
             && out->type->pointee->kind == TypeKind::Void
             && !pd.children.empty() && pd.children[0]
-            && handler_names_nullptr_t(pd.children[0].get()))
+            && callable_select::names_nullptr_t(pd.children[0].get()))
             out->type = module_->types.exception_nullptr_t();
         // wave-d10 residue — the handler's pointee cv, which the match
         // checks against the thrown pointer's (`Type::exc_cv`).
@@ -7451,6 +7410,11 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
     // not exist.
     IrNodePtr unlowered_ref = refuse_unlowered_reference_type(
         *this, n.children[0].get(), v_ptr->type, n);
+    // [conv.lval]/3.1: reading a `std::nullptr_t` gives a null pointer, also
+    // where nothing initialised it (#2515).
+    if (n.children.size() == 2
+        && callable_select::stores_nullptr_t(v_ptr->type, n.children[0].get()))
+        out->bool_value = true;
     if (unlowered_ref) {
         out->children.push_back(std::move(unlowered_ref));
     } else if (n.children.size() >= 3 && n.children[2]) {
