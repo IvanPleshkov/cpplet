@@ -8197,6 +8197,7 @@ std::optional<bool> sized_condition(const Node& if_stmt, SymbolTable& st, const 
         return ast_sizeof_query(query, st, own ? own : scope);
     };
     EvalCtx ctx(st.target_info());
+    ctx.leg = EnumLeg::Any;     // `Op::Add == Op::Mul` is a value, and no key
     ctx.sizeof_query = &size_of;
     const FoldedValue v = eval(*if_stmt.children[0], 0, ctx);
     if (v.kind == FoldedValue::Bool) return v.bool_val;
