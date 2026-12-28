@@ -496,8 +496,14 @@ std::optional<bool> construction_nothrow(const Node& type, const Node& list, Sym
 // initialization of the object promise not to throw? Null: not known; `waits` as below.
 std::optional<bool> new_nothrow(const Node& expr, SymbolTable& st, const Scope* scope, bool* waits);
 
-// The base whose constructor `cls` inherits ([namespace.udecl]/16) and may call without arguments, or null.
-const Declaration* base_of_inherited_default_constructor(const Declaration& cls, SymbolTable& st);
+// The constructor that `cls` inherits ([namespace.udecl]/16) and calls without arguments, if there is one such, and its
+// base; an implicit one has no declaration.
+struct InheritedDefaultConstructor {
+    const Declaration* base = nullptr;
+    const Declaration* constructor = nullptr;
+    bool has_parameters = false;   // each with a default argument
+};
+InheritedDefaultConstructor inherited_default_constructor(const Declaration& cls, SymbolTable& st);
 
 // Does `T()` for a class whose default constructor is implicit or defaulted on its first
 // declaration call no function that is known to throw? Null for any other type, and, with

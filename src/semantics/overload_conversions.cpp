@@ -2411,6 +2411,18 @@ bool add_inherited_constructors(std::vector<const Declaration*>& out,
 
 }  // namespace
 
+std::vector<const Declaration*> bases_whose_constructors_are_inherited(const Declaration& cls, SymbolTable& st) {
+    std::vector<const Declaration*> out;
+    const Node* const node = cls.template_decl_node ? nullptr : semantics::class_body_of(&cls);
+    if (!node) return out;
+    for (const auto& member : node->children) {
+        if (!member || !semantics::inherits_constructors(cls, *member)) continue;
+        const Declaration* const base = inherited_ctor_base_class(cls, *member, class_scope_of(cls), st);
+        if (base && std::find(out.begin(), out.end(), base) == out.end()) out.push_back(base);
+    }
+    return out;
+}
+
 std::vector<const Declaration*> class_constructor_candidates(
         const Declaration& cls, SymbolTable* st, int depth, bool* complete) {
     std::vector<Declaration*> raw;

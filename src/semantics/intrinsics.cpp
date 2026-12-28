@@ -2210,9 +2210,10 @@ bool class_lacks_default_init(const Declaration* cls, SymbolTable& st, int depth
         chosen_access = access;
     }
     if (declared && !chosen) {
-        initialized = base_of_inherited_default_constructor(*cls, st);
-        if (missing) *missing = !initialized;
-        if (!initialized) return true;
+        const InheritedDefaultConstructor inherited = inherited_default_constructor(*cls, st);
+        if (missing) *missing = !inherited.base;
+        if (!inherited.base) return true;
+        if (inherited.constructor) initialized = inherited.base;   // an implicit one is judged below
     }
     if (chosen) {
         if (chosen->is_deleted) return true;

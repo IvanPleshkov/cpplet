@@ -2369,8 +2369,10 @@ ListConversion list_conversion(const Node& list, const Node& target,
             && initializer_list_element(*p0, st, ctor->owning_scope, registry))
             list_ctors.push_back(ctor);
     }
-    if (ctors.empty()) {
-        // `{}` calls the implicit default constructor ([class.default.ctor]/1, [over.ics.list]/7).
+    const InheritedDefaultConstructor inherited = list.children.empty()
+        ? inherited_default_constructor(*cls, st) : InheritedDefaultConstructor{};
+    if (ctors.empty() || (inherited.base && !inherited.constructor)) {
+        // `{}` calls the implicit default constructor ([class.default.ctor]/1, [over.ics.list]/7), its own or a base's.
         bool waits = false;
         const bool deleted = list.children.empty() && semantics::class_lacks_default_init(*t, st, target_scope, waits);
         if (!list.children.empty() || waits) return unknown;

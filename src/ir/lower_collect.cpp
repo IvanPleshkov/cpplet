@@ -7589,6 +7589,16 @@ void Lowerer::synthesize_implicit_constructors() {
         auto has_template_subobjects = [&]() {
             return !template_default_subobjects(c).empty();
         };
+        // [namespace.udecl]/16: with `using B::B;` an object of a class whose own constructors all take arguments
+        // calls the default constructor of `B`, and the rest is initialized like by an implicit one
+        // ([class.inhctor.init]/1). (One with default arguments has a forwarder, below.)
+        const auto inherits_default = [&](const Declaration*& constructor) {
+            const Scope* const self = st_.scope_for(anchor);
+            if (!self || !self->owning_decl) return false;
+            const InheritedDefaultConstructor found = inherited_default_constructor(*self->owning_decl, st_);
+            constructor = found.constructor;
+            return found.base && !found.has_parameters && !(constructor && constructor->is_template);
+        };
         if (of_union) {
             // Its default constructor calls none of a member.
         } else if (fill_default) {
@@ -7618,16 +7628,18 @@ void Lowerer::synthesize_implicit_constructors() {
             delete_special(new_ctor_fn(false, false), NodeKind::CtorDecl,
                            "a closure type with captures has no default "
                            "constructor");
-        } else if (!has_any_ctor) {
+        } else if (const Declaration* inherited = nullptr; !has_any_ctor || inherits_default(inherited)) {
             if (std::string why = inaccessible_member_default(); !why.empty()) {
                 mark_deleted(new_ctor_fn(false, false), why);   // #2956
             } else {
                 const bool template_subobjects = has_template_subobjects();
                 Function* fn = new_ctor_fn(false, false);
+                fn->is_explicit = inherited && inherited->is_explicit;
                 Variable* md = add_most_derived(fn);
+                // Beside constructors with arguments the class is known to have one by its function only.
                 fn->body = build_body(fn, 0, fn->params[0].get(), nullptr, md,
                                       nullptr, nullptr,
-                                      /*keep_trivial=*/template_subobjects);
+                                      /*keep_trivial=*/template_subobjects || has_any_ctor);
                 if (!fn->body) {
                     discard_last_fn();
                 } else {
@@ -8308,9 +8320,10 @@ void Lowerer::synthesize_implicit_constructors() {
         // remaining bases and members are initialised exactly as the
         // implicit default ctor would.
         //
-        // The base's default, copy and move ctors are NOT inherited
+        // The base's default, copy and move ctors get no forwarder
         // ([over.match.funcs.general]/8) — the derived class's own
-        // implicit ones already cover those shapes, and synthesizing
+        // implicit ones already cover those shapes (`inherits_default`,
+        // above, where it has none), and synthesizing
         // duplicates would make every `B b(other)` ambiguous.
         //
         // Runs last so the scans above (`has_any_ctor`, `has_copy`,

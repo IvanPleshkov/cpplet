@@ -1105,7 +1105,7 @@ bool probe_construct(const Node& target_type,
     drop_inherited_ctors_hidden_by_own(ctor_set, *cls_decl, st, arg_types.size(), arg_types.size() == 1 && arg_types[0]
         ? class_decl_for_type(*unwrap_type_for_probe(arg_types[0]), st, scope, st.instance_registry()) : nullptr);
     // The implicit default constructor is better than one that is inherited ([over.match.best.general]/2.7).
-    if (arg_types.empty() && all_constructors_inherited(ctor_set, *cls_decl)) ctor_set.clear();
+    if (arg_types.empty() && default_constructor_is_implicit(ctor_set, *cls_decl, st)) ctor_set.clear();
     const auto* ctors = &ctor_set;
     bool no_constructor = false;
     // A reference binds to what a conversion function returns, no object is made ([dcl.init.ref]/5.1.2, /5.3.2).
@@ -3861,7 +3861,7 @@ std::optional<bool> construction_nothrow(const Node& type, const Node& list, Sym
     }
     bool any = false, any_plain = false, plain_throws = true, plain_quiet = true, throws = true;
     std::vector<const Declaration*> constructors = class_constructor_candidates(*cls, &st);
-    if (given == 0 && all_constructors_inherited(constructors, *cls)) constructors.clear();
+    if (given == 0 && default_constructor_is_implicit(constructors, *cls, st)) constructors.clear();
     for (const Declaration* c : constructors) {
         if (!c || !c->ast_node || c->is_compiler_builtin) return std::nullopt;
         if (ctor_needs_arguments(*c) > given
@@ -3884,12 +3884,49 @@ std::optional<bool> construction_nothrow(const Node& type, const Node& list, Sym
     return (given == 0 && any_plain ? plain_throws : any && throws) ? std::optional<bool>(false) : std::nullopt;
 }
 
+bool overload_internal::default_constructor_is_implicit(const std::vector<const Declaration*>& ctors, const Declaration& cls, SymbolTable& st) {
+    if (all_constructors_inherited(ctors, cls)) return true;
+    const InheritedDefaultConstructor inherited = inherited_default_constructor(cls, st);
+    return inherited.base && !inherited.constructor;
+}
+
 // See overload.h.
-const Declaration* base_of_inherited_default_constructor(const Declaration& cls, SymbolTable& st) {
-    for (const Declaration* c : class_constructor_candidates(cls, &st))
-        if (const Declaration* const base = c && !c->is_deleted && !probe_inaccessible(*c) && ctor_needs_arguments(*c) == 0
-                ? constructor_inherited_from(*c, cls) : nullptr) return base;
-    return nullptr;
+InheritedDefaultConstructor inherited_default_constructor(const Declaration& cls, SymbolTable& st) {
+    InheritedDefaultConstructor found;
+    const std::vector<const Declaration*> bases = bases_whose_constructors_are_inherited(cls, st);
+    if (bases.empty()) return found;
+    const std::vector<const Declaration*> constructors = class_constructor_candidates(cls, &st);
+    // Its own one, declared or implicit, hides the others.
+    const auto own = [&](const Declaration* c) { return c && !constructor_inherited_from(*c, cls); };
+    if (std::none_of(constructors.begin(), constructors.end(), own)
+        || std::any_of(constructors.begin(), constructors.end(), [&](const Declaration* c) {
+               return own(c) && ctor_needs_arguments(*c) == 0; })) return found;
+    const auto add = [&](const InheritedDefaultConstructor& one) {
+        // Two of equal rank are ambiguous; a template is worse than a function.
+        if (found.base && one.constructor && one.constructor->is_template) return true;
+        if (found.base && !(found.constructor && found.constructor->is_template)) return false;
+        found = one;
+        return true;
+    };
+    for (const Declaration* base : bases) {
+        const std::vector<const Declaration*> named = class_constructor_candidates(*base, &st);
+        const auto of_base = [&](const Declaration* c) { return c && !constructor_inherited_from(*c, *base); };
+        // [class.default.ctor]/1: a base that declares no constructor has an implicit one.
+        if (std::none_of(named.begin(), named.end(), of_base)) {
+            if (!add({base, nullptr, false})) return {};
+            continue;
+        }
+        // Its own one hides what it inherits ([namespace.udecl]/14).
+        bool hides = false;
+        for (const Declaration* c : named) {
+            if (!of_base(c) || ctor_needs_arguments(*c) != 0) continue;
+            hides = true;
+            if (!c->is_deleted && !probe_inaccessible(*c) && !add({base, c, ctor_param_count(*c) != 0})) return {};
+        }
+        if (hides) continue;
+        if (const InheritedDefaultConstructor further = inherited_default_constructor(*base, st); further.base && !add(further)) return {};
+    }
+    return found;
 }
 
 // See overload.h.

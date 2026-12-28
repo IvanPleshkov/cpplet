@@ -351,6 +351,11 @@ void drop_inherited_ctors_hidden_by_own(std::vector<const Declaration*>& ctors,
                                         std::size_t arg_count, const Declaration* object = nullptr);
 bool is_template_parameter_of(const Declaration& d, std::string_view name);
 const Declaration* constructor_inherited_from(const Declaration& ctor, const Declaration& cls);
+// Is what makes an object of `cls` without arguments its implicit default constructor, or one inherited from a base
+// without constructors of its own? `ctors`: class_constructor_candidates(cls).
+bool default_constructor_is_implicit(const std::vector<const Declaration*>& ctors, const Declaration& cls, SymbolTable& st);
+// The bases that a using-declaration of `cls` names for their constructors.
+std::vector<const Declaration*> bases_whose_constructors_are_inherited(const Declaration& cls, SymbolTable& st);
 bool all_constructors_inherited(const std::vector<const Declaration*>& ctors, const Declaration& cls);
 bool converting_ctor_accepts(const Declaration& target_cls_ref,
                              const Node& arg_type,

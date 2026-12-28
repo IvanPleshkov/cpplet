@@ -1,0 +1,95 @@
+// [namespace.udecl]/16, [over.match.ctor]: `using B::B;` makes the default constructor of `B` one that an object of the
+// class calls when the class has only constructors with arguments. The rest is initialized like by an implicit one
+// ([class.inhctor.init]/1).
+#include <type_traits>
+
+int made = 0;
+struct Declared { int w; Declared() : w(3) { ++made; } Declared(char, int) : w(4) {} };
+struct Implicit { int w = 5; int twice = w * 2; };
+struct Defaulted { int w = 6; Defaulted() = default; Defaulted(long) : w(1) {} };
+struct WithDefault { int w; WithDefault(int i = 7) : w(i) {} };
+struct Other { int o = 8; };
+
+struct A : Declared { using Declared::Declared; int q = w + 1; A(int i) : q(i) {} };
+struct B : Implicit, Other { using Implicit::Implicit; int q = twice + o; B(int i) : q(i) {} };
+struct C : Defaulted { using Defaulted::Defaulted; int q = w; C(int i) : q(i) {} C(const C&) = default; };
+struct D : WithDefault { using WithDefault::WithDefault; int q = w; D(const char*) : q(1) {} };
+struct Below : A { int k = q + w; };                     // its implicit constructor calls that of `Declared`
+struct Member { A a; B b; };
+template <class T> struct Base { T v; Base() : v(9) {} };
+template <class T> struct Derived : Base<T> { using Base<T>::Base; T q = this->v; Derived(T a, T b) : q(a + b) {} };
+struct Virtual : virtual Declared { using Declared::Declared; int q = w; Virtual(int i) : q(i) {} };
+struct Hidden : Declared { using Declared::Declared; int q; Hidden(int i = 2) : q(i) {} };
+
+struct FurtherDeclared : A { using A::A; int r = q + 1; FurtherDeclared(const char*) : A(1) {} };
+struct FurtherImplicit : B { using B::B; int r = q + 1; FurtherImplicit(const char*) : B(1) {} };
+
+// No member initializer has to run in the object, so nothing is to be done for it but to call the constructor.
+struct Constants : Other { using Other::Other; int q = 1; Constants(int i) : q(i) {} };
+// The nearest default constructor hides the further ones: that of `Near` is implicit, and calls that of `Declared`.
+struct Near : Declared { using Declared::Declared; int q = w * 2; };
+struct Far : Near { using Near::Near; int r = q + 1; Far(const char*) : Near('a', 1) {} };
+
+struct Closed { protected: Closed() {} };
+struct FromClosed : Closed { using Closed::Closed; FromClosed(int) {} };
+struct Constant : Declared { using Declared::Declared; const int c; Constant(int i) : c(i) {} };
+struct None { None(int) {} };
+struct FromNone : None { using None::None; FromNone(char*) : None(1) {} };
+struct Uninit { const int c; };
+struct FromUninit : Uninit { using Uninit::Uninit; FromUninit(int) : Uninit{1} {} };
+struct Plain : Declared { Plain(int) {} };
+struct Two : Declared, Implicit { using Declared::Declared; using Implicit::Implicit; Two(int) {} };
+
+static_assert(std::is_default_constructible_v<A> && std::is_default_constructible_v<B>);
+static_assert(std::is_default_constructible_v<C> && std::is_default_constructible_v<Derived<int>>);
+static_assert(!std::is_default_constructible_v<Constant> && !std::is_default_constructible_v<FromNone>);
+static_assert(!std::is_default_constructible_v<FromUninit> && !std::is_default_constructible_v<Plain>);
+
+static A in_static_storage;
+
+int main() {
+    if (made != 1 || in_static_storage.w != 3 || in_static_storage.q != 4) return 50;
+    A a;
+    if (a.w != 3 || a.q != 4 || made != 2) return 51;
+    A listed{};
+    if (listed.q != 4) return 52;
+    A value = A();
+    if (value.q != 4 || made != 4) return 53;
+    A chars('a', 1);
+    if (chars.w != 4 || chars.q != 5) return 54;
+    A array[2];
+    if (array[1].q != 4) return 55;
+    A* made_new = new A;
+    A* more = new A[2];
+    A* zeroed = new A();
+    if (made_new->q != 4 || more[1].q != 4 || zeroed->q != 4 || made != 10) return 56;
+    delete zeroed;
+    delete made_new;
+    delete[] more;
+    B b;
+    if (b.w != 5 || b.twice != 10 || b.o != 8 || b.q != 18) return 57;
+    C c;
+    if (c.w != 6 || c.q != 6) return 58;
+    D d;
+    if (d.w != 7 || d.q != 7) return 59;
+    Below below;
+    if (below.k != 7) return 60;
+    Member member;
+    Member braced{};
+    if (member.a.q != 4 || member.b.q != 18 || braced.a.q != 4 || braced.b.q != 18) return 61;
+    Derived<int> derived;
+    Derived<int> given(1, 2);
+    if (derived.q != 9 || given.v != 9 || given.q != 3) return 62;
+    Virtual v;
+    if (v.w != 3 || v.q != 3) return 63;
+    Hidden h;
+    if (h.w != 3 || h.q != 2) return 64;
+    FurtherDeclared far;
+    FurtherImplicit away;
+    if (far.r != 5 || away.r != 19) return 65;
+    Constants constants;
+    if (constants.o != 8 || constants.q != 1) return 66;
+    Far near;
+    if (near.w != 3 || near.q != 6 || near.r != 7 || Far("").r != 9) return 67;
+    return 42;
+}
