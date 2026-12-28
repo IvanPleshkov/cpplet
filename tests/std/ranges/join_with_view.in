@@ -1,0 +1,17 @@
+// join_with_view: one element between the inner ranges.
+#include <ranges>
+#include <string>
+#include <vector>
+int main() {
+    std::vector<std::string> w{"join", "", "words"};
+    std::string t;
+    for (char c : w | std::views::join_with(' ')) t += c;
+    if (t != "join  words") return 50;
+    std::vector<std::string> one{"alone"};
+    t.clear();
+    for (char c : one | std::views::join_with('-')) t += c;
+    if (t != "alone") return 51;
+    std::vector<std::string> none;
+    for (char c : none | std::views::join_with('-')) return 52 + (c == '-');
+    return 42;
+}

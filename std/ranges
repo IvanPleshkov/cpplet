@@ -8,6 +8,7 @@
 #include "concepts"
 #include "compare"
 #include "tuple"
+#include "optional"
 #include "utility"
 #include "type_traits"
 #include "__functional_base"
@@ -751,88 +752,6 @@ public:
     constexpr sentinel_t<const V> end() const { return ranges::end(base_); }
 };
 
-// https://en.cppreference.com/w/cpp/ranges/join_view
-// Spec: flattens a range of ranges. Iterator holds an outer
-// iterator into `base_` and an inner iterator into the current
-// inner range; `operator++` advances inner first, then steps the
-// outer when the inner reaches its end and resets the inner to
-// the next non-empty inner range's begin. Departure from spec:
-// the iterator stores raw `iterator_t<V>` (outer) and
-// `iterator_t<range_reference_t<V>>` (inner); the spec wraps
-// inner in `movable_box<…>` to handle non-default-constructible
-// inner iterators — cpplet's std doesn't provide `movable_box`
-// today.
-//
-// Compiler blocker: cpplet's resolver cannot lower
-// `parent_->base_.begin()` when `base_` is template-typed `V`
-// inside a member template instance — the resolver reports the
-// member-call on a non-class type (the resolved type slot stays
-// unresolved through the V→vector<…> substitution chain). When
-// this lifts, the body's `ranges::begin(base_)` and `(*outer_).
-// begin()` calls below will lower correctly and the test
-// `tests/std/ranges/join_view_basic.in` should pass.
-template<class V>
-class join_view : public view_interface<join_view<V>> {
-public:
-    V base_{};
-    using Base = V;
-    using InnerBase = remove_reference_t<range_reference_t<Base>>;
-    // https://en.cppreference.com/w/cpp/ranges/join_view/iterator
-    class iterator {
-    public:
-        join_view* parent_ = nullptr;
-        iterator_t<Base> outer_{};
-        iterator_t<InnerBase> inner_{};
-
-        constexpr void __satisfy() {
-            auto outer_end = ranges::end(parent_->base_);
-            while (outer_ != outer_end) {
-                inner_ = ranges::begin(*outer_);
-                if (inner_ != ranges::end(*outer_)) return;
-                ++outer_;
-            }
-        }
-
-        using iterator_concept = input_iterator_tag;
-        using iterator_category = input_iterator_tag;
-        using value_type = range_value_t<InnerBase>;
-        using difference_type = common_type_t<range_difference_t<Base>, range_difference_t<InnerBase>>;
-        iterator() = default;
-        constexpr iterator(join_view& parent, iterator_t<Base> outer) : parent_(&parent), outer_(outer) {
-            __satisfy();
-        }
-        constexpr decltype(auto) operator*() const { return *inner_; }
-        constexpr iterator& operator++() {
-            ++inner_;
-            if (inner_ == ranges::end(*outer_)) {
-                ++outer_;
-                __satisfy();
-            }
-            return *this;
-        }
-        constexpr void operator++(int) { ++*this; }
-        constexpr iterator operator++(int) requires forward_range<Base> { auto t = *this; ++*this; return t; }
-        friend constexpr bool operator==(const iterator& x, const iterator& y) requires forward_range<Base> {
-            return x.outer_ == y.outer_ && x.inner_ == y.inner_;
-        }
-    };
-    // https://en.cppreference.com/w/cpp/ranges/join_view/sentinel
-    class sentinel {
-    public:
-        sentinel_t<Base> end_{};
-        sentinel() = default;
-        constexpr explicit sentinel(join_view& parent) : end_(ranges::end(parent.base_)) {}
-        friend constexpr bool operator==(const iterator& x, const sentinel& y) {
-            return x.outer_ == y.end_;
-        }
-    };
-    join_view() = default;
-    constexpr explicit join_view(V v) : base_(static_cast<V&&>(v)) {}
-    constexpr V base() const& { return base_; }
-    constexpr V base() && { return static_cast<V&&>(base_); }
-    constexpr auto begin() { return iterator(*this, ranges::begin(base_)); }
-    constexpr auto end() { return sentinel(*this); }
-};
 // [range.nonprop.cache]
 template<class T>
 struct __non_propagating_cache {
@@ -851,6 +770,195 @@ struct __non_propagating_cache {
         return *this;
     }
 };
+// The same for a value that is made in place: what `*i` gives may be neither moved nor assigned.
+template<class T>
+class __emplaced_cache {
+    union { char none_; T value_; };
+    bool known_ = false;
+public:
+    constexpr __emplaced_cache() noexcept : none_() {}
+    constexpr __emplaced_cache(const __emplaced_cache&) noexcept : none_() {}
+    constexpr __emplaced_cache(__emplaced_cache&& other) noexcept : none_() { other.reset(); }
+    constexpr __emplaced_cache& operator=(const __emplaced_cache& other) noexcept {
+        if (this != __builtin_addressof(other)) reset();
+        return *this;
+    }
+    constexpr __emplaced_cache& operator=(__emplaced_cache&& other) noexcept { reset(); other.reset(); return *this; }
+    constexpr ~__emplaced_cache() { reset(); }
+    constexpr void reset() noexcept { if (known_) { known_ = false; value_.~T(); } }
+    constexpr void emplace(T value) { reset(); ::new ((void*)__builtin_addressof(value_)) T(std::move(value)); known_ = true; }
+    template<class I> constexpr void emplace_deref(const I& i) { reset(); ::new ((void*)__builtin_addressof(value_)) T(*i); known_ = true; }
+    constexpr T& operator*() noexcept { return value_; }
+};
+struct __no_member {};
+
+// What join_view and join_with_view keep beside the range: its iterator, when the range can be read once only, and the
+// inner range, when the range gives a new one each time.
+template<class V> struct __join_state {
+    using Inner = range_reference_t<V>;
+    [[no_unique_address]] conditional_t<forward_range<V>, __no_member, __emplaced_cache<iterator_t<V>>> outer_;
+    [[no_unique_address]] conditional_t<is_reference_v<Inner>, __no_member, __emplaced_cache<remove_cv_t<Inner>>> inner_;
+};
+// The place in the range of an iterator of the two.
+template<class Base> struct __join_place {
+    using Inner = range_reference_t<Base>;
+    [[no_unique_address]] conditional_t<forward_range<Base>, iterator_t<Base>, __no_member> outer_{};
+    template<class State> constexpr auto& outer(State& state) {
+        if constexpr (forward_range<Base>) return outer_;
+        else return *state.outer_;
+    }
+    // The inner range that the iterator has come to, and the one where it stands.
+    template<class State> constexpr auto&& enter(State& state) {
+        if constexpr (is_reference_v<Inner>) return *outer(state);
+        else { state.inner_.emplace_deref(outer(state)); return *state.inner_; }
+    }
+    template<class State> constexpr auto&& inner(State& state) {
+        if constexpr (is_reference_v<Inner>) return *outer(state);
+        else return *state.inner_;
+    }
+};
+// [range.join.iterator]/1-2, [range.join.with.iterator]/1-2: Parts are the inner range and the pattern.
+template<class Tag, class... Rs> concept __all_have_category = (derived_from<__iter_category_t<iterator_t<Rs>>, Tag> && ...);
+template<bool Forward, class Outer, class... Parts> struct __join_category {};
+template<class Outer, class... Parts> struct __join_category<true, Outer, Parts...> {
+    using iterator_category = conditional_t<
+        !is_reference_v<common_reference_t<range_reference_t<Parts>...>>, input_iterator_tag,
+        conditional_t<__all_have_category<bidirectional_iterator_tag, Outer, Parts...> && (common_range<Parts> && ...), bidirectional_iterator_tag,
+            conditional_t<__all_have_category<forward_iterator_tag, Outer, Parts...>, forward_iterator_tag, input_iterator_tag>>>;
+};
+template<class Outer, class... Parts> concept __join_forward =
+    is_reference_v<range_reference_t<Outer>> && forward_range<Outer> && (forward_range<Parts> && ...);
+template<class Outer, class... Parts> concept __join_bidirectional =
+    is_reference_v<range_reference_t<Outer>> && bidirectional_range<Outer> && ((bidirectional_range<Parts> && common_range<Parts>) && ...);
+template<class Outer, class... Parts> using __join_concept_t = conditional_t<__join_bidirectional<Outer, Parts...>, bidirectional_iterator_tag,
+    conditional_t<__join_forward<Outer, Parts...>, forward_iterator_tag, input_iterator_tag>>;
+
+// https://en.cppreference.com/w/cpp/ranges/join_view
+template<input_range V> requires view<V> && input_range<range_reference_t<V>>
+class join_view : public view_interface<join_view<V>> {
+    V base_ = V();
+    __join_state<V> state_;
+    template<bool Const> class sentinel;
+public:
+    // https://en.cppreference.com/w/cpp/ranges/join_view/iterator
+    template<bool Const>
+    class iterator : public __join_category<__join_forward<__maybe_const<Const, V>, range_reference_t<__maybe_const<Const, V>>>,
+                                            __maybe_const<Const, V>, range_reference_t<__maybe_const<Const, V>>> {
+        using Parent = __maybe_const<Const, join_view>;
+        using Base = __maybe_const<Const, V>;
+        using Inner = range_reference_t<Base>;
+        __join_place<Base> place_;
+        optional<iterator_t<Inner>> inner_;
+        Parent* parent_ = nullptr;
+        friend class join_view;
+        friend iterator<!Const>;
+        template<bool> friend class sentinel;
+        constexpr auto& __outer() { return place_.outer(parent_->state_); }
+        // To the first element from the inner range at the outer iterator on.
+        constexpr void __satisfy() {
+            for (; __outer() != ranges::end(parent_->base_); ++__outer()) {
+                auto&& inner = place_.enter(parent_->state_);
+                inner_ = ranges::begin(inner);
+                if (*inner_ != ranges::end(inner)) return;
+            }
+            if constexpr (is_reference_v<Inner>) inner_.reset();
+        }
+        constexpr iterator(Parent& parent, iterator_t<Base> outer) requires forward_range<Base> : parent_(__builtin_addressof(parent)) {
+            place_.outer_ = std::move(outer);
+            __satisfy();
+        }
+        constexpr explicit iterator(Parent& parent) requires (!forward_range<Base>) : parent_(__builtin_addressof(parent)) { __satisfy(); }
+    public:
+        using iterator_concept = __join_concept_t<Base, Inner>;
+        using value_type = range_value_t<Inner>;
+        using difference_type = common_type_t<range_difference_t<Base>, range_difference_t<Inner>>;
+        iterator() = default;
+        constexpr iterator(iterator<!Const> i)
+            requires Const && convertible_to<iterator_t<V>, iterator_t<Base>> && convertible_to<iterator_t<range_reference_t<V>>, iterator_t<Inner>>
+            : parent_(i.parent_) {
+            place_.outer_ = std::move(i.place_.outer_);
+            if (i.inner_) inner_ = std::move(*i.inner_);
+        }
+        constexpr decltype(auto) operator*() const { return **inner_; }
+        constexpr iterator_t<Inner> operator->() const
+            requires (is_pointer_v<iterator_t<Inner>> || requires(iterator_t<Inner> i) { i.operator->(); }) && copyable<iterator_t<Inner>> {
+            return *inner_;
+        }
+        constexpr iterator& operator++() {
+            auto&& inner = place_.inner(parent_->state_);
+            if (++*inner_ == ranges::end(inner)) {
+                ++__outer();
+                __satisfy();
+            }
+            return *this;
+        }
+        constexpr void operator++(int) { ++*this; }
+        constexpr iterator operator++(int) requires __join_forward<Base, Inner> { auto t = *this; ++*this; return t; }
+        constexpr iterator& operator--() requires __join_bidirectional<Base, Inner> {
+            if (place_.outer_ == ranges::end(parent_->base_)) inner_ = ranges::end(*--place_.outer_);
+            while (*inner_ == ranges::begin(*place_.outer_)) inner_ = ranges::end(*--place_.outer_);
+            --*inner_;
+            return *this;
+        }
+        constexpr iterator operator--(int) requires __join_bidirectional<Base, Inner> { auto t = *this; --*this; return t; }
+        friend constexpr bool operator==(const iterator& x, const iterator& y)
+            requires is_reference_v<Inner> && forward_range<Base> && equality_comparable<iterator_t<Inner>> {
+            return x.place_.outer_ == y.place_.outer_ && x.inner_ == y.inner_;
+        }
+        friend constexpr decltype(auto) iter_move(const iterator& i) { return ranges::iter_move(*i.inner_); }
+        friend constexpr void iter_swap(const iterator& x, const iterator& y) requires indirectly_swappable<iterator_t<Inner>> {
+            ranges::iter_swap(*x.inner_, *y.inner_);
+        }
+    };
+private:
+    // https://en.cppreference.com/w/cpp/ranges/join_view/sentinel
+    template<bool Const>
+    class sentinel {
+        using Base = __maybe_const<Const, V>;
+        sentinel_t<Base> end_ = sentinel_t<Base>();
+        friend class join_view;
+        friend sentinel<!Const>;
+        constexpr explicit sentinel(sentinel_t<Base> end) : end_(std::move(end)) {}
+        template<bool C> static constexpr bool __reached(const iterator<C>& i, const sentinel_t<Base>& end) {
+            if constexpr (forward_range<Base>) return i.place_.outer_ == end;
+            else return *i.parent_->state_.outer_ == end;
+        }
+    public:
+        sentinel() = default;
+        constexpr sentinel(sentinel<!Const> s) requires Const && convertible_to<sentinel_t<V>, sentinel_t<Base>> : end_(std::move(s.end_)) {}
+        template<bool C> requires sentinel_for<sentinel_t<Base>, iterator_t<__maybe_const<C, V>>>
+        friend constexpr bool operator==(const iterator<C>& x, const sentinel& y) { return __reached(x, y.end_); }
+    };
+    template<bool Const, class B, class Self> static constexpr auto __end(Self& self) {
+        if constexpr (__join_forward<B, range_reference_t<B>> && common_range<B> && common_range<range_reference_t<B>>)
+            return iterator<Const>(self, ranges::end(self.base_));
+        else return sentinel<Const>(ranges::end(self.base_));
+    }
+public:
+    join_view() requires default_initializable<V> = default;
+    constexpr explicit join_view(V v) : base_(std::move(v)) {}
+    constexpr V base() const& requires copy_constructible<V> { return base_; }
+    constexpr V base() && { return std::move(base_); }
+    constexpr auto begin() {
+        if constexpr (forward_range<V>)
+            return iterator<simple_view<V> && is_reference_v<range_reference_t<V>>>(*this, ranges::begin(base_));
+        else {
+            state_.outer_.emplace(ranges::begin(base_));
+            return iterator<false>(*this);
+        }
+    }
+    constexpr auto begin() const
+        requires forward_range<const V> && is_reference_v<range_reference_t<const V>> && input_range<range_reference_t<const V>> {
+        return iterator<true>(*this, ranges::begin(base_));
+    }
+    constexpr auto end() { return __end<simple_view<V>, V>(*this); }
+    constexpr auto end() const
+        requires forward_range<const V> && is_reference_v<range_reference_t<const V>> && input_range<range_reference_t<const V>> {
+        return __end<true, const V>(*this);
+    }
+};
+template<class R> explicit join_view(R&&) -> join_view<views::all_t<R>>;
+
 // https://en.cppreference.com/w/cpp/ranges/split_view
 template<forward_range V, forward_range Pattern>
     requires view<V> && view<Pattern> && indirectly_comparable<iterator_t<V>, iterator_t<Pattern>, equal_to>
@@ -2117,106 +2225,337 @@ public:
     constexpr auto size() const requires sized_range<const V> { return inner_.size(); }
 };
 
+// [range.join.with.view]: the elements of the inner ranges and of the pattern have a common reference.
+template<class R, class P> concept __concatable = requires {
+    typename common_type_t<range_value_t<R>, range_value_t<P>>;
+    typename common_reference_t<range_reference_t<R>, range_reference_t<P>>;
+    typename common_reference_t<range_rvalue_reference_t<R>, range_rvalue_reference_t<P>>;
+};
 // https://en.cppreference.com/w/cpp/ranges/join_with_view
-template<class V, class Pattern>
+template<input_range V, forward_range Pattern>
+    requires view<V> && input_range<range_reference_t<V>> && view<Pattern> && __concatable<range_reference_t<V>, Pattern>
 class join_with_view : public view_interface<join_with_view<V, Pattern>> {
-    V base_;
-    Pattern pattern_;
+    V base_ = V();
+    Pattern pattern_ = Pattern();
+    __join_state<V> state_;
+    template<bool Const> class sentinel;
 public:
     // https://en.cppreference.com/w/cpp/ranges/join_with_view/iterator
     template<bool Const>
-    class iterator {
-        using Parent = conditional_t<Const, const join_with_view, join_with_view>;
-        using Base = conditional_t<Const, const V, V>;
-        using InnerBase = range_reference_t<Base>;
-        using PatternBase = conditional_t<Const, const Pattern, Pattern>;
+    class iterator : public __join_category<
+        __join_forward<__maybe_const<Const, V>, range_reference_t<__maybe_const<Const, V>>, __maybe_const<Const, Pattern>>,
+        __maybe_const<Const, V>, range_reference_t<__maybe_const<Const, V>>, __maybe_const<Const, Pattern>> {
+        using Parent = __maybe_const<Const, join_with_view>;
+        using Base = __maybe_const<Const, V>;
+        using Inner = range_reference_t<Base>;
+        using Between = __maybe_const<Const, Pattern>;
+        using Reference = common_reference_t<range_reference_t<Inner>, range_reference_t<Between>>;
+        using RvalueReference = common_reference_t<range_rvalue_reference_t<Inner>, range_rvalue_reference_t<Between>>;
+        __join_place<Base> place_;
+        // The iterator stands in an inner range when `inner_` has a value, in the pattern when it has none.
+        optional<iterator_t<Inner>> inner_;
+        iterator_t<Between> between_ = iterator_t<Between>();
         Parent* parent_ = nullptr;
-        iterator_t<Base> outer_it_{};
-        // inner_it_ is variant<iterator_t<PatternBase>, iterator_t<InnerBase>> conceptually
+        friend class join_with_view;
+        friend iterator<!Const>;
+        template<bool> friend class sentinel;
+        constexpr auto& __outer() { return place_.outer(parent_->state_); }
+        constexpr void __satisfy() {
+            while (true) {
+                if (!inner_) {
+                    if (between_ != ranges::end(parent_->pattern_)) return;
+                    inner_ = ranges::begin(place_.enter(parent_->state_));
+                } else {
+                    if (*inner_ != ranges::end(place_.inner(parent_->state_))) return;
+                    if (++__outer() == ranges::end(parent_->base_)) {
+                        if constexpr (is_reference_v<Inner>) { inner_.reset(); between_ = iterator_t<Between>(); }
+                        return;
+                    }
+                    inner_.reset();
+                    between_ = ranges::begin(parent_->pattern_);
+                }
+            }
+        }
+        constexpr void __start() {
+            if (__outer() == ranges::end(parent_->base_)) return;
+            inner_ = ranges::begin(place_.enter(parent_->state_));
+            __satisfy();
+        }
+        constexpr iterator(Parent& parent, iterator_t<Base> outer) requires forward_range<Base> : parent_(__builtin_addressof(parent)) {
+            place_.outer_ = std::move(outer);
+            __start();
+        }
+        constexpr explicit iterator(Parent& parent) requires (!forward_range<Base>) : parent_(__builtin_addressof(parent)) { __start(); }
     public:
-        using iterator_concept = input_iterator_tag;
-        using iterator_category = input_iterator_tag;
-        using value_type = common_type_t<range_value_t<InnerBase>, range_value_t<PatternBase>>;
-        using difference_type = common_type_t<range_difference_t<Base>, range_difference_t<InnerBase>, range_difference_t<PatternBase>>;
+        using iterator_concept = __join_concept_t<Base, Inner, Between>;
+        using value_type = common_type_t<range_value_t<Inner>, range_value_t<Between>>;
+        using difference_type = common_type_t<range_difference_t<Base>, range_difference_t<Inner>, range_difference_t<Between>>;
         iterator() = default;
-        constexpr iterator(iterator<!Const>) { throw 0; }
-        constexpr decltype(auto) operator*() const { throw 0; }
-        constexpr iterator& operator++() { throw 0; }
+        constexpr iterator(iterator<!Const> i)
+            requires Const && convertible_to<iterator_t<V>, iterator_t<Base>> && convertible_to<iterator_t<range_reference_t<V>>, iterator_t<Inner>>
+                && convertible_to<iterator_t<Pattern>, iterator_t<Between>>
+            : between_(std::move(i.between_)), parent_(i.parent_) {
+            place_.outer_ = std::move(i.place_.outer_);
+            if (i.inner_) inner_ = std::move(*i.inner_);
+        }
+        constexpr Reference operator*() const {
+            if (inner_) return static_cast<Reference>(**inner_);
+            return static_cast<Reference>(*between_);
+        }
+        constexpr iterator& operator++() {
+            if (inner_) ++*inner_;
+            else ++between_;
+            __satisfy();
+            return *this;
+        }
         constexpr void operator++(int) { ++*this; }
-        constexpr iterator operator++(int) requires forward_range<Base> { auto t = *this; ++*this; return t; }
-        constexpr iterator& operator--() requires bidirectional_range<Base> { throw 0; }
-        constexpr iterator operator--(int) requires bidirectional_range<Base> { auto t = *this; --*this; return t; }
-        friend constexpr bool operator==(const iterator&, const iterator&) requires forward_range<Base> { throw 0; }
+        constexpr iterator operator++(int) requires __join_forward<Base, Inner, Between> { auto t = *this; ++*this; return t; }
+        constexpr iterator& operator--() requires __join_bidirectional<Base, Inner, Between> {
+            if (place_.outer_ == ranges::end(parent_->base_)) inner_ = ranges::end(*--place_.outer_);
+            while (true) {
+                if (inner_) {
+                    if (*inner_ != ranges::begin(*place_.outer_)) break;
+                    inner_.reset();
+                    between_ = ranges::end(parent_->pattern_);
+                } else {
+                    if (between_ != ranges::begin(parent_->pattern_)) break;
+                    inner_ = ranges::end(*--place_.outer_);
+                }
+            }
+            if (inner_) --*inner_;
+            else --between_;
+            return *this;
+        }
+        constexpr iterator operator--(int) requires __join_bidirectional<Base, Inner, Between> { auto t = *this; --*this; return t; }
+        friend constexpr bool operator==(const iterator& x, const iterator& y)
+            requires is_reference_v<Inner> && forward_range<Base> && equality_comparable<iterator_t<Inner>> {
+            return x.place_.outer_ == y.place_.outer_ && x.inner_ == y.inner_ && (x.inner_ || x.between_ == y.between_);
+        }
+        friend constexpr RvalueReference iter_move(const iterator& i) {
+            if (i.inner_) return static_cast<RvalueReference>(ranges::iter_move(*i.inner_));
+            return static_cast<RvalueReference>(ranges::iter_move(i.between_));
+        }
     };
+private:
     // https://en.cppreference.com/w/cpp/ranges/join_with_view/sentinel
     template<bool Const>
     class sentinel {
-        using Parent = conditional_t<Const, const join_with_view, join_with_view>;
-        using Base = conditional_t<Const, const V, V>;
-        sentinel_t<Base> end_{};
+        using Base = __maybe_const<Const, V>;
+        sentinel_t<Base> end_ = sentinel_t<Base>();
+        friend class join_with_view;
+        friend sentinel<!Const>;
+        constexpr explicit sentinel(sentinel_t<Base> end) : end_(std::move(end)) {}
+        template<bool C> static constexpr bool __reached(const iterator<C>& i, const sentinel_t<Base>& end) {
+            if constexpr (forward_range<Base>) return i.place_.outer_ == end;
+            else return *i.parent_->state_.outer_ == end;
+        }
     public:
         sentinel() = default;
-        constexpr explicit sentinel(Parent& parent) : end_(ranges::end(parent.base_)) {}
-        constexpr sentinel(sentinel<!Const>) { throw 0; }
-        template<bool OtherConst> friend constexpr bool operator==(const iterator<OtherConst>&, const sentinel&) { throw 0; }
+        constexpr sentinel(sentinel<!Const> s) requires Const && convertible_to<sentinel_t<V>, sentinel_t<Base>> : end_(std::move(s.end_)) {}
+        template<bool C> requires sentinel_for<sentinel_t<Base>, iterator_t<__maybe_const<C, V>>>
+        friend constexpr bool operator==(const iterator<C>& x, const sentinel& y) { return __reached(x, y.end_); }
     };
-    join_with_view() = default;
-    constexpr join_with_view(V v, Pattern p) : base_(static_cast<V&&>(v)), pattern_(static_cast<Pattern&&>(p)) {}
-    template<class R> constexpr join_with_view(R&& r, range_value_t<range_reference_t<R>>) { throw 0; }
-    constexpr V base() const& { return base_; }
-    constexpr V base() && { return static_cast<V&&>(base_); }
-    constexpr auto begin() { throw 0; }
-    constexpr auto begin() const { throw 0; }
-    constexpr auto end() { throw 0; }
-    constexpr auto end() const { throw 0; }
+    template<bool Const, class B, class Self> static constexpr auto __end(Self& self) {
+        if constexpr (__join_forward<B, range_reference_t<B>> && common_range<B> && common_range<range_reference_t<B>>)
+            return iterator<Const>(self, ranges::end(self.base_));
+        else return sentinel<Const>(ranges::end(self.base_));
+    }
+public:
+    join_with_view() requires default_initializable<V> && default_initializable<Pattern> = default;
+    constexpr explicit join_with_view(V v, Pattern p) : base_(std::move(v)), pattern_(std::move(p)) {}
+    template<input_range R>
+        requires constructible_from<V, views::all_t<R>> && constructible_from<Pattern, single_view<range_value_t<range_reference_t<V>>>>
+    constexpr explicit join_with_view(R&& r, range_value_t<range_reference_t<V>> e)
+        : base_(views::all(static_cast<R&&>(r))), pattern_(single_view<range_value_t<range_reference_t<V>>>(std::move(e))) {}
+    constexpr V base() const& requires copy_constructible<V> { return base_; }
+    constexpr V base() && { return std::move(base_); }
+    constexpr auto begin() {
+        if constexpr (forward_range<V>)
+            return iterator<simple_view<V> && is_reference_v<range_reference_t<V>> && simple_view<Pattern>>(*this, ranges::begin(base_));
+        else {
+            state_.outer_.emplace(ranges::begin(base_));
+            return iterator<false>(*this);
+        }
+    }
+    constexpr auto begin() const
+        requires forward_range<const V> && forward_range<const Pattern> && is_reference_v<range_reference_t<const V>>
+            && input_range<range_reference_t<const V>> && __concatable<range_reference_t<const V>, const Pattern> {
+        return iterator<true>(*this, ranges::begin(base_));
+    }
+    constexpr auto end() { return __end<simple_view<V> && simple_view<Pattern>, V>(*this); }
+    constexpr auto end() const
+        requires forward_range<const V> && forward_range<const Pattern> && is_reference_v<range_reference_t<const V>>
+            && input_range<range_reference_t<const V>> && __concatable<range_reference_t<const V>, const Pattern> {
+        return __end<true, const V>(*this);
+    }
 };
+template<class R, class P> join_with_view(R&&, P&&) -> join_with_view<views::all_t<R>, views::all_t<P>>;
+template<input_range R> join_with_view(R&&, range_value_t<range_reference_t<R>>)
+    -> join_with_view<views::all_t<R>, single_view<range_value_t<range_reference_t<R>>>>;
 
+// [range.cartesian.view]: the end of a range that has an iterator for it, or a size to go there.
+template<class R> concept __cartesian_common_arg = common_range<R> || (sized_range<R> && random_access_range<R>);
+template<__cartesian_common_arg R> constexpr auto __cartesian_end(R& r) {
+    if constexpr (common_range<R>) return ranges::end(r);
+    else return ranges::begin(r) + ranges::distance(r);
+}
+template<bool Const, class First, class... Vs> concept __cartesian_random_access = random_access_range<__maybe_const<Const, First>>
+    && ((random_access_range<__maybe_const<Const, Vs>> && sized_range<__maybe_const<Const, Vs>>) && ...);
+template<bool Const, class First, class... Vs> concept __cartesian_bidirectional = bidirectional_range<__maybe_const<Const, First>>
+    && ((bidirectional_range<__maybe_const<Const, Vs>> && __cartesian_common_arg<__maybe_const<Const, Vs>>) && ...);
 // https://en.cppreference.com/w/cpp/ranges/cartesian_product_view
-template<class First, class... Vs>
+template<input_range First, forward_range... Vs> requires (view<First> && ... && view<Vs>)
 class cartesian_product_view : public view_interface<cartesian_product_view<First, Vs...>> {
+    using Places = index_sequence_for<First, Vs...>;
     tuple<First, Vs...> bases_;
 public:
     // https://en.cppreference.com/w/cpp/ranges/cartesian_product_view/iterator
     template<bool Const>
     class iterator {
-        using Parent = conditional_t<Const, const cartesian_product_view, cartesian_product_view>;
+        using Parent = __maybe_const<Const, cartesian_product_view>;
+        using Current = tuple<iterator_t<__maybe_const<Const, First>>, iterator_t<__maybe_const<Const, Vs>>...>;
+        using Reference = tuple<range_reference_t<__maybe_const<Const, First>>, range_reference_t<__maybe_const<Const, Vs>>...>;
+        using RvalueReference = tuple<range_rvalue_reference_t<__maybe_const<Const, First>>, range_rvalue_reference_t<__maybe_const<Const, Vs>>...>;
         Parent* parent_ = nullptr;
-        tuple<iterator_t<conditional_t<Const, const First, First>>, iterator_t<conditional_t<Const, const Vs, Vs>>...> current_{};
+        Current current_;
+        friend class cartesian_product_view;
+        friend iterator<!Const>;
+        constexpr iterator(Parent& parent, Current current) : parent_(__builtin_addressof(parent)), current_(std::move(current)) {}
+        // The last range runs the fastest: one that is at its end begins again and moves the one before it.
+        template<size_t N = sizeof...(Vs)> constexpr void __next() {
+            auto& i = std::get<N>(current_);
+            ++i;
+            if constexpr (N > 0) {
+                if (i == ranges::end(std::get<N>(parent_->bases_))) {
+                    i = ranges::begin(std::get<N>(parent_->bases_));
+                    __next<N - 1>();
+                }
+            }
+        }
+        template<size_t N = sizeof...(Vs)> constexpr void __prev() {
+            auto& i = std::get<N>(current_);
+            if constexpr (N > 0) {
+                if (i == ranges::begin(std::get<N>(parent_->bases_))) {
+                    i = ranges::__cartesian_end(std::get<N>(parent_->bases_));
+                    __prev<N - 1>();
+                }
+            }
+            --i;
+        }
     public:
         using iterator_category = input_iterator_tag;
-        using iterator_concept = input_iterator_tag;
-        using value_type = tuple<range_value_t<conditional_t<Const, const First, First>>, range_value_t<conditional_t<Const, const Vs, Vs>>...>;
-        using difference_type = common_type_t<range_difference_t<conditional_t<Const, const First, First>>, range_difference_t<conditional_t<Const, const Vs, Vs>>...>;
+        using iterator_concept = conditional_t<__cartesian_random_access<Const, First, Vs...>, random_access_iterator_tag,
+            conditional_t<__cartesian_bidirectional<Const, First, Vs...>, bidirectional_iterator_tag,
+                conditional_t<forward_range<__maybe_const<Const, First>>, forward_iterator_tag, input_iterator_tag>>>;
+        using value_type = tuple<range_value_t<__maybe_const<Const, First>>, range_value_t<__maybe_const<Const, Vs>>...>;
+        using difference_type = common_type_t<ptrdiff_t, range_difference_t<__maybe_const<Const, First>>, range_difference_t<__maybe_const<Const, Vs>>...>;
+    private:
+        template<size_t N = sizeof...(Vs)> constexpr void __advance(difference_type n) {
+            auto& i = std::get<N>(current_);
+            using D = iter_difference_t<remove_reference_t<decltype(i)>>;
+            if constexpr (N == 0) i += static_cast<D>(n);
+            else {
+                auto& base = std::get<N>(parent_->bases_);
+                const auto size = static_cast<difference_type>(ranges::size(base));
+                const auto first = ranges::begin(base);
+                difference_type at = static_cast<difference_type>(i - first) + n;
+                if (size == 0) return;
+                difference_type over = at / size;
+                at %= size;
+                if (at < 0) { at += size; --over; }
+                i = first + static_cast<D>(at);
+                if (over != 0) __advance<N - 1>(over);
+            }
+        }
+        // The distance from `u`, a tuple of iterators, or of what the iterators have at the end of the view.
+        template<size_t N = sizeof...(Vs), class U> constexpr difference_type __distance(const U& u) const {
+            const auto here = static_cast<difference_type>(std::get<N>(current_) - std::get<N>(u));
+            if constexpr (N == 0) return here;
+            else return here + static_cast<difference_type>(ranges::size(std::get<N>(parent_->bases_))) * __distance<N - 1>(u);
+        }
+        template<size_t... I> constexpr Reference __deref(index_sequence<I...>) const { return Reference(*std::get<I>(current_)...); }
+        template<size_t... I> constexpr RvalueReference __move(index_sequence<I...>) const {
+            return RvalueReference(ranges::iter_move(std::get<I>(current_))...);
+        }
+        template<size_t... I> constexpr bool __at_end(index_sequence<I...>) const {
+            return (bool(std::get<I>(current_) == ranges::end(std::get<I>(parent_->bases_))) || ...);
+        }
+        template<size_t... I> constexpr auto __end_places(index_sequence<0, I...>) const {
+            return std::make_tuple(ranges::end(std::get<0>(parent_->bases_)), ranges::begin(std::get<I>(parent_->bases_))...);
+        }
+    public:
         iterator() = default;
-        constexpr iterator(iterator<!Const>) { throw 0; }
-        constexpr auto operator*() const { throw 0; }
-        constexpr iterator& operator++() { throw 0; }
+        constexpr iterator(iterator<!Const> i) requires Const
+            && (convertible_to<iterator_t<First>, iterator_t<const First>> && ... && convertible_to<iterator_t<Vs>, iterator_t<const Vs>>)
+            : parent_(i.parent_), current_(std::move(i.current_)) {}
+        constexpr Reference operator*() const { return __deref(Places()); }
+        constexpr iterator& operator++() { __next(); return *this; }
         constexpr void operator++(int) { ++*this; }
-        constexpr iterator operator++(int) { auto t = *this; ++*this; return t; }
-        constexpr iterator& operator--() { throw 0; }
-        constexpr iterator operator--(int) { auto t = *this; --*this; return t; }
-        constexpr iterator& operator+=(difference_type) { throw 0; }
-        constexpr iterator& operator-=(difference_type) { throw 0; }
-        constexpr auto operator[](difference_type) const { throw 0; }
-        friend constexpr bool operator==(const iterator&, const iterator&) { throw 0; }
-        friend constexpr bool operator==(const iterator&, default_sentinel_t) { throw 0; }
-        friend constexpr auto operator<=>(const iterator&, const iterator&) { throw 0; }
-        friend constexpr iterator operator+(iterator i, difference_type n) { i += n; return i; }
-        friend constexpr iterator operator+(difference_type n, iterator i) { i += n; return i; }
-        friend constexpr iterator operator-(iterator i, difference_type n) { i -= n; return i; }
-        friend constexpr difference_type operator-(const iterator&, const iterator&) { throw 0; }
-        friend constexpr difference_type operator-(const iterator&, default_sentinel_t) { throw 0; }
-        friend constexpr difference_type operator-(default_sentinel_t, const iterator&) { throw 0; }
+        constexpr iterator operator++(int) requires forward_range<__maybe_const<Const, First>> { auto t = *this; ++*this; return t; }
+        constexpr iterator& operator--() requires __cartesian_bidirectional<Const, First, Vs...> { __prev(); return *this; }
+        constexpr iterator operator--(int) requires __cartesian_bidirectional<Const, First, Vs...> { auto t = *this; --*this; return t; }
+        constexpr iterator& operator+=(difference_type n) requires __cartesian_random_access<Const, First, Vs...> { __advance(n); return *this; }
+        constexpr iterator& operator-=(difference_type n) requires __cartesian_random_access<Const, First, Vs...> { __advance(-n); return *this; }
+        constexpr Reference operator[](difference_type n) const requires __cartesian_random_access<Const, First, Vs...> { return *(*this + n); }
+        friend constexpr bool operator==(const iterator& x, const iterator& y) requires equality_comparable<iterator_t<__maybe_const<Const, First>>> {
+            return x.current_ == y.current_;
+        }
+        friend constexpr bool operator==(const iterator& x, default_sentinel_t) { return x.__at_end(Places()); }
+        friend constexpr auto operator<=>(const iterator& x, const iterator& y) requires __all_random_access<Const, First, Vs...> {
+            return x.current_ <=> y.current_;
+        }
+        friend constexpr iterator operator+(iterator i, difference_type n) requires __cartesian_random_access<Const, First, Vs...> { i += n; return i; }
+        friend constexpr iterator operator+(difference_type n, iterator i) requires __cartesian_random_access<Const, First, Vs...> { i += n; return i; }
+        friend constexpr iterator operator-(iterator i, difference_type n) requires __cartesian_random_access<Const, First, Vs...> { i -= n; return i; }
+        friend constexpr difference_type operator-(const iterator& x, const iterator& y)
+            requires (sized_sentinel_for<iterator_t<__maybe_const<Const, First>>, iterator_t<__maybe_const<Const, First>>> && ...
+                      && (sized_range<__maybe_const<Const, Vs>> && sized_sentinel_for<iterator_t<__maybe_const<Const, Vs>>, iterator_t<__maybe_const<Const, Vs>>>)) {
+            return x.__distance(y.current_);
+        }
+        friend constexpr difference_type operator-(const iterator& i, default_sentinel_t)
+            requires (sized_sentinel_for<sentinel_t<__maybe_const<Const, First>>, iterator_t<__maybe_const<Const, First>>> && ...
+                      && (sized_range<__maybe_const<Const, Vs>> && sized_sentinel_for<iterator_t<__maybe_const<Const, Vs>>, iterator_t<__maybe_const<Const, Vs>>>)) {
+            return i.__distance(i.__end_places(Places()));
+        }
+        friend constexpr difference_type operator-(default_sentinel_t s, const iterator& i)
+            requires (sized_sentinel_for<sentinel_t<__maybe_const<Const, First>>, iterator_t<__maybe_const<Const, First>>> && ...
+                      && (sized_range<__maybe_const<Const, Vs>> && sized_sentinel_for<iterator_t<__maybe_const<Const, Vs>>, iterator_t<__maybe_const<Const, Vs>>>)) {
+            return -(i - s);
+        }
+        friend constexpr RvalueReference iter_move(const iterator& i) { return i.__move(Places()); }
     };
+private:
+    template<bool Const, class Self, size_t... I> static constexpr iterator<Const> __begin(Self& self, index_sequence<I...>) {
+        return iterator<Const>(self, typename iterator<Const>::Current(ranges::begin(std::get<I>(self.bases_))...));
+    }
+    // A view with an empty range after the first is empty: its end is its begin.
+    template<bool Const, class Self, size_t... I> static constexpr iterator<Const> __end(Self& self, index_sequence<0, I...>) {
+        iterator<Const> it = __begin<Const>(self, Places());
+        if (!(ranges::empty(std::get<I>(self.bases_)) || ...)) std::get<0>(it.current_) = ranges::__cartesian_end(std::get<0>(self.bases_));
+        return it;
+    }
+    template<class Self, size_t... I> static constexpr auto __size(Self& self, index_sequence<I...>) {
+        using N = common_type_t<size_t, make_unsigned_t<decltype(ranges::size(std::get<I>(self.bases_)))>...>;
+        return (static_cast<N>(ranges::size(std::get<I>(self.bases_))) * ...);
+    }
+public:
     cartesian_product_view() = default;
-    constexpr explicit cartesian_product_view(First first, Vs... vs) : bases_(static_cast<First&&>(first), static_cast<Vs&&>(vs)...) {}
-    constexpr auto begin() { throw 0; }
-    constexpr auto begin() const { throw 0; }
-    constexpr auto end() { throw 0; }
-    constexpr auto end() const { throw 0; }
-    constexpr auto size() { throw 0; }
-    constexpr auto size() const { throw 0; }
+    constexpr explicit cartesian_product_view(First first, Vs... vs) : bases_(std::move(first), std::move(vs)...) {}
+    constexpr iterator<false> begin() requires (!(simple_view<First> && ... && simple_view<Vs>)) { return __begin<false>(*this, Places()); }
+    constexpr iterator<true> begin() const requires (range<const First> && ... && range<const Vs>) { return __begin<true>(*this, Places()); }
+    constexpr iterator<false> end() requires (!(simple_view<First> && ... && simple_view<Vs>)) && __cartesian_common_arg<First> {
+        return __end<false>(*this, Places());
+    }
+    constexpr auto end() const {
+        if constexpr ((range<const First> && ... && range<const Vs>)) {
+            if constexpr (__cartesian_common_arg<const First>) return __end<true>(*this, Places());
+            else return default_sentinel;
+        } else return default_sentinel;
+    }
+    constexpr auto size() requires (sized_range<First> && ... && sized_range<Vs>) { return __size(*this, Places()); }
+    constexpr auto size() const requires (sized_range<const First> && ... && sized_range<const Vs>) { return __size(*this, Places()); }
 };
+template<class... Rs> cartesian_product_view(Rs&&...) -> cartesian_product_view<views::all_t<Rs>...>;
 
 // https://en.cppreference.com/w/cpp/ranges/enumerate_view
 template<class V>
@@ -2470,11 +2809,21 @@ struct __drop_while_fn {
     }
 };
 struct __join_fn : range_adaptor_closure<__join_fn> {
-    template<class R> constexpr auto operator()(R&& r) const { throw 0; }
+    template<class R> constexpr auto operator()(R&& r) const { return join_view<all_t<R>>(views::all(static_cast<R&&>(r))); }
+};
+template<class P>
+struct __join_with_closure : range_adaptor_closure<__join_with_closure<P>> {
+    P pattern_;
+    constexpr explicit __join_with_closure(P p) : pattern_(static_cast<P&&>(p)) {}
+    template<class R> constexpr auto operator()(R&& r) const { return join_with_view(static_cast<R&&>(r), pattern_); }
 };
 struct __join_with_fn {
-    template<class P> constexpr auto operator()(P pattern) const { throw 0; }
-    template<class R, class P> constexpr auto operator()(R&& r, P pattern) const { throw 0; }
+    template<class P> constexpr auto operator()(P&& pattern) const {
+        return __join_with_closure<decay_t<P>>(static_cast<P&&>(pattern));
+    }
+    template<class R, class P> constexpr auto operator()(R&& r, P&& pattern) const {
+        return join_with_view(static_cast<R&&>(r), static_cast<P&&>(pattern));
+    }
 };
 template<class P>
 struct __split_closure : range_adaptor_closure<__split_closure<P>> {
@@ -2540,6 +2889,12 @@ struct __zip_fn {
     template<class... Rs> constexpr auto operator()(Rs&&... rs) const {
         if constexpr (sizeof...(Rs) == 0) return empty_view<tuple<>>();
         else return zip_view<all_t<Rs>...>(views::all(static_cast<Rs&&>(rs))...);
+    }
+};
+struct __cartesian_product_fn {
+    template<class... Rs> constexpr auto operator()(Rs&&... rs) const {
+        if constexpr (sizeof...(Rs) == 0) return views::single(tuple<Rs...>());
+        else return cartesian_product_view<all_t<Rs>...>(views::all(static_cast<Rs&&>(rs))...);
     }
 };
 struct __zip_transform_fn {
@@ -2618,9 +2973,6 @@ struct __stride_fn {
         return stride_view<all_t<R>>(views::all(static_cast<R&&>(r)), static_cast<D&&>(a));
     }
 };
-struct __cartesian_product_fn {
-    template<class... Rs> constexpr auto operator()(Rs&&... rs) const { throw 0; }
-};
 struct __counted_fn {
     template<class I> constexpr auto operator()(I i, iter_difference_t<I> n) const { return ranges::__counted(static_cast<I&&>(i), n); }
 };
@@ -2669,9 +3021,9 @@ inline constexpr __drop_fn drop{};
 // https://en.cppreference.com/w/cpp/ranges/drop_while_view
 inline constexpr __drop_while_fn drop_while{};
 // https://en.cppreference.com/w/cpp/ranges/join_view
-inline constexpr auto join = []() { throw 0; };
+inline constexpr __join_fn join{};
 // https://en.cppreference.com/w/cpp/ranges/join_with_view
-inline constexpr auto join_with = [](auto p) { throw 0; };
+inline constexpr __join_with_fn join_with{};
 // https://en.cppreference.com/w/cpp/ranges/split_view
 inline constexpr __split_fn split{};
 // https://en.cppreference.com/w/cpp/ranges/lazy_split_view
@@ -2707,7 +3059,7 @@ inline constexpr __slide_fn slide{};
 // https://en.cppreference.com/w/cpp/ranges/stride_view
 inline constexpr __stride_fn stride{};
 // https://en.cppreference.com/w/cpp/ranges/cartesian_product_view
-inline constexpr auto cartesian_product = [](auto&&... r) { throw 0; };
+inline constexpr __cartesian_product_fn cartesian_product{};
 // https://en.cppreference.com/w/cpp/ranges/as_const_view
 inline constexpr __as_const_fn as_const{};
 // https://en.cppreference.com/w/cpp/ranges/as_rvalue_view

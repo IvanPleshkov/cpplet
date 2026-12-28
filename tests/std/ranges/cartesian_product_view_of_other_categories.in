@@ -1,0 +1,18 @@
+// cartesian_product_view over a list: no random access; an empty range makes it empty.
+#include <list>
+#include <ranges>
+#include <vector>
+int main() {
+    std::vector<int> x{1, 2, 3};
+    std::list<char> y{'a', 'b'};
+    auto c = std::views::cartesian_product(x, y);
+    static_assert(std::ranges::bidirectional_range<decltype(c)> && !std::ranges::random_access_range<decltype(c)>);
+    int n = 0;
+    for (auto&& [p, q] : c) n = (n * 3 + p * 10 + (q - 'a')) % 100003;
+    int want = 0;
+    for (int p : x) for (char q : y) want = (want * 3 + p * 10 + (q - 'a')) % 100003;
+    if (n != want) return 50;
+    y.clear();
+    for (auto [p, q] : c) return 51 + p + q;
+    return 42;
+}

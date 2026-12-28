@@ -1,0 +1,19 @@
+// join_view over a vector of vectors: empty inner ranges, elements that are written, both directions.
+#include <ranges>
+#include <type_traits>
+#include <vector>
+int main() {
+    std::vector<std::vector<int>> v{{}, {1, 2}, {}, {3}, {}};
+    auto j = v | std::views::join;
+    static_assert(std::ranges::bidirectional_range<decltype(j)> && std::ranges::common_range<decltype(j)>);
+    static_assert(!std::ranges::random_access_range<decltype(j)> && !std::ranges::sized_range<decltype(j)>);
+    static_assert(std::is_same_v<std::ranges::range_reference_t<decltype(j)>, int&>);
+    for (int& x : j) x *= 2;
+    if (v[1][0] != 2 || v[1][1] != 4 || v[3][0] != 6) return 50;
+    int back = 0;
+    for (auto i = j.end(); i != j.begin();) back = back * 10 + *--i;
+    if (back != 642) return 51;
+    v.assign(3, {});
+    if (j.begin() != j.end()) return 52;
+    return 42;
+}

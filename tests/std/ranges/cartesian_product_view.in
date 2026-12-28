@@ -1,0 +1,21 @@
+// cartesian_product_view: the last range goes fastest; size, random access and distances.
+#include <ranges>
+#include <tuple>
+#include <vector>
+int main() {
+    std::vector<int> x{1, 2, 3};
+    auto c = std::views::cartesian_product(x, x);
+    static_assert(std::ranges::random_access_range<decltype(c)> && std::ranges::sized_range<decltype(c)>);
+    if (c.size() != 9) return 50;
+    auto it = c.begin() + 5;
+    auto [a, b] = *it;
+    if (a != 2 || b != 3 || c.end() - it != 4 || it - c.begin() != 5) return 51;
+    it -= 4;
+    if (std::get<0>(*it) != 1 || std::get<1>(*it) != 2) return 52;
+    int n = 0;
+    for (auto [p, q] : c) n = (n * 7 + p * 10 + q) % 100003;
+    int want = 0;
+    for (int p : x) for (int q : x) want = (want * 7 + p * 10 + q) % 100003;
+    if (n != want) return 53;
+    return 42;
+}

@@ -1,0 +1,9 @@
+// join_view over containers that the outer iterator makes: each is kept until the next.
+#include <ranges>
+#include <vector>
+int main() {
+    int n = 0;
+    for (int x : std::views::iota(1, 4) | std::views::transform([](int k) { return std::vector<int>(k, k); }) | std::views::join) n = n * 10 + x;
+    if (n != 122333) return 50;
+    return 42;
+}
