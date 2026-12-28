@@ -214,6 +214,8 @@ struct Declaration {
     bool is_const_method = false;           // cv `const` on a member function
     bool is_final_member = false;           // `final` on a virtual override
     bool is_override = false;               // `override` on a virtual method
+    bool is_implicit_instance = false;      // a variable template's object that
+                                             // only its uses define ([temp.inst]/7)
     enum class Access {
         Unspecified,     // Not a class member, or no access keyword applies.
         Public,

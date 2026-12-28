@@ -1,0 +1,66 @@
+// #3388: [temp.inst]/4 and /7 — an object of a variable template is defined where
+// its definition is needed, and the body of a member function that nobody calls
+// needs nothing. An explicit instantiation and an explicit specialization define
+// theirs, and so does each use in a function that is no template.
+struct Tr {
+    static inline int live = 0;
+    static inline int gone = 0;
+    int v;
+    Tr(int x) : v(x) { live += x; }
+    ~Tr() { gone += v; }
+};
+
+template <class T> struct H {
+    static inline int k = 1;
+    template <class U> static inline Tr t{int(sizeof(T) + sizeof(U))};
+    static int s() { return t<char>.v; }
+    int m() { return t<char[4]>.v; }
+};
+
+template <class U> inline Tr at_namespace{int(sizeof(U)) * 100};
+template <class T> struct G {
+    static inline int k = 2;
+    static int s() { return at_namespace<char[3]>.v; }
+    static int called() { return at_namespace<char[5]>.v; }
+};
+
+template <class U> inline Tr instantiated{int(sizeof(U)) * 1000};
+template Tr instantiated<char>;
+
+template <class U> inline Tr specialized{int(sizeof(U)) * 1000};
+template <> inline Tr specialized<int>{20000};
+
+template <class U> inline Tr in_a_plain_function{int(sizeof(U)) * 100000};
+int nobody_calls_me() { return in_a_plain_function<char>.v; }
+
+template <class U> inline Tr by_address{int(sizeof(U)) * 1000000};
+template <class T> Tr* address() { return &by_address<T>; }
+
+// Registration at startup: only `(void)` names the object.
+template <class T> struct Registered {
+    static inline int count = 0;
+    struct Entry { Entry() { ++count; } };
+    template <int N> static inline Entry entry{};
+    Registered() { (void)entry<0>; (void)&entry<1>; }
+};
+
+// One object that needs another.
+template <int N> inline Tr first{N * 10000000};
+template <int N> inline int second = first<N>.v + 1;
+template <int N> int read_second() { return second<N>; }
+
+int main() {
+    if (H<char>::k != 1 || G<char>::k != 2) return 50;
+    const int all = 9 + 500 + 1000 + 20000 + 100000 + 1000000 + 30000000;
+    if (Tr::live != all) return 51;
+    if (G<char>::called() != 500) return 52;
+    if (address<char>()->v != 1000000) return 53;
+    Registered<int> r;
+    if (Registered<int>::count != 2) return 54;
+    if (Registered<char>::count != 0) return 55;
+    if (read_second<3>() != 30000001) return 56;
+    if (Tr::live != all) return 57;
+    if (H<short>::s() != 3) return 58;
+    if (H<short>().m() != 6) return 59;
+    return 42;
+}

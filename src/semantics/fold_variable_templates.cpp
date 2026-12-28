@@ -7645,6 +7645,7 @@ const Declaration* declare_var_template_object(
     // variable, which is also what makes every TU's `vt<int>` one.
     d->is_inline = !written_out || has_modifier(spec_tdecl, KeywordId::Inline);
     d->is_constexpr = has_constexpr_modifier(wrapper);
+    d->is_implicit_instance = !is_explicit_specialization(spec_tdecl);
     vd->children[1]->resolved_decl = d;
     // Its initialiser may use other variable templates; declared first,
     // so a cycle (`a<T> = b<T>`, `b<T> = a<T>`) finds this object.
@@ -9512,7 +9513,12 @@ void declare_defined_specializations(const Node& container, const TargetMaps& ma
                                        vd->children[0].get(),
                                        specialised ? var_decl_init(*vd) : primary_init,
                                        maps.st, primary)) continue;
-        (void)try_inline_var_template(*vd->children[1], maps, ns);
+        const NodePtr object = try_inline_var_template(*vd->children[1], maps, ns);
+        const Declaration* const made = object ? object->resolved_decl : nullptr;
+        const auto* const named = made ? made->owning_scope->find_direct(made->name) : nullptr;
+        if (!named) continue;
+        for (Declaration* d : *named)
+            if (d == made) d->is_implicit_instance = false;
     }
 }
 
