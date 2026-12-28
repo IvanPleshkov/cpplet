@@ -2135,6 +2135,9 @@ thread_local int g_template_argument_depth = 0;
 // Depth of `ast_helpers::requires_constant` around it; reset like the above.
 thread_local int g_constant_expression_depth = 0;
 
+// Is the name in a requires-clause? Reset like the above.
+thread_local bool g_in_requires_clause = false;
+
 // `C<t>`, `int[t]` in `template <class T> int f(T t)`: `t` depends on `T` ([temp.dep.expr]/3).
 // Decided anew when this walk is made on an instance, as for `decltype(t)`.
 void mark_variables_of_dependent_type(Node& e) {
@@ -2588,6 +2591,23 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
         // the later `N::str` — `lookup_visible_at` climbs past it.
         LookupResult res = lookup_before_enumerator(
             st, req, lookup_visible_at(st, req, node.tu_order));
+        // A requires-clause is no complete-class context ([class.mem.general]/7): a member
+        // declared behind it does not hide a name from outside of the class.
+        if (g_in_requires_clause && !defining && !node.ordinary_lookup_scope && node.tu_order != 0
+            && !res.candidates.empty() && !res.is_ambiguous) {
+            const Scope* const cls = res.candidates.front()->owning_scope;
+            if (scope_pred::is_class(cls) && cls->parent
+                && std::all_of(res.candidates.begin(), res.candidates.end(), [&](const Declaration* d) {
+                       return d->owning_scope == cls && d->ast_node && d->ast_node->tu_order > node.tu_order; })) {
+                LookupRequest outside = req;
+                outside.from_scope = cls->parent;
+                LookupResult found = lookup_visible_at(st, outside, node.tu_order);
+                if (found.found_any() && !found.is_ambiguous) {
+                    res = std::move(found);
+                    node.ordinary_lookup_scope = cls->parent;
+                }
+            }
+        }
         if ((req.unevaluated_operand || g_constant_expression_depth > 0) && !defining
             && !is_global_qualified_name(node)
             && (res.candidates.empty() || (res.candidates.front()->owning_scope
@@ -3125,10 +3145,13 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
         int saved = g_unevaluated_operand_depth;
         int saved_template_argument = g_template_argument_depth;
         int saved_constant = g_constant_expression_depth;
+        const bool saved_requires_clause = g_in_requires_clause;
         explicit UnevaluatedDepth(NodeKind k) {
             if (k == NodeKind::TemplateArgList) ++g_template_argument_depth;
             else if (k == NodeKind::LambdaExpr) g_template_argument_depth = 0;
             if (k == NodeKind::LambdaExpr) g_constant_expression_depth = 0;
+            if (k == NodeKind::RequiresClause) g_in_requires_clause = true;
+            else if (k == NodeKind::LambdaExpr || k == NodeKind::Block) g_in_requires_clause = false;
             if (k == NodeKind::SizeofExpr || k == NodeKind::DecltypeExpr
                 || k == NodeKind::NoexceptExpr) {
                 ++g_unevaluated_operand_depth;
@@ -3140,6 +3163,7 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
             g_unevaluated_operand_depth = saved;
             g_template_argument_depth = saved_template_argument;
             g_constant_expression_depth = saved_constant;
+            g_in_requires_clause = saved_requires_clause;
         }
     } unevaluated_depth{node.kind};
     for (std::size_t i = 0; i < node.children.size(); ++i) {

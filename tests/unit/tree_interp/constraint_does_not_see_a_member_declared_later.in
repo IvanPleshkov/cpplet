@@ -1,0 +1,41 @@
+// #3405: a requires-clause is no complete-class context ([class.mem.general]/7): a name
+// in it that the class declares only later is the one from outside of the class.
+template <class T> T&& make() noexcept;
+struct Count { int end() const { return 4; } int size() const { return 3; } };
+struct end_fn { template <class R> constexpr auto operator()(R& r) const { return r.end(); } };
+struct size_fn { template <class R> constexpr auto operator()(R& r) const { return r.size(); } };
+namespace ra { inline constexpr end_fn end{}; inline constexpr size_fn size{}; }
+using ra::end;
+template <class S> concept plain = sizeof(S) > 0;
+template <class S> concept four = sizeof(S) == 4;
+using word = int;
+
+template <class V> struct View {
+    template <bool C> struct It { int at; };
+    template <bool Const> struct Sen {
+        int stop;
+        template <bool C> requires plain<decltype(end(make<V&>()))>
+        friend constexpr bool operator==(const It<C>& x, const Sen& y) { return x.at == y.stop; }
+    };
+    template <class T> requires four<word> && four<T> int first(T) { return 1; }
+    template <class T> int first(T) { return 2; }
+    static constexpr int early = 1;
+    template <class T> requires (early == 1) int second(T) { return end().stop; }
+    Sen<false> end() { return {4}; }
+    using word_ = char;
+};
+template <class V> struct Members {
+    int before() { return 5; }
+    template <class T> requires plain<decltype(make<Members&>().before())> int third(T) { return before() + after(); }
+    int after() { return 6; }
+};
+
+int main() {
+    View<Count> v;
+    if (!(View<Count>::It<false>{4} == v.end())) return 50;
+    if (View<Count>::It<true>{5} == v.end()) return 51;
+    if (v.first(1) != 1 || v.first('a') != 2) return 52;
+    if (v.second(0) != 4) return 53;
+    if (Members<int>().third(0) != 11) return 54;
+    return 42;
+}
