@@ -1,0 +1,35 @@
+// `table<5>[2]` with a variable template of the program, while a namespace around nobody here has a
+// variable `table`: `<` opens the template arguments. It was read as a comparison, so a header that
+// has such a name in a namespace of its own broke the program that includes it.
+// 42 = ran to the end and passed; 50+ numbers the failing check.
+namespace other {
+int table[3] = {7, 8, 9};
+int size(int n) { return n; }
+template <int N> int at() { return table[N]; }
+namespace inner { int deep = 5; }
+int use(int k) { return table[0] < k || k > 100; }
+int out(int);
+struct S { int table; int get(int k) const { return table < k ? 1 : 2; } };
+}
+int other::out(int k) { return table[1] < k && k > 2; }
+namespace third { int level = 3; }
+using namespace third;
+
+struct P { int d[3]; int operator[](int i) const { return d[i]; } int size() const { return 3; } };
+template <int N> constexpr P table{{N, 2, 4}};
+template <int N> constexpr int deep = N * 2;
+template <int N> int size() { return N; }
+
+int main() {
+    if (table<5>[2] != 4 || table<3>.size() != 3 || table<7>[0] + deep<4> != 15) return 50;
+    if (other::table[0] != 7 || other::at<1>() != 8 || !other::use(8) || !other::out(9)) return 51;
+    int k = 5;
+    if (deep<3> < k || k > 9) return 52;
+    if (size<3>() < 2 || size<2>() > 4) return 53;
+    if (level < k && k > 1) k = 6;
+    if (k != 6 || other::S{4}.get(5) != 1) return 54;
+    { int table = 3; if (table < k && k > 2) ++k; }
+    if (k != 7) return 55;
+    if (!(other::inner::deep < k && k > 2)) return 56;
+    return 42;
+}

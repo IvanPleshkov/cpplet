@@ -57,6 +57,8 @@ public:
                 note_template_declaration(i);
             } else if (is_kw(at(i), KeywordId::Auto)) {
                 note_abbreviated_template(i);
+            } else if (is_kw(at(i), KeywordId::Using)) {
+                note_using(i);
             }
         }
         for (std::size_t i = 0; i < n_; ++i) {
@@ -799,7 +801,7 @@ private:
         if (it == others_.end()) return false;
         bool in_class = false;
         for (const Declared& d : it->second) {
-            if (i < d.from || d.to < i) continue;
+            if (i < d.from || d.to < i || in_a_namespace_apart(d, i)) continue;
             if (!d.of_class) return true;
             in_class = true;
         }
@@ -831,6 +833,33 @@ private:
                 if (is_punct(at(k), PunctuatorId::Colon)) return false;   // a base may have the name
         }
         return false;
+    }
+
+    // `namespace detail { int table[8]; }`: the plain name `table` at `i` finds that variable from
+    // inside of `detail`, in the definition of `detail::f`, and behind a using-directive or a
+    // using-declaration only.
+    bool in_a_namespace_apart(const Declared& d, std::size_t i) const {
+        const std::size_t o = d.of_class ? kNone : open_[d.at];
+        if (o == kNone || !is_namespace_brace(o) || !is_named_namespace(o)
+            || is_punct(before(i), PunctuatorId::ScopeResolution)) return false;
+        const std::string_view name = at(o - 1)->text;
+        if (used_namespaces_.count(name)) return false;
+        for (std::size_t b = open_[i]; b != kNone; b = open_[b]) {
+            if (!is_punct(at(b), PunctuatorId::LeftBrace)) continue;
+            for (std::size_t k = b; k-- > 0;) {   // what stands in front of the brace
+                if (is_punct(at(k), PunctuatorId::Semicolon) || is_open_bracket(k)
+                    || is_punct(at(k), PunctuatorId::RightBrace)) break;
+                if (match_[k] != kNone) k = match_[k];
+                else if (is_id(at(k)) && at(k)->text == name) return false;
+            }
+        }
+        return true;
+    }
+
+    // The names in `using namespace a::b;` and `using a::b::x;`.
+    void note_using(std::size_t i) {
+        for (++i; i < n_ && !is_punct(at(i), PunctuatorId::Semicolon) && !is_punct(at(i), PunctuatorId::Assign); ++i)
+            if (is_id(at(i))) used_namespaces_.insert(at(i)->text);
     }
 
     // Which names stand in front of a `::`: `namespace n {`, `namespace m = n;`,
@@ -1151,6 +1180,7 @@ private:
     // The brackets where the templates of a name are declared, those of the file left out.
     std::unordered_map<std::string_view, std::vector<std::size_t>> nested_templates_;
     std::unordered_set<std::string_view> namespaces_, classes_;   // see `note_scope_name`
+    std::unordered_set<std::string_view> used_namespaces_;   // see `note_using`
     std::unordered_map<std::string_view, std::vector<Declared>> others_;
 };
 
