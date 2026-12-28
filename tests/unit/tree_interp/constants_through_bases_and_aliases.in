@@ -1,0 +1,86 @@
+// #3443 — a constant of a class that takes its value from a base, from an instance of a template or from a name of
+// one: `Tag<R::k>` with an `R` like that had the argument 0, silently, wherever it was read as a value.
+#include <cstdarg>
+template <class T> struct A { int k = sizeof(T); };
+template <class T> struct A<T*> { static constexpr int k = sizeof(T); };
+template <class T> struct A<T**> : A<T*> { static constexpr int k = A<T*>::k + 1; };
+template <> struct A<char> { static constexpr int k = 21; };
+template <int N> struct Tag { static constexpr int v = N; };
+template <class R> struct Ks { using t = Tag<R::k>; static constexpr int j = R::k; };
+template <class R> struct More { using t = Tag<R::k + 1>; };
+
+struct Der : A<short*> {};
+struct OfDer { static constexpr int k = Der::k; };
+struct Hides : Der { static constexpr int k = Der::k + 1; };
+struct Empty : Der {};
+struct OfInstance { static constexpr int k = A<short*>::k; };
+struct Injected : A<short*> { static constexpr int k = A::k + 3; };
+struct Unqualified : A<short*> { static constexpr int k2 = k; };
+struct OfUnqualified { static constexpr int k = Unqualified::k2; };
+struct Row { static constexpr int j = Der::k, k = j; };
+struct Listed { enum { k = Der::k }; };
+struct Deduced { static constexpr auto k = Der::k; };
+struct Braced { static constexpr int k{Der::k}; };
+struct Twice : A<short**> {};
+struct Whole : A<char> {};
+namespace n {
+    using name = A<short*>;
+    struct OfName { static constexpr int k = name::k; };
+}
+
+// The name of the template without arguments is the class of the base, not the template.
+template <class T> struct C { static constexpr int k = 90; struct N { static constexpr int z = 90; }; enum { e = 90 }; };
+template <class T> struct C<T*> { static constexpr int k = 2; struct N { static constexpr int z = 3; }; enum { e = 4 }; };
+struct OfC : C<short*> {
+    static constexpr int k = C::k;
+    int bound[C::k];
+    int bits : C::k + 1;
+    Tag<C::N::z> tag;
+    int f() { return C::k * 100 + C::N::z * 10 + C::e; }
+};
+struct Nested : OfC { static constexpr int k = C::N::z; };
+struct Path { static constexpr int k = OfC::C::k; };
+int outside[OfC::C::k];
+
+int one(int count, ...) {
+    va_list l;
+    va_start(l, count);
+    const int r = va_arg(l, int);
+    va_end(l);
+    return r;
+}
+template <class R> int asked() { return one(1, Ks<R>::t::v); }
+template <class R> int asked_of(R) { return one(1, Ks<R>::t::v); }
+template <class R> struct In {
+    using t = Tag<R::k>;
+    static int f() { return one(1, t::v); }
+};
+
+int main() {
+    if (one(1, Ks<OfDer>::t::v) != 2) return 50;
+    if (one(1, Ks<Hides>::t::v) != 3) return 51;
+    if (one(1, Ks<Empty>::t::v) != 2) return 52;
+    if (one(1, Ks<OfInstance>::t::v) != 2) return 53;
+    if (one(1, Ks<Injected>::t::v) != 5) return 54;
+    if (one(1, Ks<OfUnqualified>::t::v) != 2) return 55;
+    if (one(1, Ks<Row>::t::v) != 2) return 56;
+    if (one(1, Ks<Listed>::t::v) != 2) return 57;
+    if (one(1, Ks<Deduced>::t::v) != 2) return 58;
+    if (one(1, Ks<Braced>::t::v) != 2) return 59;
+    if (one(1, Ks<Twice>::t::v) != 3) return 60;
+    if (one(1, Ks<Whole>::t::v) != 21) return 61;
+    if (one(1, Ks<n::OfName>::t::v) != 2) return 62;
+    if (one(1, Ks<A<char>>::t::v) != 21) return 63;
+    if (one(1, More<Der>::t::v) != 3 || one(1, More<OfDer>::t::v) != 3) return 64;
+    if (asked<OfDer>() != 2 || asked_of(Hides()) != 3 || In<Injected>::f() != 5) return 65;
+    if (Ks<OfDer>::j + Ks<Twice>::j != 5) return 66;
+    const int& r = Ks<Hides>::t::v;
+    const int* const p = &Ks<Injected>::t::v;
+    if (r != 3 || *p != 5) return 67;
+    if (one(1, Ks<OfC>::t::v) != 2 || one(1, Ks<Nested>::t::v) != 3 || one(1, Ks<Path>::t::v) != 2) return 68;
+    OfC c{};
+    c.bits = 3;
+    if (sizeof(c.bound) != 2 * sizeof(int) || c.bits != 3 || c.tag.v != 3 || c.f() != 234) return 69;
+    if (sizeof(outside) != 2 * sizeof(int)) return 70;
+    return 42;
+}

@@ -3162,6 +3162,16 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
             // `using Two::e;` with `struct Two : A<5> {}`: the enumerator of `A<5>`, when that is made.
             if (picked && !any_template_id && picked->kind == DeclKind::Enumerator && in_another_template(*picked, here))
                 picked = nullptr;
+            // `A::k` in `struct D : A<int*>`: the constant of the base, no class yet, and not that of the template `A`.
+            if (picked && picked->kind == DeclKind::Variable && in_another_template(*picked, here)) {
+                LookupRequest of = req;
+                of.kind = LookupKind::TypeOnly;
+                for (of.path.pop_back(); picked && !of.path.empty(); of.path.pop_back()) {
+                    const LookupResult named = lookup(st, of);
+                    if (named.candidates.size() == 1 && named.candidates.front()->is_template
+                        && named.candidates.front()->kind == DeclKind::Type) picked = nullptr;
+                }
+            }
             // The type of `&S::size` names the class, `unsigned long (Str<char>::*)() const`.
             if (picked && picked->kind == DeclKind::Function && !picked->is_static_member
                 && parent_kind == NodeKind::UnaryOp && parent_node && parent_node->punct_id == PunctuatorId::Amp

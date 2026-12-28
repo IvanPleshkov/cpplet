@@ -947,12 +947,21 @@ const Declaration* plain_class_member(const Declaration* cls,
         || cls->introduced_scope->kind != ScopeKind::Class) {
         return nullptr;
     }
-    for (const Scope* s = cls->owning_scope; s; s = s->parent) {
-        if (s->kind == ScopeKind::TemplateParams) return nullptr;
-    }
-    const auto* hit = cls->introduced_scope->find_direct(name);
-    if (!hit || hit->size() != 1 || !hit->front()) return nullptr;
-    return hit->front();
+    // (An explicit specialization is written below an empty parameter list.)
+    const auto in_pattern = [](const Scope* s) {
+        for (; s; s = s->parent)
+            if (s->kind == ScopeKind::TemplateParams && !s->by_name.empty()) return true;
+        return false;
+    };
+    if (in_pattern(cls->owning_scope)) return nullptr;
+    if (const auto* hit = cls->introduced_scope->find_direct(name); hit && !hit->empty())
+        return hit->size() == 1 ? hit->front() : nullptr;
+    // A member of a base, which may be an instance: `struct D : A<int*> {};`, `D::value`.
+    std::vector<Declaration*> found;
+    bool ambiguous = false, undecided = false;
+    collect_class_base_members(cls, name, found, ambiguous, &undecided);
+    return found.size() == 1 && !ambiguous && !undecided && !in_pattern(found.front()->owning_scope) ? found.front()
+                                                                                                     : nullptr;
 }
 // #3143 r3 — and the ENUMERATOR a name reaches through an enumeration
 // or through any alias of one: `E::c` with `using E = typename
@@ -1001,15 +1010,19 @@ const Declaration* constant_name_decl(const Node& name) {
         --j;
         const Node* prev = name.children[j].get();
         if (prev && prev->kind == NodeKind::TemplateId) break;   // `C<int>::p`
-        if (prev && prev->kind == NodeKind::NameRef && prev->resolved_decl
+        // (`n::A::k` is written as one path, `R::k` with `n::A` for `R` as two.)
+        if (prev && (prev->kind == NodeKind::NameRef || prev->kind == NodeKind::QualifiedName) && prev->resolved_decl
             && !prev->is_dependent) {
             break;
         }
     }
     const Node* head = name.children[j].get();
     const Declaration* cur = head && head->kind == NodeKind::TemplateId ? plain_class_of(head)
-        : head && head->kind == NodeKind::NameRef ? head->resolved_decl : nullptr;
+        : head && (head->kind == NodeKind::NameRef || head->kind == NodeKind::QualifiedName) ? head->resolved_decl : nullptr;
     if (j + 1 >= name.children.size() || !cur) return nullptr;
+    // `type::k` with `using type = A<char>;`.
+    if (head->kind != NodeKind::TemplateId && cur->ast_node && ast_helpers::alias_target_of(*cur->ast_node))
+        if (const Declaration* const cls = plain_class_of(head)) cur = cls;
     for (std::size_t k = j + 1; cur && k < name.children.size(); ++k) {
         const Declaration* m = plain_class_member(cur, name.children[k]->text);
         cur = m ? m : plain_enumerator_member(cur, name.children[k]->text);
@@ -3168,6 +3181,19 @@ bool may_call_unseen_operator(const UnprovenOperator& op, const Node& expr, cons
     return open;
 }
 
+// What `n`, a name in the class `cls` that nothing is bound to yet, names there: `k` or `A::k` of the base
+// `A<int*>`, which was no class when the names of `cls` were looked up.
+const Declaration* inherited_constant(const Node& n, const Declaration& cls) {
+    if (n.kind == NodeKind::NameRef) return n.resolved_decl || n.is_dependent ? nullptr : plain_class_member(&cls, n.text);
+    const Node* const head = n.kind == NodeKind::QualifiedName && !n.children.empty() ? n.children[0].get() : nullptr;
+    const Declaration* const named = head && head->kind == NodeKind::NameRef ? head->resolved_decl : nullptr;
+    if (!named || !named->is_template) return nullptr;   // (a declaration of `k` is that of the pattern)
+    const Declaration* found = &cls;
+    for (const NodePtr& part : n.children)
+        found = part && part->kind == NodeKind::NameRef ? plain_class_member(found, part->text) : nullptr;
+    return found && found->kind != DeclKind::Type ? found : nullptr;
+}
+
 FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
     const target::TargetInfo& ti = *ctx.ti;
     switch (expr.kind) {
@@ -3221,6 +3247,17 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
             // sizeof(T);`, both file the key `Arr<n>` and the second
             // silently runs the first's body.
             if (too_deep(depth)) return {};
+            if (const Scope* const in = ctx.call_scope; in && scope_pred::is_class(in) && in->owning_decl) {
+                if (const Declaration* const member = inherited_constant(expr, *in->owning_decl)) {
+                    Node name;
+                    name.kind = NodeKind::NameRef;
+                    name.text = member->name;
+                    name.start_loc = expr.start_loc;
+                    name.end_loc = expr.end_loc;
+                    name.resolved_decl = const_cast<Declaration*>(member);
+                    return eval(name, depth + 1, ctx);
+                }
+            }
             // C-4 rule (b) — an ENUMERATOR of an enum declared in the
             // class is a per-instance constant object exactly like the
             // `static constexpr int n` #1186 fixed: `Arr<E::k>` must
