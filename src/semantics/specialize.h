@@ -178,6 +178,9 @@ EnclosingInstance enclosing_instance_of_head(const Node& head,
                                              const Declaration& primary,
                                              SymbolTable& st);
 
+// The class that `head` names the member `primary` through: `O<int>` in `O<int>::M<char>`.
+EnclosingInstance class_of_head(const Node& head, const Declaration& primary, SymbolTable& st);
+
 // The packs of `param_list` that `pattern`, the pattern of a pack expansion,
 // expands ([temp.variadic]/5). A pack inside a nested expansion belongs to that one.
 std::vector<std::string_view> expanded_packs(const Node& param_list, const Node& pattern);

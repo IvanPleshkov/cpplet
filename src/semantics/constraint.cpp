@@ -1260,8 +1260,9 @@ Scope* one_parameter_scope(Scope* made, const SymbolTable& st) {
     return first->second;
 }
 
-// The scope `written` as the instance sees it whose body is evaluated in `scope`: a copy of a
-// template's body keeps the scopes of the template.
+}  // namespace
+
+// Contract in constraint.h.
 const Scope* scope_in_instance(const Scope* written, const Scope* scope) {
     const auto innermost_class = [](const Scope* s) {
         while (s && s->kind != ScopeKind::Class) s = s->parent;
@@ -1272,6 +1273,9 @@ const Scope* scope_in_instance(const Scope* written, const Scope* scope) {
     return from && to && from != to && !to->owning_decl->is_template
             && declared_class_name(*from->owning_decl) == declared_class_name(*to->owning_decl) ? to : written;
 }
+
+namespace {
+
 // The scope that the function `call` names is looked up from, written in `written`: a member
 // function is the one of the instance, `q(int)` for `int q(T);`.
 const Scope* lookup_scope_of_call(const Node& call, const Scope* written, const Scope* scope) {

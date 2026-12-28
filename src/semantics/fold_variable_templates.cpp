@@ -20,6 +20,7 @@
 #include "semantics/specialize.h"
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
+#include "semantics/validate_member_access.h"
 #include "semantics/value_category.h"
 
 #include <algorithm>
@@ -2367,6 +2368,37 @@ NodePtr in_class_of_head(const Node& tree, const Node& head,
     return primary ? tree_in_enclosing_class(tree, *head.children[0], *primary,
                                              body_tdecl, *maps.st)
                    : nullptr;
+}
+
+// Does a requires-expression of `tree` name a class with friends?
+bool requirement_names_a_befriending_class(const Node& tree, bool inside = false) {
+    inside = inside || tree.kind == NodeKind::RequiresExpr;
+    const Declaration* const d = inside ? tree.resolved_decl : nullptr;
+    if (d && d->kind == DeclKind::Type && d->ast_node && d->ast_node->kind == NodeKind::ClassDecl
+        && class_has_any_friend(*d->ast_node)) return true;
+    return std::any_of(tree.children.begin(), tree.children.end(), [&](const NodePtr& c) {
+        return c && requirement_names_a_befriending_class(*c, inside); });
+}
+
+// The requires-expressions of `tree`, copied from a member of a class template, may access what the instance `of`
+// may: `friend struct Q<int>;`. False: this instance, `written`, is asked for and not made yet.
+bool give_requirements_to_instance(Node& tree, const Declaration* of, const Node* written, SymbolTable& st) {
+    const Scope* const body = of && !of->is_template ? class_scope_of(*of) : nullptr;
+    if (!body) return !written || !requirement_names_a_befriending_class(tree) || !request_class_instance(*written, st);
+    const auto give = [body](const auto& self, Node& n) -> void {
+        if (n.kind == NodeKind::RequiresExpr)
+            n.requires_definition_scope = scope_in_instance(n.requires_definition_scope, body);
+        for (const auto& c : n.children)
+            if (c) self(self, *c);
+    };
+    give(give, tree);
+    return true;
+}
+
+// The same for the class `head`.
+bool give_requirements_to_instance(Node& tree, const Node& head, const TargetMaps& maps) {
+    return !maps.st || give_requirements_to_instance(
+        tree, class_decl_for_type(head, *maps.st, nullptr, maps.st->instance_registry()), &head, *maps.st);
 }
 
 // What the injected-class-name stands for in `body_tdecl`, the template of the class `head`
@@ -4792,6 +4824,7 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
         substitute(in_class ? *in_class : *expr, mapping, pack_map,
                    injected_name_of(head, *primary_tdecl, *body_tdecl, maps), *maps.ti);
     if (!sub.ok || !sub.tree) return nullptr;
+    if (!give_requirements_to_instance(*sub.tree, head, maps)) return nullptr;
     if (is_member_initializer_of(*cd, expr)) {
         sub.tree = requalify_lifted_initializer(std::move(sub.tree), *cd,
                                                 expr, head, mapping,
@@ -6118,6 +6151,7 @@ NodePtr try_inline_class_member(
     SubstitutionResult sub = substitute(in_class ? *in_class : *init, mapping, pack_map,
                                         injected_name_of(head, *primary_tdecl, *body_tdecl, maps), *maps.ti);
     if (!sub.ok || !sub.tree || runs(sub.tree.get())) return nullptr;
+    if (!give_requirements_to_instance(*sub.tree, head, maps)) return nullptr;
     // #2359: nullptr_t -> member pointer needs contextual initialization.
     // A lifted call would instead expose nullptr_t to its consumers. Prove
     // the source type through the shared ordinary+ADL picker and inference;
@@ -8180,6 +8214,13 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
     if (!init || (dependent_args && loses_doubtful_argument(*init, mapping, pack_map))) return nullptr;
     SubstitutionResult sub = substitute(*init, mapping, pack_map, *maps.ti);
     if (!sub.ok || !sub.tree) return nullptr;
+    if (primary && maps.st && !dependent_args) {
+        const Node& name = *use_tid->children[0];
+        const Node* const written = name.kind == NodeKind::QualifiedName && name.children.size() >= 2
+            ? name.children[name.children.size() - 2].get() : nullptr;
+        if (!give_requirements_to_instance(*sub.tree, class_of_head(*use_tid, *primary, *maps.st).instance, written, *maps.st))
+            return nullptr;
+    }
     if (!dependent_args) see_later_operators(*sub.tree, *init, maps);
     NodePtr replacement = initialiser_outside_class(
         std::move(sub.tree), *use_tid, primary, mapping, pack_map, maps);

@@ -350,6 +350,10 @@ bool is_more_constrained(const AssociatedConstraints& constraint_a,
                           const Node* params_a = nullptr,
                           const Node* params_b = nullptr);
 
+// The scope `written` as the instance sees it whose body is evaluated in `scope`: a copy of a
+// template's body keeps the scopes of the template.
+const Scope* scope_in_instance(const Scope* written, const Scope* scope);
+
 // #3005 — [class.dtor]/4: of a class's satisfied PROSPECTIVE destructors
 // the selected one is more constrained than every other viable one
 // ([over.match.best.general]/2.6, [temp.constr.order]). Is member

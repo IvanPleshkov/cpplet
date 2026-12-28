@@ -5108,7 +5108,9 @@ EnclosingInstance enclosing_instance_of_type(const Node& type,
     return out;
 }
 
-// The class the member template `primary` is named through in `head`.
+}  // namespace
+
+// Contract in specialize.h.
 EnclosingInstance class_of_head(const Node& head, const Declaration& primary,
                                 SymbolTable& st) {
     const Node* name = &head;
@@ -5143,6 +5145,8 @@ EnclosingInstance class_of_head(const Node& head, const Declaration& primary,
     }
     return enclosing_instance_of_type(*qualifier, primary, st, 0);
 }
+
+namespace {
 
 // `template <> template <class U> struct O<int>::M<U *> { … };` is in no list an
 // instance of `M` is chosen from. Its name is not completed then: it would find

@@ -1,0 +1,49 @@
+// #3399: a requirement in a static constexpr member of a class template is checked with the rights
+// of that instance: the class may name just one of them as its friend.
+
+// 50: a private destructor
+namespace a {
+template <class T> struct Q { template <class U> static constexpr bool d = requires(U* p) { delete p; }; };
+class W { ~W() {} friend struct Q<int>; public: W() {} };
+int run() { if (!Q<int>::d<W>) return 50; return Q<long>::d<W> ? 51 : 42; }
+}
+
+// 51: a private member
+namespace b {
+template <class T> struct Q { template <class U> static constexpr bool d = requires(U& p) { p.v; }; };
+class W { int v; friend struct Q<int>; public: W() {} };
+int run() { if (!Q<int>::d<W>) return 50; return Q<long>::d<W> ? 51 : 42; }
+}
+
+// 52: a member that is no template
+namespace c2 {
+template <class T> struct Q; class W { int v; friend struct Q<int>; public: int pub; W() {} };
+template <class T> struct Q { static constexpr bool d = requires(T* t, W& p) { p.v; }; static constexpr bool e = requires(T* t, W& p) { p.pub; }; };
+int run() { if (!Q<int>::d) return 50; if (!Q<long>::e) return 52; return Q<long>::d ? 51 : 42; }
+}
+
+// 53: functions
+namespace d {
+template <class T> struct Q { template <class U> static constexpr bool f() { return requires(U& p) { p.v; }; } template <class U> static int g(U& u) { if constexpr (requires { u.v; }) return 1; else return 2; } };
+class W { int v; friend struct Q<int>; public: W() {} };
+int run() { W w; if (!Q<int>::f<W>()) return 50; if (Q<long>::f<W>()) return 51; if (Q<int>::g(w) != 1) return 52; return Q<long>::g(w) == 2 ? 42 : 53; }
+}
+
+// 54: a variable template, a default member initializer, a class that is no template
+namespace f {
+template <class T> struct Q { template <class U> static constexpr bool d = requires(U& p) { p.v; }; bool m = d<class W>; int arr[1]; };
+class W { int v; friend struct Q<int>; public: W() {} };
+template <class T> constexpr bool k = Q<T>::template d<W>;
+struct V { template <class U> static constexpr bool d = requires(U& p) { p.v; }; }; class Z { int v; friend struct V; };
+struct O { template <class U> static constexpr bool d = requires(U& p) { p.v; }; };
+int run() { if (!k<int> || k<long>) return 50; if (!V::d<Z> || O::d<Z>) return 51; Q<int> a; Q<long> b; if (!a.m) return 52; return b.m ? 53 : 42; }
+}
+
+int main() {
+    if (a::run() != 42) return 50;
+    if (b::run() != 42) return 51;
+    if (c2::run() != 42) return 52;
+    if (d::run() != 42) return 53;
+    if (f::run() != 42) return 54;
+    return 42;
+}
