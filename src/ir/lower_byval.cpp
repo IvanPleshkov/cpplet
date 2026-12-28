@@ -291,9 +291,10 @@ IrNodePtr Lowerer::contextual_convert(IrNodePtr expr, BuiltinOperand target,
         if (!rt) return false;
         switch (target) {
         case BuiltinOperand::Integral:
-            // Integral or unscoped enumeration; cpplet lowers enums
-            // onto Int, and `bool` is an integral type.
-            return rt->kind == TypeKind::Int || rt->kind == TypeKind::Bool;
+            // Integral (`bool` is) or unscoped enumeration; an enumeration
+            // has the kind of its underlying type.
+            return (rt->kind == TypeKind::Int || rt->kind == TypeKind::Bool)
+                && (!rt->enum_of || callable_select::is_unscoped_enumeration(rt));
         case BuiltinOperand::Bool:
             // Any scalar reaches `bool` by a standard conversion, so
             // every scalar conversion function is a candidate for the

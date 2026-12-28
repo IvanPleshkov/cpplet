@@ -628,6 +628,9 @@ struct ScalarConversionQuery {
     std::vector<const Function*> qualification;
     std::vector<const Function*> not_viable;
 };
+// An unscoped enumeration converts to every arithmetic type, a scoped one to none.
+bool is_unscoped_enumeration(const TypePtr& t);
+
 int second_standard_conversion_rank(const ::target::TargetInfo& ti,
                                     const TypePtr& from, const TypePtr& to);
 ScalarConversionPick pick_scalar_conversion(const ScalarConversionQuery& q);

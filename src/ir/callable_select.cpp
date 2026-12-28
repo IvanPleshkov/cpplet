@@ -937,9 +937,26 @@ static bool same_scalar_destination(const TypePtr& a, const TypePtr& b) {
     return false;
 }
 
+bool is_unscoped_enumeration(const TypePtr& t) {
+    return t->enum_of && static_cast<const Node*>(t->enum_of)->keyword_id != KeywordId::Class;
+}
+
+// Not provably two enumerations: the tags are the declarations, and one
+// enumeration may have several (an opaque one, the member of an instance).
+static bool maybe_same_enumeration(TypePtr a, TypePtr b) {
+    if (a->enum_of == b->enum_of) return true;
+    if (!a->enum_of || !b->enum_of) return false;
+    const Node* an = ast_helpers::enum_decl_parts(*static_cast<const Node*>(a->enum_of)).name;
+    const Node* bn = ast_helpers::enum_decl_parts(*static_cast<const Node*>(b->enum_of)).name;
+    return !an || !bn || an->text == bn->text;
+}
+
 int second_standard_conversion_rank(const ::target::TargetInfo& ti,
                                     const TypePtr& from, const TypePtr& to) {
     if (!scalar_type_kind(from) || !scalar_type_kind(to)) return 0;
+    // A scoped enumeration converts to itself only (#2591).
+    if (from->enum_of && !is_unscoped_enumeration(from) && !maybe_same_enumeration(from, to))
+        return 0;
     if (same_scalar_destination(from, to)) return kScalarConvExact;
     // A pointer to member (an `Int` or a function pointer here) converts to
     // `bool` and to no other scalar, and none converts to it ([conv.bool],
@@ -1525,11 +1542,6 @@ bool inherited_ctor_excluded_for_one_argument(const Function& ctor,
 static bool same_enumeration(TypePtr from, const Type* to) {
     if (from && from->kind == TypeKind::Reference) from = from->pointee;
     return from && from->enum_of && from->enum_of == to->enum_of;
-}
-
-// An unscoped enumeration converts to every arithmetic type.
-static bool is_unscoped_enumeration(TypePtr t) {
-    return t->enum_of && static_cast<const Node*>(t->enum_of)->keyword_id != KeywordId::Class;
 }
 
 // #2631 review r1 — does the single clause `x` (of type `et`) provably

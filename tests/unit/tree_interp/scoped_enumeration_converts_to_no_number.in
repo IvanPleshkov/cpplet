@@ -1,0 +1,49 @@
+// #2591: a conversion function to a scoped enumeration is none for a number or a condition. `if (s)`
+// and `int k = s;` were ambiguous, or took it.
+enum class EC { A, B };
+enum struct ES : char { C = 'c' };
+enum E { X, Y };
+struct S {
+    int n;
+    operator EC() const { return EC::B; }
+    operator ES() const { return ES::C; }
+    operator int() const { return n; }
+};
+struct T {
+    operator EC() const { return EC::B; }
+    operator E() const { return Y; }
+};
+struct P {
+    operator EC() const { return EC::A; }
+    explicit operator bool() const { return true; }
+};
+int take(int k) { return k; }
+int take(EC) { return 100; }
+int only(double d) { return (int)d; }
+int main() {
+    S s{0}, t{3};
+    if (s) return 50;
+    if (!t) return 51;
+    if (s || !t) return 52;
+    if ((t ? 1 : 2) != 1) return 53;
+    while (s) return 54;
+    int i = t;
+    if (i != 3) return 55;
+    EC e = s;
+    if (e != EC::B) return 56;
+    ES f = s;
+    if (f != ES::C) return 57;
+    T u;
+    if (!u) return 58;
+    int j = u;
+    if (j != 1) return 59;
+    if (t + 1 != 4) return 60;
+    int a[5] = {0, 1, 2, 3, 4};
+    if (a[t] != 3 || a[u] != 1) return 61;
+    if (bool(t) != true) return 62;
+    if (only(t) != 3) return 63;
+    P p;
+    if (!p) return 64;
+    if (take(e) != 100) return 65;
+    return 42;
+}
