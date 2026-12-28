@@ -1,0 +1,50 @@
+// The member type of a member template with a parameter pack, or of one two templates deep, is known where a
+// specialization is selected for a constant: `is_same<P<int>::V<long>::type, List<int, long>>::value` was false.
+template <class... T> struct List { static constexpr int size = sizeof...(T); };
+template <int N> struct I { static constexpr int v = N; };
+template <class A, class B> struct is_same { static constexpr bool value = false; };
+template <class A> struct is_same<A, A> { static constexpr bool value = true; };
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <class... T> struct P {
+    template <class... U> struct V { using type = List<T..., U...>; static constexpr int n = sizeof...(U) * 10 + sizeof...(T); };
+    template <class F, class... U> struct First { using type = List<F, T..., U...>; };
+    template <int... N> struct Values { using type = List<T..., I<N>...>; };
+    template <class F, int N = 3, class... U> struct Default { using type = List<F, I<N>, U...>; };
+    template <class U> struct In {
+        template <class W> struct One { using type = List<T..., U, W>; };
+        template <class... W> struct Many { using type = List<T..., U, W...>; };
+    };
+    template <class... U> struct Special { using type = List<U...>; };
+    template <class U> struct Special<U*> { using type = List<T..., U>; };
+    template <class U, class W, class... R> struct Special<U, W, R...> { using type = typename Special<W*>::type; };
+    template <int N, class... U> struct Count { using type = typename Count<N - 1, U..., T...>::type; };
+    template <class... U> struct Count<0, U...> { using type = List<U...>; };
+    template <template <class...> class C, class... U> struct Of { using type = C<T..., U...>; };
+};
+template <class X> struct Uses {
+    static constexpr bool v = is_same<typename P<X>::template V<X>::type, List<X, X>>::value;
+    char a[is_same<typename P<X>::template V<>::type, List<X>>::value ? 3 : 5];
+};
+int main() {
+    if (!is_same<P<int>::V<long>::type, List<int, long>>::value || !same<P<int>::V<>::type, List<int>>) return 50;
+    if (!is_same<P<>::V<long, char>::type, List<long, char>>::value || is_same<P<int>::V<>::type, List<>>::value) return 51;
+    if (!is_same<P<int, char>::First<long>::type, List<long, int, char>>::value) return 52;
+    if (!same<P<int, char>::First<long, long>::type, List<long, int, char, long>>) return 53;
+    if (!is_same<P<int>::Values<1, 2>::type, List<int, I<1>, I<2>>>::value) return 54;
+    if (!is_same<P<int>::Default<long>::type, List<long, I<3>>>::value) return 55;
+    if (!is_same<P<int>::Default<long, 4, char>::type, List<long, I<4>, char>>::value) return 56;
+    if (!is_same<P<int>::In<char>::One<long>::type, List<int, char, long>>::value) return 57;
+    if (!is_same<P<int>::In<char>::Many<>::type, List<int, char>>::value) return 58;
+    if (!same<typename P<int>::template In<char>::template Many<long, int>::type, List<int, char, long, int>>) return 59;
+    if (!is_same<P<int>::Special<long*>::type, List<int, long>>::value) return 60;
+    if (!is_same<P<int>::Special<long>::type, List<long>>::value || !same<P<int>::Special<>::type, List<>>) return 61;
+    if (!is_same<P<int>::Special<long, char>::type, List<int, char>>::value) return 62;
+    if (!same<P<int>::Special<long, char, char>::type, List<int, char>>) return 63;
+    if (!is_same<P<int>::Count<2, char>::type, List<char, int, int>>::value) return 64;
+    if (!is_same<P<int>::Of<List, char>::type, List<int, char>>::value) return 65;
+    if (!Uses<int>::v || sizeof(Uses<char>) != 3) return 66;
+    char n[P<int, int>::V<long>::n];
+    if (sizeof(n) != 12) return 67;
+    return 42;
+}

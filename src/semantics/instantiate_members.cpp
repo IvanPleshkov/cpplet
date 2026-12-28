@@ -677,6 +677,29 @@ NodePtr member_of_decltype_class(const Node& qname, SymbolTable& st) {
     return path;
 }
 
+// The parts of the path `head` is, `O<int>`, `K<char>` for `(O<int>::K)<char>`, also deeper; false for any other id.
+bool append_flat_parts(const Node& head, ChildList& parts) {
+    const auto is_id = [](const NodePtr& c) { return c && c->kind == NodeKind::TemplateId; };
+    if (head.kind != NodeKind::TemplateId || head.children.size() < 2 || !head.children[0]
+        || head.children[0]->kind != NodeKind::QualifiedName || !head.children[1]
+        || head.children[1]->kind != NodeKind::TemplateArgList) return false;
+    const ChildList& path = head.children[0]->children;
+    if (path.size() < 2 || !path.back() || path.back()->kind != NodeKind::NameRef
+        || !std::all_of(path.begin(), path.end(), [](const NodePtr& c) { return c != nullptr; })
+        || !std::any_of(path.begin(), path.end() - 1, is_id)) return false;
+    for (std::size_t i = 0; i + 1 < path.size(); ++i)
+        if (i || !append_flat_parts(*path[i], parts)) parts.push_back(deep_copy(*path[i]));
+    NodePtr member = std::make_unique<Node>();
+    member->kind = NodeKind::TemplateId;
+    member->start_loc = head.start_loc;
+    member->end_loc = head.end_loc;
+    member->tu_index = head.tu_index;
+    member->children.push_back(deep_copy(*path.back()));
+    member->children.push_back(deep_copy(*head.children[1]));
+    parts.push_back(std::move(member));
+    return true;
+}
+
 // #3263 — a MEMBER TEMPLATE of a class-template specialisation as the head:
 // `O<int>::K<char>::dur` parses (and `typename C::dur` substitutes for
 // `C = O<int>::K<char>`) as `QualifiedName(TemplateId(QualifiedName(O<int>, K),
@@ -686,29 +709,16 @@ NodePtr member_of_decltype_class(const Node& qname, SymbolTable& st) {
 // [temp.mem.class]). Returns that spelling, null for any other name.
 NodePtr with_flat_member_template_head(const Node& qname) {
     const Node* const head = qname.children.size() == 2 ? qname.children[0].get() : nullptr;
-    if (!head || !qname.children[1] || head->kind != NodeKind::TemplateId || head->children.size() < 2
-        || !head->children[0] || head->children[0]->kind != NodeKind::QualifiedName
-        || !head->children[1] || head->children[1]->kind != NodeKind::TemplateArgList) return nullptr;
-    const Node& tq = *head->children[0];
-    if (tq.children.size() < 2 || !tq.children.back() || tq.children.back()->kind != NodeKind::NameRef
-        || !std::all_of(tq.children.begin(), tq.children.end(), [](const NodePtr& c) { return c != nullptr; })
-        || !std::any_of(tq.children.begin(), tq.children.end() - 1,
-                        [](const NodePtr& c) { return c->kind == NodeKind::TemplateId; })) return nullptr;
     NodePtr flat = std::make_unique<Node>();
+    if (!head || !qname.children[1] || !append_flat_parts(*head, flat->children)) return nullptr;
     flat->kind = NodeKind::QualifiedName;
     flat->start_loc = qname.start_loc;
     flat->end_loc = qname.end_loc;
     flat->tu_index = qname.tu_index;
-    flat->is_global_qualified = tq.is_global_qualified;
-    for (std::size_t i = 0; i + 1 < tq.children.size(); ++i) flat->children.push_back(deep_copy(*tq.children[i]));
-    NodePtr member = std::make_unique<Node>();
-    member->kind = NodeKind::TemplateId;
-    member->start_loc = head->start_loc;
-    member->end_loc = head->end_loc;
-    member->tu_index = head->tu_index;
-    member->children.push_back(deep_copy(*tq.children.back()));
-    member->children.push_back(deep_copy(*head->children[1]));
-    flat->children.push_back(std::move(member));
+    for (const Node* id = head; id && id->kind == NodeKind::TemplateId && !id->children.empty() && id->children[0]
+             && id->children[0]->kind == NodeKind::QualifiedName && !id->children[0]->children.empty();
+         id = id->children[0]->children[0].get())
+        flat->is_global_qualified = flat->is_global_qualified || id->children[0]->is_global_qualified;
     flat->children.push_back(deep_copy(*qname.children[1]));
     return flat;
 }
@@ -1620,9 +1630,7 @@ NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
         // ([temp.mem.class]), so its own parameters join the enclosing
         // specialisation's mapping (a member template's parameter
         // names cannot shadow the enclosing ones, [temp.local]/6).
-        // Decided only for a definition with no partial specialisation
-        // (which one the arguments select is not read here), complete
-        // and concrete arguments, and no pack.
+        // Decided only for complete and concrete arguments.
         const Node* step_tid =
             step < nested_args.size() ? nested_args[step] : nullptr;
         if (step_tid) {
@@ -1650,12 +1658,15 @@ NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
                     *through, *nested, *td, st, /*any_default=*/true)) {
                 through = std::move(full);
             }
+            // One argument for each parameter, any number for a pack at the end.
+            const auto fits = [&own = td->children[0]->children](const Node& given) {
+                const bool pack = !own.empty() && own.back() && own.back()->is_pack;
+                for (std::size_t i = 0; i + 1 < own.size(); ++i)
+                    if (!own[i] || own[i]->is_pack) return false;
+                return pack ? given.children.size() + 1 >= own.size() : given.children.size() == own.size();
+            };
             if (!st.specializations_of(nested).empty()) {
-                const auto& own = td->children[0]->children;
-                if (own.size() != through->children[1]->children.size()
-                    || (!own.empty() && own.back() && own.back()->is_pack)) {
-                    return nullptr;
-                }
+                if (!fits(*through->children[1])) return nullptr;
                 std::vector<const Node*> asked;
                 for (const auto& a : through->children[1]->children) {
                     asked.push_back(a.get());
@@ -1688,14 +1699,8 @@ NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
             }
             step_tid = through.get();
             mapping_storage.push_back(std::move(through));
-            const Node& params = *td->children[0];
             const Node& args = *step_tid->children[1];
-            if (params.children.size() != args.children.size()) {
-                return nullptr;
-            }
-            for (const auto& p : params.children) {
-                if (!p || p->is_pack) return nullptr;
-            }
+            if (!fits(args)) return nullptr;
             for (const auto& a : args.children) {
                 if (!a || a->kind == NodeKind::PackExpansion) return nullptr;
             }
