@@ -1,0 +1,23 @@
+// A constexpr call with a parameter of class type gives each instance its own value: `Box<int>` holds an
+// `Arr<12>`, `Box<char>` an `Arr<3>`. The refusal of what is no value yet: c4_unfoldable_per_instance_arg_diagnosed.
+struct P { int x; };
+constexpr int f(P p) { return p.x * 3; }
+
+template <int N>
+struct Arr { int a[N]; int size() const { return N; } };
+
+template <class T>
+struct Box {
+    static constexpr int n = f(P{sizeof(T)});
+    Arr<n> arr;
+    int size() const { return arr.size(); }
+};
+
+int main() {
+    Box<int> bi;
+    Box<char> bc;
+    if (bi.size() != 3 * int(sizeof(int))) return 50;
+    if (bc.size() != 3) return 51;
+    if (sizeof(bi) != 12 * sizeof(int) || sizeof(bc) != 3 * sizeof(int)) return 52;
+    return 42;
+}
