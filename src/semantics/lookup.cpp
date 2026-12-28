@@ -1605,8 +1605,8 @@ LookupSet lookup_in_base(const BaseEdge& e, std::string_view name,
                 append_class_own_entries(e.scope, owner, *hit, denoted);
             }
             for (Declaration* d : denoted) {
-                // #1192 — a base's constructors are not inherited names.
-                if (is_inherited_invisible_ctor_entry(d)
+                // #1192 — a base's constructors are not inherited names, and its destructor is `~B`.
+                if (is_inherited_invisible_ctor_entry(d) || is_invisible_dtor_entry(d)
                     || (qualifiers_only && !qualifier_declaration(d))) continue;
                 if (std::find(s.decls.begin(), s.decls.end(), d)
                     == s.decls.end()) {

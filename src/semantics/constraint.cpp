@@ -5237,7 +5237,12 @@ ClassMembers class_member_lookup(const Declaration& cls, const Node& name, Symbo
         for (const auto& [c, open] : level) {
             const Scope* const members = c == &cls ? members_scope(c) : class_body(c);
             if (!members) { out.unknown = true; continue; }
-            const auto* found = members->find_direct(
+            // `D::B` is the base `B` itself ([class.pre]/2), of which no declaration tells here: under this name
+            // its constructors and its destructor are filed.
+            const bool own_name = c != &cls && !name.text.empty()
+                && name.text == std::string_view(c->name).substr(0, c->name.find('<'));
+            if (own_name) out.unknown = true;
+            const auto* found = own_name ? nullptr : members->find_direct(
                 conversion_function_member_key(members, name, st.target_info()));
             if (found && !found->empty()) {
                 if (out.found && out.holder != c) continue;
@@ -5246,9 +5251,6 @@ ClassMembers class_member_lookup(const Declaration& cls, const Node& name, Symbo
                 out.holder = c;
                 continue;
             }
-            // `D::B` is the base `B` itself ([class.pre]/2), of which no declaration tells here.
-            if (c != &cls && !name.text.empty()
-                && name.text == std::string_view(c->name).substr(0, c->name.find('<'))) out.unknown = true;
             if (c->ast_node)
                 for (const auto& b : c->ast_node->children)
                     if (b && b->kind == NodeKind::BaseSpecList
