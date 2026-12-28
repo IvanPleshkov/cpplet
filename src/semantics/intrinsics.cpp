@@ -1017,7 +1017,10 @@ bool body_makes_nonempty(const Node& body) {
 std::vector<const Declaration*> bases_made(const Declaration& d, SymbolTable& st, bool* waits) {
     std::vector<const Declaration*> out = concrete_member_bases(&d, st, st.instance_registry());
     if (waits && (null_base_awaits_specialization(d, out)
-                  || std::any_of(out.begin(), out.end(), [](const Declaration* b) { return b && b->template_decl_node; })))
+                  || std::any_of(out.begin(), out.end(), [&](const Declaration* b) {
+                         // `Out<int>::In` is the member of the template until `Out<int>` is made.
+                         return b && (b->template_decl_node || (scope_inside_template(b->owning_scope) && !scope_inside_template(d.owning_scope)));
+                     })))
         *waits = true;
     return out;
 }
@@ -5933,7 +5936,8 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         // CONCRETE base graph too — `concrete_member_bases`, the mapping
         // member lookup and the special-member analysis read (#2902). A
         // null slot spelled through a specialisation not materialised
-        // yet makes a "no" wait for a later fold.
+        // yet, and a primary that stands for an instance, make a "no"
+        // wait for a later fold.
         std::vector<const Declaration*> stack{dd};
         std::vector<const Declaration*> seen;
         while (!stack.empty()) {
@@ -5944,10 +5948,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 continue;
             }
             seen.push_back(cur);
-            const auto concrete =
-                concrete_member_bases(cur, st, st.instance_registry());
-            if (null_base_awaits_specialization(*cur, concrete)) awaits = true;
-            for (const Declaration* b : concrete) {
+            for (const Declaration* b : bases_made(*cur, st, &awaits)) {
                 if (b == bd) return make_bool_lit(true, call);
                 if (b && b != cur) stack.push_back(b);
             }
@@ -6947,18 +6948,10 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         // is still its primary: "no conversion function" waits for a
         // later fold, bounded by the last one.
         auto base_awaits_instance = [&](const Declaration* cls) {
-            if (t_final_fold) return false;
-            auto waits = [&](auto& self, const Declaration* c, int depth) -> bool {
-                if (!c || depth > 16) return false;
-                for (const Declaration* b :
-                     concrete_member_bases(c, st, st.instance_registry())) {
-                    if (b && (b->template_decl_node || self(self, b, depth + 1))) {
-                        return true;
-                    }
-                }
-                return false;
-            };
-            return waits(waits, cls, 0);
+            bool waits = false;
+            std::vector<const Declaration*> classes;
+            if (!t_final_fold) collect_hierarchy(cls, st, &waits, classes);
+            return waits;
         };
         // A non-const lvalue reference To: only an lvalue binds it
         // directly -- from a CLASS source also the lvalue a conversion
@@ -7445,7 +7438,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         // or a conversion function of From. Through a pointer pair only
         // the base relation above converts; through a reference pair
         // only a destination that binds a temporary accepts one.
-        if (ptr_peeled) return make_bool_lit(false, call);
+        if (ptr_peeled) return base_awaits_instance(fd) ? nullptr : make_bool_lit(false, call);
         if (ref_peeled && !ref_temp_ok) {
             return class_lvalue_ref_bind(from, to_written);
         }

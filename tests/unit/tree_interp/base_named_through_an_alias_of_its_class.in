@@ -1,0 +1,65 @@
+// `struct Shift : Registry::Reg<Shift>` with `using Registry = Factory<Codec>;`: the base is the member
+// of that specialization, for the traits, the conversions and the constraints too.
+template <class T> struct up {
+    T* p;
+    explicit up(T* q) : p(q) {}
+    template <class U> requires (__is_convertible(U*, T*)) up(up<U>&& o) : p(o.p) {}
+    T* operator->() const { return p; }
+};
+template <class T> up<T> mk(int a) { static T t(a); return up<T>(&t); }
+template <class Base> struct Factory {
+    template <class D> struct Reg : Base {
+        static int first;
+        Reg() { (void)first; }
+        static up<Base> make(int a) { return mk<D>(a); }
+    };
+};
+template <class Base> template <class D>
+int Factory<Base>::Reg<D>::first = [](int a) -> up<Base> { return mk<D>(a); }(40)->code();
+struct Codec {
+    using Registry = Factory<Codec>;
+    virtual int code() const = 0;
+};
+struct Other { virtual int code() const { return 1; } };
+struct Shift final : Codec::Registry::Reg<Shift> {
+    int k;
+    explicit Shift(int x) : k(x) {}
+    int code() const override { return k; }
+};
+using Others = Factory<Other>;
+using Again = Others;
+struct Swap final : Again::Reg<Swap> { explicit Swap(int) {} };
+struct Third { int c = 3; };
+template <class B, class T = int> struct Pack {
+    template <class D> struct Reg : B {};
+    template <class D> struct Hidden : private B {};
+    struct In : B {};
+};
+template <class B> using PackOf = Pack<B>;
+using Thirds = PackOf<Third>;
+struct ByTemplate : Thirds::Reg<ByTemplate> {};
+struct ByMember : Thirds::In, Pack<Other, char>::In {};
+struct ByPrivate : Thirds::Hidden<int> {};
+template <class D, class B> concept Derived = __is_base_of(B, D) && __is_convertible(D*, B*);
+template <class T> int kind() {
+    if constexpr (Derived<T, Codec>) return 1;
+    else if constexpr (Derived<T, Other>) return 2;
+    else return 3;
+}
+int main() {
+    static_assert(__is_base_of(Codec, Shift) && !__is_base_of(Other, Shift));
+    static_assert(__is_base_of(Others::Reg<Swap>, Swap) && !__is_base_of(Others::Reg<Shift>, Swap));
+    if (kind<Shift>() != 1 || kind<Swap>() != 2 || kind<int>() != 3) return 50;
+    Shift s(5);
+    const Codec* c = &s;
+    if (c->code() != 5 || Shift::first != 40) return 51;
+    if (Shift::make(7)->code() != 40) return 52;
+    if (Swap::make(7)->code() != 1) return 53;
+    static_assert(__is_base_of(Third, ByTemplate) && __is_convertible(ByTemplate&, Third&));
+    static_assert(__is_base_of(Third, ByMember) && __is_convertible(ByMember*, Third*) && __is_base_of(Other, ByMember));
+    static_assert(__is_base_of(Third, ByPrivate) && !__is_convertible(ByPrivate*, Third*) && !__is_base_of(Other, ByPrivate));
+    ByTemplate t;
+    ByMember m;
+    if (t.c != 3 || m.c != 3 || m.code() != 1) return 54;
+    return 42;
+}

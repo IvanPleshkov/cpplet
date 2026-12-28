@@ -2362,7 +2362,8 @@ std::vector<const Declaration*> concrete_member_bases(const Declaration* cd,
         // (`struct B9 : Tr<int>::B`), is the class the specifier's type
         // denotes once that instance can be read.
         for (std::size_t i = 0; i < out.size(); ++i) {
-            if (out[i] && !out[i]->template_decl_node) continue;
+            // So is a member class of a template, `R::In` with `using R = Out<int>;`.
+            if (out[i] && !out[i]->template_decl_node && !StructuralTypeIdentity::decl_in_template(*out[i])) continue;
             const Node* spec = specs[i];
             if (spec->children.empty() || !spec->children[0]) continue;
             // The class that a base names, once it is made and found without a guess, stays the same.
@@ -2378,7 +2379,9 @@ std::vector<const Declaration*> concrete_member_bases(const Declaration* cd,
             if (inst && inst != cd && !inst->template_decl_node
                 && inst->introduced_scope) {
                 out[i] = inst;
-                if (undecided_alias_pick_count() == guesses) made[spec->serial] = inst;
+                // `In` of the template stands for `Out<int>::In` until that is made.
+                const bool stands_for = StructuralTypeIdentity::decl_in_template(*inst) && !StructuralTypeIdentity::decl_in_template(*cd);
+                if (undecided_alias_pick_count() == guesses && !stands_for) made[spec->serial] = inst;
             }
         }
         return out;

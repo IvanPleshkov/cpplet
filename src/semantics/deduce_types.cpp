@@ -860,8 +860,12 @@ const Declaration* resolve_class_decl_for_type(
     // enclosing specialization, not the member of the outer primary.
     if (!t->children.empty() && t->children[0]
         && t->children[0]->kind == NodeKind::QualifiedName) {
-        if (const Declaration* nested = instance_nested_class_decl(
-                *t->children[0], st, scope, registry, true)) primary = nested;
+        const Declaration* nested = instance_nested_class_decl(*t->children[0], st, scope, registry, true);
+        // `R::In<T>` with `using R = Out<int>;`. The name of the member has no pin where `R` is an alias of an alias.
+        if (!nested && (!primary || (primary->owning_scope && primary->owning_scope->kind == ScopeKind::Class)))
+            if (const NodePtr path = path_behind_alias(*t->children[0], st))
+                nested = instance_nested_class_decl(*path, st, scope, registry, true);
+        if (nested) primary = nested;
     }
     if (primary && primary->owning_scope
         && primary->owning_scope->kind == ScopeKind::Class) {

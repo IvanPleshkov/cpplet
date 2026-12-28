@@ -560,6 +560,11 @@ NodePtr path_behind_alias(const Node& qname, SymbolTable& st) {
             denoted = reduce_decltype_template_arg(*target, st, d->owning_scope);
             if (!denoted) return nullptr;
             target = ast_helpers::peel_cv(denoted.get());
+        } else if (target->kind == NodeKind::TemplateId) {
+            // `using Z = F<C>;` with an alias template `F`.
+            denoted = try_reduce_alias_template_id(*target, st);
+            if (NodePtr full = denoted ? complete_defaulted_template_args(*denoted, st.target_info()) : nullptr) denoted = std::move(full);
+            if (denoted) target = ast_helpers::peel_cv(denoted.get());
         }
         const NodePtr from = deep_copy(*path);
         path->children.clear();
