@@ -1,0 +1,8 @@
+<unknown>:15:9: error: no initialization of 'Agg' from this initializer
+<unknown>:17:9: error: narrowing conversion in a braced argument
+<unknown>:20:9: error: no initialization of 'P' from this initializer
+<unknown>:22:9: error: no initialization of 'Arr' from this initializer
+<unknown>:24:9: error: no initialization of 'Outer' from this initializer
+<unknown>:26:9: error: a scalar takes no list of more than one value
+<unknown>:27:9: error: narrowing conversion in a braced argument
+<unknown>:9:9: error: no initialization of 'Agg' from this initializer

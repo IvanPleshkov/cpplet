@@ -229,6 +229,34 @@ struct InitializerCheck {
         copied(nullptr, s, variable.get(), s, By::Direct);   // [expr.prim.lambda.capture]/15
     }
 
+    // `x = {…}`, `x += {…}`: an operator function takes the list for its parameter; otherwise it makes an object of the
+    // type of `x`, which is assigned ([expr.assign]/8).
+    void assigned(const ::Node& n, const Scope* s) {
+        const ::Node* const list = child_at(n, 1);
+        if (n.is_init_assign || !list || list->kind != NodeKind::InitList || !child_at(n, 0)) return;
+        const Declaration* const d = n.resolved_decl;
+        if (d && d->kind == DeclKind::Function && d->owning_scope && d->ast_node) {
+            const ::Node* const parameters = d->is_template ? nullptr : parameters_of(*d->ast_node);
+            const std::size_t at = d->owning_scope->kind == ScopeKind::Class ? 0 : 1;
+            const ::Node* const p = parameters && at + 1 == parameters->children.size() ? child_at(*parameters, at) : nullptr;
+            if (!p || p->kind != NodeKind::ParamDecl || p->is_pack || !child_at(*p, 0)) return;
+            if (const char* const error = braced_argument_initialization_error(*list, *child_at(*p, 0), st, s, d->owning_scope,
+                                                                               st.instance_registry())) report(*list, error);
+            return;
+        }
+        if (n.punct_id != PunctuatorId::Assign) return;
+        const NodePtr target = probed_operand_type(*child_at(n, 0), st, s);
+        const ::Node* type = target ? ast_helpers::peel_cv(target.get()) : nullptr;
+        if (type && type->kind == NodeKind::ReferenceType) type = ast_helpers::peel_cv(child_at(*type, 0));
+        if (!type) return;
+        if (type->kind != NodeKind::BuiltinType && type->kind != NodeKind::PointerType)
+            return judge(type, list, s, /*returned=*/true);
+        if (list->children.size() > 1)
+            report(*list, "a scalar takes no list of more than one value");
+        else if (const char* const error = braced_argument_initialization_error(*list, *type, st, s, s, st.instance_registry()))
+            report(*list, error);
+    }
+
     // `returned`: what the function around `n` returns, null where that is not written.
     void read(const ::Node& n, const Scope* s, const ::Node* returned) {
         if (n.kind == NodeKind::TemplateDecl || n.kind == NodeKind::ConceptDecl
@@ -253,6 +281,7 @@ struct InitializerCheck {
         case NodeKind::BinaryOp: case NodeKind::SubscriptExpr:
             if (n.kind == NodeKind::BinaryOp && !n.is_init_assign && object_assignment_refused(n, st, s))
                 report(n, "no assignment operator of the class takes these operands");
+            if (n.kind == NodeKind::BinaryOp) assigned(n, s);
             operated(n, s);
             break;
         case NodeKind::TernaryExpr:

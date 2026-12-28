@@ -1,0 +1,109 @@
+// #1324, the valid side: `x = {…}` for aggregates, scalars and classes with assignment operators.
+#include <array>
+#include <string>
+#include <utility>
+
+struct Agg { int a; int b; };
+struct Named { Agg a; int c; std::string s; };
+struct Derived : Agg { int c; };
+struct ByOperator {
+    int s = 0;
+    ByOperator& operator=(Agg x) { s = x.a * 10 + x.b; return *this; }
+    ByOperator& operator=(int) { return *this; }
+};
+struct Nested { std::array<int, 3> a; int z; };
+union U { int i; char c; };
+struct WithDefaults { int x = 1; int y = 2; };
+
+template <class T> int through_a_template() {
+    T x{};
+    x = {3, 4};
+    return x.a * 10 + x.b;
+}
+
+int main() {
+    std::array<int, 2> a{};
+    a = {1, 2};
+    if (a[1] != 2) return 50;
+    a = {{5, 6}};
+    if (a[1] != 6) return 51;
+    a = {7};
+    if (a[0] != 7 || a[1] != 0) return 52;
+    a = {};
+    if (a[0]) return 53;
+    Agg g{};
+    g = {1, 2};
+    if (g.b != 2) return 54;
+    g = {.a = 4, .b = 5};
+    if (g.b != 5) return 55;
+    Agg h{8, 9};
+    g = {h};
+    if (g.b != 9) return 56;
+    Named n{};
+    n = {1, 2, 3, "x"};
+    if (n.c != 3 || n.s != "x") return 57;
+    n = {h, 4, "y"};
+    if (n.a.b != 9 || n.c != 4) return 58;
+    n = {{1, 2}, 5};
+    if (n.c != 5 || !n.s.empty()) return 59;
+    Derived d{};
+    d = {{1, 2}, 3};
+    if (d.c != 3) return 60;
+    d = {1, 2, 4};
+    if (d.c != 4 || d.b != 2) return 61;
+    ByOperator w;
+    w = {3, 4};
+    if (w.s != 34) return 62;
+    Nested e{};
+    e = {1, 2, 3, 4};
+    if (e.z != 4) return 63;
+    e = {{{1, 2, 3}}, 5};
+    if (e.z != 5) return 64;
+    if (through_a_template<Agg>() != 34) return 65;
+    U u{};
+    u = {5};
+    if (u.i != 5) return 66;
+    WithDefaults q;
+    q = {3};
+    if (q.x != 3 || q.y != 2) return 67;
+    std::pair<int, Agg> p;
+    p = {1, {2, 3}};
+    if (p.second.b != 3) return 68;
+    std::string s;
+    s = {'a', 'b'};
+    if (s != "ab") return 69;
+    s = {"cd", 1};
+    if (s != "c") return 70;
+
+    int i = 3;
+    char c = 0;
+    c = {65};
+    if (c != 65) return 71;
+    long l = 0;
+    l = {i};
+    if (l != 3) return 72;
+    enum class E { x, y } en{};
+    en = {E::y};
+    if (en != E::y) return 73;
+    const char* t = "";
+    t = {"abc"};
+    if (t[1] != 'b') return 74;
+    int* pi = &i;
+    pi = {};
+    if (pi) return 75;
+    pi = {&i};
+    void* q2 = nullptr;
+    q2 = {pi};
+    if (q2 != &i) return 76;
+    int& r = i;
+    r = {4};
+    int b[2] = {};
+    b[1] = {5};
+    *&i = {i + 1};
+    auto f = [&] { r = {r * 2}; };
+    f();
+    if (i != 10 || b[1] != 5) return 77;
+    i = {};
+    if (i) return 78;
+    return 42;
+}

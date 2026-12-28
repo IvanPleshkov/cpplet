@@ -1,0 +1,29 @@
+// #1324: `x = {…}` makes an object of the type of `x` from the list ([expr.assign]/8), so what is no
+// initializer of such an object is refused here, too, and the message says where.
+struct Agg { int a; int b; };
+struct Arr { int elements[2]; };
+struct Outer { Arr a; int b; };
+
+template <class T> T too_many() {
+    T g{};
+    g = {1, 2, 3};
+    return g;
+}
+
+int main() {
+    Agg g{};
+    g = {1, 2, 3};
+    double d = 2.5;
+    g = {1, d};
+    int v = 1;
+    struct P { int* p; int b; } p{};
+    p = {v, 2};
+    Arr a{};
+    a = {1, 2, 3};
+    Outer o{};
+    o = {{1, 2, 3}, 4};
+    int x = 0;
+    x = {1, 2};
+    x = {2.5};
+    return too_many<Agg>().a;
+}
