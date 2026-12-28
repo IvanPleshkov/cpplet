@@ -9790,6 +9790,7 @@ void unbind_members_of_other_instance(Node& name, const target::TargetInfo& ti) 
 
 // `owner` — as in `fold_template_arg_constants_q` (#2698).
 bool fold_template_arg_constants_with_backend_rec(Node& n,
+                                                  SymbolTable& st,
                                                   ir::Module& module,
                                                   ir::ConstantEvaluator& backend,
                                                   Diagnostics& diag,
@@ -9800,9 +9801,13 @@ bool fold_template_arg_constants_with_backend_rec(Node& n,
             Node& arg = *n.children[i];
             if (is_template_arg_literal(arg)) continue;
             if (owner && template_arg_binds_object(*owner, i)) continue;
-            // Cheap path first — pure-literal arithmetic.
-            if (auto folded = fold_template_arg(arg, module.target.info)) {
-                n.children[i] = std::move(folded);
+            // Cheap path first: pure-literal arithmetic, then what the symbol table knows — `narrow` of
+            // `constexpr bool narrow = [](auto x) { return sizeof(x) == 4; }('a');` has a value only for
+            // a reader that can ask for the size.
+            NodePtr known = fold_template_arg(arg, module.target.info);
+            if (!known) known = fold_template_arg(arg, st);
+            if (known) {
+                n.children[i] = std::move(known);
                 changed = true;
                 continue;
             }
@@ -9835,7 +9840,7 @@ bool fold_template_arg_constants_with_backend_rec(Node& n,
     for (auto& c : n.children) {
         if (c) {
             if (fold_template_arg_constants_with_backend_rec(
-                    *c, module, backend, diag, child_owner)) {
+                    *c, st, module, backend, diag, child_owner)) {
                 changed = true;
                 unbind_members_of_other_instance(n, module.target.info);
             }
@@ -9849,11 +9854,11 @@ bool fold_template_arg_constants_with_backend_rec(Node& n,
 }
 }  // namespace
 
-bool fold_template_arg_constants_with_backend(Node& n,
+bool fold_template_arg_constants_with_backend(Node& n, SymbolTable& st,
                                                 ir::Module& module,
                                                 ir::ConstantEvaluator& backend,
                                                 Diagnostics& diag) {
-    return fold_template_arg_constants_with_backend_rec(n, module, backend,
+    return fold_template_arg_constants_with_backend_rec(n, st, module, backend,
                                                         diag, nullptr);
 }
 

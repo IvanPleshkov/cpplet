@@ -703,7 +703,7 @@ void evaluate_if_constexpr_in_registry_tail(InstanceRegistry& registry,
 // Function*'s exist; the function returns true iff at least one
 // template-arg slot was replaced (caller then re-instantiates and
 // re-lowers to pick up the new specialisations).
-bool fold_template_arg_constants_with_backend(Node& root,
+bool fold_template_arg_constants_with_backend(Node& root, SymbolTable& st,
                                                ir::Module& module,
                                                ir::ConstantEvaluator& backend,
                                                Diagnostics& diag);

@@ -2174,7 +2174,7 @@ int Compiler::run_pipeline(Stage stop) {
     // Either may rewrite the AST; if so, re-instantiate + re-lower.
     bool any_folded = false;
     timed("fold_template_arg_constants_with_backend", [&] {
-        any_folded = semantics::fold_template_arg_constants_with_backend(*root, *module, evaluator, diagnostics_);
+        any_folded = semantics::fold_template_arg_constants_with_backend(*root, st, *module, evaluator, diagnostics_);
         if (semantics::fold_instance_template_args_with_backend(registry, *module, evaluator))
             any_folded = true;
     });
