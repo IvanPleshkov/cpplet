@@ -1,0 +1,36 @@
+// #2694: a using-declaration contributes nothing to a name that is written before it.
+// `n::g(v)` called the `a::g` that a later `using a::g;` brings into `n`, silently.
+namespace a { int g(long) { return 21; } struct T { static int v() { return 21; } }; }
+int g(int) { return 10; }
+struct T { static int v() { return 10; } };
+namespace n { inline namespace v1 { int g(int) { return 10; } } }
+namespace m { int g(int) { return 10; } }
+namespace o { namespace { int g(int) { return 10; } } }
+long v = 1;
+int use1() { return n::g(v); }
+int use2() { return m::g(v); }
+int use3() { return o::g(v); }
+template <class X> int use4(X x) { return m::g(v) + x; }
+namespace n { inline namespace v1 { using a::g; } }
+namespace m { using a::g; }
+namespace o { using a::g; }
+int late1() { return n::g(v); }
+int late2() { return m::g(v); }
+enum class E { A = 7 };
+int A = 3;
+int main() {
+    if (use1() != 10) return 50;
+    if (use2() != 10) return 51;
+    if (use3() != 10) return 52;
+    if (use4(1) != 11) return 53;
+    if (late1() != 21 || late2() != 21) return 54;
+    int r = A;
+    using enum E;
+    int s = (int)A;
+    if (r != 3 || s != 7) return 55;
+    int t = T::v();
+    using a::T;
+    int u = T::v();
+    if (t != 10 || u != 21) return 56;
+    return 42;
+}

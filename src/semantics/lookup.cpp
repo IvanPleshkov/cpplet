@@ -3379,6 +3379,17 @@ LookupResult lookup(const SymbolTable& st, const LookupRequest& req) {
             }
             hit = tu_hits.empty() ? nullptr : &tu_hits;
         }
+        // #2694 — what a later `using a::g;` brings into the namespace is
+        // not a member of it here ([namespace.udecl]/1). Kept when nothing
+        // else is left, as `lookup_declared_before` does.
+        std::vector<Declaration*> early_hits;
+        const std::vector<Declaration*>* late_hit = nullptr;
+        if (hit && req.declared_before_order && scope_pred::is_namespace_like(current)) {
+            for (Declaration* d : *hit)
+                if (d && visible_before(current, d, tu, req.declared_before_order)) early_hits.push_back(d);
+            late_hit = hit;
+            hit = early_hits.empty() ? nullptr : &early_hits;
+        }
         // w10 (#1788 #1791) — `D::f` names the class's OWN set as the
         // one producer builds it (append_class_own_entries): own
         // declarations ahead of using-introduced functions, a
@@ -3422,6 +3433,7 @@ LookupResult lookup(const SymbolTable& st, const LookupRequest& req) {
                                           seen_ns, tu, req.declared_before_order);
             if (!ud_hits.empty()) hit = &ud_hits;
         }
+        if (!hit) hit = late_hit;
         if (!hit) return {};
         if (i + 1 == req.path.size()) {
             result.candidates.assign(hit->begin(), hit->end());
