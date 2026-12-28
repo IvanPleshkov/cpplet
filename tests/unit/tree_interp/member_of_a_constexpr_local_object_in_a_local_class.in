@@ -1,0 +1,54 @@
+// #3317 — `p.x` of a constexpr local object `p`, named in a member function of a local class or in a
+// lambda that does not capture it: the member is a constant and `p` is not odr-used
+// ([basic.def.odr]/4, [expr.prim.lambda.capture]/7). The name was refused in the local class and in
+// the lambda. (clang++ 42; g++ 13 rejects the arrays and the aggregates and takes `P`.)
+// 42 = ran to the end and passed; 50+ numbers the failing check.
+struct P {
+    int x, y;
+    constexpr P(int a, int b) : x(a), y(b) {}
+};
+struct Q { int x, y; int z[2]; };
+int own() {
+    constexpr P p{1, 2};
+    struct L { int g() const { return p.x; } } l;
+    return l.g();
+}
+int of_a_static() {
+    static constexpr P p{1, 2};
+    struct L { int g() const { return p.y; } } l;
+    return l.g();
+}
+int aggregate() {
+    constexpr Q q{1, 2, {5, 6}};
+    struct L {
+        int g() const { return q.x + q.y; }
+        int z() const { return q.z[1]; }
+    } l;
+    return l.g() + l.z();
+}
+int in_a_lambda() {
+    constexpr P p{3, 4};
+    constexpr Q q{1, 2, {5, 6}};
+    auto l = [] { return p.x * 10 + q.x + q.z[1]; };
+    return l();
+}
+int array() {
+    constexpr int a[3] = {1, 2, 3};
+    auto l = [] { return a[1]; };
+    struct L { int g() const { return a[2]; } } m;
+    return l() * 10 + m.g();
+}
+template <class T> int in_a_template() {
+    constexpr P q{int(sizeof(T)), 2};
+    struct L { int g() const { return q.x * q.y; } } l;
+    return l.g() + [] { return q.x; }();
+}
+int main() {
+    if (own() != 1) return 50;
+    if (of_a_static() != 2) return 51;
+    if (aggregate() != 9) return 52;
+    if (in_a_lambda() != 37) return 53;
+    if (array() != 23) return 54;
+    if (in_a_template<int>() != 12 || in_a_template<char>() != 3) return 55;
+    return 42;
+}

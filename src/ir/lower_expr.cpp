@@ -4825,6 +4825,28 @@ IrNodePtr Lowerer::lower_name_ref(const Node& n) {
                     return out;
                 }
             }
+            // `p.x` of a `constexpr` object `p` in the body of a lambda that does not capture it, or of
+            // a local class ([basic.def.odr]/5): the object has one value, whichever call made it.
+            if (enclosing_automatic && d->is_constexpr && d->ast_node->kind == NodeKind::VarDecl) {
+                Scope* const saved_scope = std::exchange(current_scope_, d->owning_scope);
+                const TypePtr type = lower_type(*d->ast_node->children[0]);
+                current_scope_ = saved_scope;
+                if (type && (type->kind == TypeKind::Struct || type->kind == TypeKind::Array)) {
+                    auto object = std::make_unique<GlobalVar>();
+                    object->name = st_.intern("__constant_" + std::string(d->name) + "_"
+                                              + std::to_string(module_->globals.size()));
+                    object->type = type;
+                    object->start_loc = d->ast_node->start_loc;
+                    object->ast_back = d->ast_node;
+                    object->is_constexpr = true;
+                    constexpr_member_scopes_[object.get()] = d->owning_scope;
+                    auto out = make_node(IrKind::GlobalRef, n);
+                    out->global_ref = global_var_map_[d] = object.get();
+                    out->type = type;
+                    module_->globals.push_back(std::move(object));
+                    return out;
+                }
+            }
             // Class member found via ordinary lookup (own only).
             if (current_class_ && this_var_
                 && d->ast_node
