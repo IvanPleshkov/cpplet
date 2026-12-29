@@ -1,0 +1,36 @@
+// `typename un<R>::type::value_type` in the parameter of a template: before there is an `un<Str&>` the name had no type,
+// and the template stayed viable for any argument. `S(Str&, Other)` was made by it, silently.
+struct Str { using value_type = char; struct in { using type = long; }; };
+struct Other { int k = 0; };
+template <class T> struct un { using type = T; };
+template <class T> struct un<T&> { using type = T; };
+template <class T> struct Box { using value_type = T; };
+namespace n { template <class T> struct un { using type = T; }; template <class T> struct un<T&> { using type = T; }; }
+
+struct S {
+    int k;
+    S(const Str&, Other) : k(2) {}
+    template <class R> S(R&&, typename un<R>::type::value_type) : k(1) {}
+};
+template <class R> int value(R&&, typename un<R>::type::value_type) { return 1; }
+int value(...) { return 2; }
+template <class R> int pointer(R&&, typename un<R>::type::value_type*) { return 1; }
+int pointer(...) { return 2; }
+template <class R> int reference(R&&, const typename n::un<R>::type::value_type&) { return 1; }
+int reference(...) { return 2; }
+template <class R> int deeper(R&&, typename un<R>::type::in::type*) { return 1; }
+int deeper(...) { return 2; }
+
+int main() {
+    Str s;
+    Other o;
+    Box<Other> b;
+    char c = 'c';
+    long l = 1;
+    if (S(s, o).k != 2 || S(s, c).k != 1 || S(b, o).k != 1) return 50;
+    if (value(s, o) != 2 || value(s, c) != 1 || value(b, o) != 1 || value(b, c) != 2) return 51;
+    if (pointer(s, &l) != 2 || pointer(s, &c) != 1 || pointer(b, &o) != 1 || pointer(b, &c) != 2) return 52;
+    if (reference(s, o) != 2 || reference(s, 1.5) != 1 || reference(b, o) != 1) return 53;
+    if (deeper(s, &l) != 1 || deeper(s, &c) != 2) return 54;
+    return 42;
+}

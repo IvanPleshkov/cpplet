@@ -1983,6 +1983,39 @@ thread_local long g_operator_classes_waited_for = 0;
 namespace overload_internal {
 namespace {
 
+// `un<R>::type::value_type` in the parameter type `type`: `Str::value_type`, where `un<R>::type` is `Str`. As written, the
+// name has no type before there is an instance of `un`, and a call with any argument stayed viable.
+static void reduce_leading_member_type(NodePtr& type, SymbolTable& st) {
+    NodePtr* core = &type;
+    while (((*core)->kind == NodeKind::QualifiedType || (*core)->kind == NodeKind::ReferenceType
+            || (*core)->kind == NodeKind::PointerType) && !(*core)->children.empty() && (*core)->children[0])
+        core = &(*core)->children[0];
+    if ((*core)->kind != NodeKind::QualifiedName || (*core)->children.size() < 3 || !(*core)->children[0]
+        || (*core)->children[0]->kind != NodeKind::TemplateId) return;
+    NodePtr name = deep_copy(**core);
+    name->resolved_decl = nullptr;
+    auto& path = name->children;
+    while (path.size() > 2) {
+        NodePtr first = std::make_unique<Node>();
+        first->kind = NodeKind::QualifiedName;
+        first->start_loc = path[0]->start_loc;
+        first->end_loc = path[1]->end_loc;
+        first->children.push_back(std::move(path[0]));
+        first->children.push_back(std::move(path[1]));
+        if (first->children[0]->kind == NodeKind::TemplateId) {
+            reduce_inferred_alias_ids(first, st);
+        } else if (const Declaration* const member = qualified_member_type_decl(*first, st, nullptr);
+                   member && member->kind == DeclKind::Type && !member->is_template) {   // `Str::in`
+            first = named_class(*member, *first);
+        }
+        const Node* const made = ast_helpers::peel_cv(first.get());
+        if (!made || (made->kind != NodeKind::NameRef && made->kind != NodeKind::TemplateId)) return;
+        path.erase(path.begin());
+        path[0] = deep_copy(*made);
+    }
+    *core = std::move(name);
+}
+
 // [class.copy.ctor]/5: a constructor template of `X` is never instantiated to make `X(X)`.
 static bool makes_a_constructor_by_value(const Declaration& cand, const Node& fn, const Node& params,
                                          const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
@@ -2592,6 +2625,7 @@ int rank_template_candidate(const Declaration& cand,
         // else stays as written and ranks as before. Other parameters
         // are not touched — reducing every parameter re-spelled
         // `storage<…, std::string, …>&` and lost std::visit's `vrun`.
+        reduce_leading_member_type(sub.tree, st);
         {
             const Node* core = sub.tree.get();
             while (core
