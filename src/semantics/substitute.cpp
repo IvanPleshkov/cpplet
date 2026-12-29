@@ -6,7 +6,9 @@
 #include "semantics/deduce.h"
 #include "semantics/builtin_kinds.h"
 #include "semantics/fold_constants.h"
+#include "semantics/lookup.h"
 #include "semantics/scope.h"
+#include "semantics/value_category.h"
 
 namespace {
 
@@ -167,6 +169,29 @@ NodePtr push_cv_into_array_element(NodePtr q) {
     }
     arr->children[0] = std::move(q);
     return arr;
+}
+
+// `R::id` of `typename Q::template id<int>` with the class `R` for `Q`: the template that `R` or a base of it declares.
+void pin_member_template_of_class(Node& path) {
+    if (path.kind != NodeKind::QualifiedName || path.resolved_decl || path.children.size() != 2
+        || !path.children[0] || path.children[0]->kind != NodeKind::NameRef || path.children[0]->is_dependent
+        || !path.children[1] || path.children[1]->kind != NodeKind::NameRef || path.children[1]->resolved_decl) return;
+    const Node* name = path.children[0].get();
+    for (int hop = 0; hop < 16; ++hop) {
+        const Node* const target = value_category::alias_hop_through_pin(name);
+        if (!target) break;
+        name = target;
+    }
+    const Declaration* const cls = name->kind == NodeKind::NameRef || name->kind == NodeKind::QualifiedName
+        ? name->resolved_decl : nullptr;
+    if (!cls || cls->kind != DeclKind::Type || cls->is_template || !cls->introduced_scope) return;
+    std::vector<Declaration*> found;
+    bool ambiguous = false;
+    if (const auto* const own = cls->introduced_scope->find_direct(path.children[1]->text)) found = *own;
+    else collect_class_base_members(cls, path.children[1]->text, found, ambiguous);
+    if (found.size() == 1 && !ambiguous && found[0]->is_template
+        && (found[0]->kind == DeclKind::Type || found[0]->kind == DeclKind::TypeAlias))
+        path.resolved_decl = found[0];   // as the resolver pins `R::id`
 }
 
 // Walker returns a NodePtr and flips `ok` when it detects an ill-
@@ -1552,6 +1577,8 @@ NodePtr walk(const Node& subtree,
              n = n->children.empty() ? nullptr : n->children[0].get())
             n->after_typename = n == qualifier && subtree.children[0]->after_typename;
     }
+    if (out->kind == NodeKind::TemplateId && !out->children.empty() && out->children[0])
+        pin_member_template_of_class(*out->children[0]);
     // SFINAE detector: a QualifiedName's qualifier slots must contain
     // name-like nodes after substitution.
     if (out->kind == NodeKind::QualifiedName) {
