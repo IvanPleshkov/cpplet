@@ -227,6 +227,9 @@ bool args_are_concrete_at(const Node& subtree,
                 || d->owning_scope->kind == ScopeKind::Function)) {
             // `constexpr int n = sizeof(T);` has a value in an instance only.
             if (semantics::constant_of_dependent_value(subtree)) return false;
+            // `n` in `[](auto n) { return sum<0, n>(); }`: its type is a template argument.
+            if (d->ast_node->kind == NodeKind::ParamDecl && !d->synthesized_type && !d->ast_node->children.empty()
+                && d->ast_node->children[0] && type_contains_auto_placeholder(*d->ast_node->children[0])) return false;
             if (const Node* target = ast_helpers::alias_target_of(*d->ast_node)) {
                 std::vector<const Declaration*> local_aliases;
                 auto* active = active_aliases ? active_aliases : &local_aliases;
