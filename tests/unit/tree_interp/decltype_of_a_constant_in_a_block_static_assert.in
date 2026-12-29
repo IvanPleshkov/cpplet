@@ -1,0 +1,67 @@
+// [dcl.type.decltype]/1: `decltype(v)` is the type `v` was declared with, `const` included. In a
+// static_assert of a block the constant was replaced with its value first: `decltype(4)`, `int`.
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <class A, class B> concept Same = same<A, B>;
+template <class T, class... A> concept Callable = requires(T t, A... a) { t(a...); };
+template <class T, int N> struct Array { T d[N]; };
+template <int V> struct Constant { static constexpr int value = V; constexpr int operator()() const { return V; } };
+template <class T> constexpr T copy(T a) { return a; }
+
+struct Point {
+    int x;
+    constexpr int get() const { return x; }
+    constexpr int&& take() &&;
+    constexpr const int& take() const&;
+};
+struct Holder {
+    static constexpr int k = 3;
+    int f() const {
+        const auto& r = k;
+        static_assert(Same<decltype(r), const int&>);
+        const unsigned char u = 3;
+        static_assert(Same<decltype(u), const unsigned char> && !Same<decltype(u), unsigned char>);
+        return u;
+    }
+};
+template <int N> int in_a_template() {
+    constexpr int k = N + 1;
+    constexpr auto v = Constant<k>{};
+    static_assert(Same<decltype(v), const Constant<N + 1>>);
+    static_assert(decltype(v)::value == N + 1);
+    return v();
+}
+
+int main() {
+    const int a = 4;
+    static_assert(Same<decltype(a), const int>);
+    const auto b = copy(4);
+    static_assert(Same<decltype(b), const int> && !Same<decltype(b), int>);
+    static_assert(Same<decltype((b)), const int&> && Same<decltype(b + 1L), long>);
+
+    constexpr Point p{3};
+    static_assert(Same<decltype((p)), const Point&> && Same<decltype(p), const Point>);
+    static_assert(Same<decltype(p.x), int> && Same<decltype((p.x)), const int&>);
+    static_assert(Same<decltype(p.get()), int> && Same<decltype(p.take()), const int&>);
+    static_assert(p.get() == 3);
+
+    constexpr int list[] = {1, 2, 3};
+    static_assert(Same<decltype(list), const int[3]> && Same<decltype(list[0]), const int&>);
+    static_assert(list[2] == 3);
+    constexpr const char* s = "ab";
+    static_assert(Same<decltype(s), const char* const> && Same<decltype(*s), const char&>);
+    constexpr int n = 3;
+    static_assert(Same<decltype(Array<char, n + 1>{}), Array<char, 4>>);
+
+    constexpr auto twice = [](auto x) { return x + x; };
+    static_assert(Same<decltype(twice(2.0)), double> && Callable<decltype(twice), int>);
+    auto add = [n](auto x) {
+        static_assert(Same<decltype(n), const int>);
+        return x + n;
+    };
+    if (add(4) != 7) return 50;
+    if (in_a_template<2>() != 3) return 51;
+    if (Holder{}.f() != 3) return 52;
+    if (twice(a) + p.x + list[1] != 13) return 53;
+    return 42;
+}

@@ -2888,6 +2888,8 @@ void Lowerer::substitute_constexpr_locals_impl(
         if (value->kind != NodeKind::NameRef) cond.children.push_back(std::move(value));
         return;
     }
+    // `decltype(v)` is the type that `v` was declared with, `const` included ([dcl.type.decltype]/1.3), not that of its value.
+    if (cond.kind == NodeKind::DecltypeExpr) return;
     for (auto& c : cond.children) {
         if (!c) continue;
         // `&v`: the address of a variable with storage of its own, not of
