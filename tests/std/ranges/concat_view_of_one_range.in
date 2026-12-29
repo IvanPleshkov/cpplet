@@ -1,0 +1,16 @@
+// [range.concat.overview]/2: `views::concat(r)` is `views::all(r)`.
+#include <ranges>
+#include <vector>
+#include <string>
+template<class... T> concept can_concat = requires(T&... t) { std::views::concat(t...); };
+int main() {
+    std::vector<int> v{4, 2};
+    auto r = std::views::concat(v);
+    static_assert(std::is_same_v<decltype(r), std::ranges::ref_view<std::vector<int>>>);
+    if (r.size() != 2) return 50;
+    static_assert(can_concat<std::vector<int>, std::vector<long>> && !can_concat<std::vector<int>, std::string*>);
+    static_assert(!can_concat<std::vector<int>, std::vector<std::string>>);
+    std::string s = "ab", t = "cd", o;
+    for (char c : std::views::concat(s, std::views::single('-'), t)) o += c;
+    return o == "ab-cd" ? 42 : 51;
+}

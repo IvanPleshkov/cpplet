@@ -1,0 +1,23 @@
+// [range.to.input]: a range that can be read once only, whatever the one below it can do.
+#include <ranges>
+#include <vector>
+namespace vs = std::views; namespace rg = std::ranges;
+int main() {
+    std::vector<int> v{1, 2, 3};
+    auto t = v | vs::to_input;
+    using T = decltype(t);
+    static_assert(rg::input_range<T> && !rg::forward_range<T> && !rg::common_range<T> && rg::sized_range<T>);
+    static_assert(std::is_same_v<T, rg::to_input_view<rg::ref_view<std::vector<int>>>>);
+    static_assert(rg::borrowed_range<T> && !rg::borrowed_range<decltype(vs::all(std::vector<int>()) | vs::to_input)>);
+    static_assert(!std::copyable<rg::iterator_t<T>> && std::is_same_v<rg::range_reference_t<T>, int&>);
+    int n = 0;
+    for (int& x : t) { n = n * 10 + x; x = 0; }
+    if (n != 123 || v[0] + v[1] + v[2] != 0) return 50;
+    if (t.size() != 3) return 51;
+    auto i = t.begin();
+    ++i;
+    if (t.end() - i != 2 || i - t.end() != -2 || i == t.end()) return 52;
+    // One that is like this already stays as it is.
+    static_assert(std::is_same_v<decltype(t | vs::to_input), T>);
+    return 42;
+}

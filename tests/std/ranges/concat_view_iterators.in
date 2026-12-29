@@ -1,0 +1,15 @@
+// [range.concat.iterator]: random access when all the ranges have it, and all but the last one are common.
+#include <ranges>
+#include <vector>
+namespace rg = std::ranges;
+template<class C> constexpr int kind(const C&) {
+    static_assert(rg::sized_range<C> && rg::view<C> && std::is_same_v<rg::range_reference_t<C>, int&>);
+    return rg::contiguous_range<C> ? 4 : rg::random_access_range<C> ? 3 : rg::bidirectional_range<C> ? 2 : 1;
+}
+int main() {
+    std::vector<int> a{1, 2, 3}, b{4, 5};
+    auto c = std::views::concat(a, b);
+    if (!(c.begin() < c.end()) || c.begin() + 4 < c.begin() + 2 || c.begin() + 3 != c.begin() + 3) return 50;
+    if ((c.begin() + 1 <=> c.begin() + 4) >= 0) return 51;
+    return kind(c) == 3 ? 42 : 52;
+}

@@ -1,0 +1,12 @@
+// [range.concat]: the last range needs no end, and the elements get a common type.
+#include <ranges>
+#include <vector>
+namespace vs = std::views; namespace rg = std::ranges;
+int main() {
+    std::vector<int> a{1, 2};
+    auto w = vs::concat(a, vs::iota(7));
+    static_assert(std::is_same_v<decltype(w.end()), std::default_sentinel_t> && std::is_same_v<decltype(*w.begin()), int>);
+    if (w[1] != 2 || w[2] != 7 || w[5] != 10) return 50;
+    if (std::default_sentinel - vs::concat(a, vs::iota(1, 5)).begin() != 6) return 51;
+    return 42;
+}

@@ -1,0 +1,24 @@
+// [range.concat]: several ranges one after another, as one range.
+#include <ranges>
+#include <vector>
+namespace vs = std::views; namespace rg = std::ranges;
+int main() {
+    std::vector<int> a{1, 2, 3}, none, b{4, 5};
+    auto c = vs::concat(a, none, b);
+    int n = 0;
+    for (int x : c) n = n * 10 + x;
+    if (n != 12345) return 50;
+    if (c.size() != 5 || c[0] != 1 || c[3] != 4 || c[4] != 5) return 51;
+    auto i = c.begin();
+    i += 4;
+    if (*i != 5) return 52;
+    i -= 3;
+    if (*i != 2) return 53;
+    if (*--i != 1 || c.end() - i != 5 || i - c.end() != -5) return 54;
+    n = 0;
+    for (auto j = c.end(); j != c.begin();) n = n * 10 + *--j;
+    if (n != 54321) return 55;
+    for (int& x : c) x *= 2;
+    if (a[2] != 6 || b[1] != 10) return 56;
+    return 42;
+}

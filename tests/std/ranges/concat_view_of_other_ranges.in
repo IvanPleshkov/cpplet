@@ -1,0 +1,13 @@
+// [range.concat]: the weakest of the ranges decides what the view can do, and the elements get a common type.
+#include <list>
+#include <ranges>
+#include <vector>
+namespace vs = std::views; namespace rg = std::ranges;
+int main() {
+    std::vector<int> a{1, 2}; std::list<int> l{3, 4};
+    auto c = vs::concat(l, a);
+    int n = 0;
+    for (auto i = c.end(); i != c.begin();) n = n * 10 + *--i;
+    if (n != 2143) return 50;
+    return 42;
+}

@@ -1,0 +1,24 @@
+// [range.cache.latest]: the element is made once, however many times the iterator is dereferenced.
+#include <ranges>
+#include <vector>
+namespace vs = std::views; namespace rg = std::ranges;
+int main() {
+    std::vector<int> v{1, 2, 3, 4};
+    int calls = 0;
+    auto squares = v | vs::transform([&](int i) { ++calls; return i * i; });
+    int n = 0;
+    for (int x : squares | vs::cache_latest | vs::filter([](int i) { return i % 2 == 0; })) n = n * 100 + x;
+    if (n != 416) return 50;
+    if (calls != 4) return 51;
+    auto c = v | vs::cache_latest;
+    using C = decltype(c);
+    static_assert(rg::input_range<C> && !rg::forward_range<C> && rg::sized_range<C> && !rg::range<const C>);
+    static_assert(std::is_same_v<rg::range_reference_t<C>, int&>);
+    if (c.size() != 4) return 52;
+    auto i = c.begin();
+    ++i;
+    *i = 20;
+    i++;
+    if (v[1] != 20 || *i != 3 || *i.base() != 3 || c.end() - i != 2) return 53;
+    return 42;
+}
