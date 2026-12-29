@@ -1,0 +1,30 @@
+// #3465: `explicit(c)` of a constructor template whose condition asks of a class that is not made yet: it is asked
+// again when the class is made. Before, the constructor stayed explicit and `pr<int, int> p = t;` was refused.
+template<class T> T&& dv();
+template<class T, class U> constexpr bool conv = __is_convertible(T, U);
+template<class A, class B> struct tup { A a; B b; };
+template<class T> constexpr bool two = false;
+template<class A, class B> constexpr bool two<tup<A, B>> = true;
+template<class T> struct bare { using type = T; };
+template<class T> struct bare<T&> { using type = T; };
+template<unsigned long I, class A, class B> constexpr auto& get(tup<A, B>& t) { if constexpr (I == 0) return t.a; else return t.b; }
+template<unsigned long I, class A, class B> constexpr auto&& get(tup<A, B>&& t) { if constexpr (I == 0) return static_cast<A&&>(t.a); else return static_cast<B&&>(t.b); }
+template<unsigned long I, class P> using half = decltype(get<I>(dv<P>()));
+struct Name { int n; explicit Name(int x) : n(x) {} };
+template<class T1, class T2> struct pr {
+    T1 first; T2 second;
+    template<class P> requires (two<typename bare<P>::type>)
+    constexpr explicit(!conv<half<0, P>, T1> || !conv<half<1, P>, T2>)
+    pr(P&& p) : first(get<0>(static_cast<P&&>(p))), second(get<1>(static_cast<P&&>(p))) {}
+};
+int main() {
+    tup<int, long> t{1, 2};
+    pr<int, int> p = t;
+    if (p.first != 1 || p.second != 2) return 50;
+    pr<long, char> q = tup<int, char>{3, 'c'};
+    if (q.first != 3 || q.second != 'c') return 51;
+    static_assert(conv<tup<int, long>&, pr<int, int>> && !conv<tup<int, long>&, pr<Name, int>> && !conv<tup<int*, long>, pr<int, long>>);
+    pr<Name, int> r(t);
+    if (r.first.n != 1) return 52;
+    return 42;
+}

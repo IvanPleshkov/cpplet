@@ -73,6 +73,9 @@ struct Instance {
     // waits for a class it asked for, or the type of an argument, `decltype(v)`, is not known.
     // `refold_waiting_instances` asks again.
     bool awaits_variable_pick = false;
+    // `explicit(c)` of a constructor template, with the arguments of this instance, where the value of `c` waits for a
+    // class: `!is_convertible_v<decltype(get<0>(t)), T>`. Till it is known `decl` is explicit. The same pass asks again.
+    NodePtr explicit_condition;
     // True once `instantiate_all` has scanned this instance's body for
     // nested TemplateId requests. Guards against re-scanning the same
     // tree on every cache hit — instances whose body still contains
@@ -949,10 +952,11 @@ void drain_pending_instances(SymbolTable& st,
                               int depth = 1,
                               int max_depth = 1024);
 
-// Shared explicit(condition) evaluation for viability and materialization.
+// Shared explicit(condition) evaluation for viability and materialization. `waiting`: the condition, with the arguments,
+// where it is undecided.
 bool template_specialization_is_explicit(const Node& td, bool written_explicit,
     const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
-    SymbolTable& st, const Scope* scope, bool* undecided = nullptr);
+    SymbolTable& st, const Scope* scope, bool* undecided = nullptr, NodePtr* waiting = nullptr);
 
 // The argument list of a class-template instance (its explicit
 // specialisation's, or the list it was materialised for); null when the

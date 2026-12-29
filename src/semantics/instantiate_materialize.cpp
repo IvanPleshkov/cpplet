@@ -2457,7 +2457,7 @@ Instance* materialize_one(const Node& template_decl,
     if (inst->decl && inst->decl->specialization_of) {
         inst->decl->is_explicit = template_specialization_is_explicit(template_decl,
             inst->decl->specialization_of->is_explicit, effective_mapping,
-            combined_pack, st, inst->decl->owning_scope);
+            combined_pack, st, inst->decl->owning_scope, nullptr, &inst->explicit_condition);
     }
 
     // [dcl.constexpr]/1, [temp.spec.general] — likewise a specialisation
