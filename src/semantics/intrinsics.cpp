@@ -1430,6 +1430,37 @@ static bool assigned_by_non_template(const CopyabilityState& s) {
         && std::any_of(copies.begin(), copies.end(), [](const CopyOperationState& op) {
                return op.viable && !op.by_value && op.parameter_cv == 1u; });
 }
+// `using B::operator=;`
+static bool uses_an_assignment(const Node& member) {
+    const Node* name = member.kind == NodeKind::UsingDecl && !member.children.empty() ? member.children.back().get() : nullptr;
+    if (name && name->kind == NodeKind::QualifiedName && !name->children.empty()) name = name->children.back().get();
+    return name && name->kind == NodeKind::OperatorName && name->punct_id == PunctuatorId::Assign;
+}
+// The templates of `operator=` in the class, and those that such a declaration brings from its bases.
+static std::vector<const Node*> assignment_templates(const Declaration& cls, int depth = 0) {
+    std::vector<const Node*> found;
+    const Node* const body = depth < 16 ? class_body_of(&cls) : nullptr;
+    if (!body) return found;
+    for (const NodePtr& m : body->children) {
+        const Node* const fn = m && m->kind == NodeKind::TemplateDecl ? template_wrapped_decl(*m) : nullptr;
+        if (fn && (fn->kind == NodeKind::FuncDef || fn->kind == NodeKind::FuncDecl) && fn->children.size() > 1
+            && fn->children[1] && fn->children[1]->kind == NodeKind::OperatorName
+            && fn->children[1]->punct_id == PunctuatorId::Assign) found.push_back(fn);
+        if (!m || !uses_an_assignment(*m)) continue;
+        for (const Declaration* const base : cls.bases) {
+            if (!base) continue;
+            const std::vector<const Node*> more = assignment_templates(*base, depth + 1);
+            found.insert(found.end(), more.begin(), more.end());
+        }
+    }
+    return found;
+}
+// Does no template of `operator=` in the class assign a `const` object?
+static bool no_template_assigns_const(const Declaration& cls) {
+    const std::vector<const Node*> templates = assignment_templates(cls);
+    return std::none_of(templates.begin(), templates.end(), [](const Node* fn) {
+        return fn->keyword_id == KeywordId::Const || ast_helpers::has_explicit_object_parameter(*fn); });
+}
 // The template, or null where a function that is no template is chosen.
 static std::optional<MovingTemplate> moving_template_of(const Declaration& cls, const CopyabilityState& s, bool assign,
                                                         unsigned cv, SymbolTable& st) {
@@ -1501,6 +1532,10 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
                 declares_default_ctor = true;
                 if (!fn->is_defaulted || fn->is_deleted) result.default_ctor_trivial = false;
             }
+        }
+        if (uses_an_assignment(*fn)) {
+            result.has_member_templates |= !assignment_templates(*cls).empty();
+            continue;
         }
         if (fn->kind == NodeKind::TemplateDecl) {
             result.has_member_templates = true;
@@ -1682,7 +1717,8 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
         result.pending |= sub.pending;
         result.default_ctor_trivial &= sub.default_ctor_trivial;
         result.assignment_proof_known &= sub.assignment_proof_known
-            && (!sub.has_member_templates || (!member_cv && assigned_by_non_template(sub)));
+            && (!sub.has_member_templates
+                || (member_cv ? member_cv == 1u && no_template_assigns_const(*sub_class) : assigned_by_non_template(sub)));
         // Subobject templates may supply an assignment absent from this
         // special-member-only model (e.g. a volatile object's operator=).
         const auto accessible = [&](const CopyOperationState& op) {

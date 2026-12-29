@@ -1,0 +1,21 @@
+// A class with a const member has no assignment, although the member's class has a template of `operator=`: but
+// for a template that is itself const, also one that `using B::operator=;` brings.
+template <class L, class R> concept Assigns = requires(L l, R&& r) { l = static_cast<R&&>(r); };
+struct Plain { int k; template <class U> Plain& operator=(const U*) { return *this; } };
+struct Constant { int k; template <class U> const Constant& operator=(const U&) const { return *this; } };
+struct Base { template <class U> const Base& operator=(const U&) const { return *this; } };
+struct Brings : Base { using Base::operator=; };
+struct Simple { int k; };
+struct Again : Simple { using Simple::operator=; };
+template <class T> struct Fixed { const T r; };
+template <class T> struct Free { T r; };
+template <class T> constexpr bool both = Assigns<T&, T> && Assigns<T&, const T&>;
+template <class T> constexpr bool none = !Assigns<T&, T> && !Assigns<T&, const T&>;
+int main() {
+    if (!none<Fixed<Plain>> || !both<Free<Plain>>) return 50;
+    if (!both<Fixed<Constant>> || !both<Free<Constant>>) return 51;
+    if (!both<Fixed<Brings>> || !both<Free<Brings>>) return 52;
+    if (!none<Fixed<Again>> || !both<Free<Again>>) return 53;
+    if (!none<Fixed<Simple>> || !both<Free<Simple>>) return 54;
+    return 42;
+}
