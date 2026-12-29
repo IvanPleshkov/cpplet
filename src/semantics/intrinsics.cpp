@@ -6180,7 +6180,12 @@ static NodePtr fold_intrinsic_call(const Node& call, SymbolTable& st, std::strin
         }
         if (!undecided && value && ctor_args.empty()) {
             bool waits = false;
-            if (type_lacks_default_init(*target, st, enclosing_scope, 0, false, false, nullptr, &waits))
+            // `const int()` is value-initialized ([meta.unary.prop]/9): only a `const` object with no initializer needs
+            // a constructor that is user-provided.
+            const Node* value_type = peel_type_alias_global(target.get());
+            while (value_type && value_type->kind == NodeKind::QualifiedType && !value_type->children.empty())
+                value_type = peel_type_alias_global(value_type->children[0].get());
+            if (type_lacks_default_init(value_type ? *value_type : *target, st, enclosing_scope, 0, false, false, nullptr, &waits))
                 return make_bool_lit(false, call);
             if (waits && !t_final_fold) return nullptr;
         }
