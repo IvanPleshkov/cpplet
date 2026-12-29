@@ -1,0 +1,45 @@
+// The value type and the category of the iterators of two views in one function template (#3455):
+// `random_access_iterator` compares `iterator<false>&` with `I&`, where `I` is an alias of the function.
+#include <iterator>
+#include <ranges>
+#include <type_traits>
+#include <vector>
+
+template <class T> struct Kind { static int n() { return 0; } };
+template <> struct Kind<int> { static int n() { return 1; } };
+
+template <class R> int kinds(R&&) {
+    using I = std::ranges::iterator_t<R>;
+    using Step = std::conditional_t<std::random_access_iterator<I>, char, long long>;
+    return Kind<typename std::iterator_traits<I>::value_type>::n() * 10 + (sizeof(Step) == 1);
+}
+
+template <class I> struct Wrap {
+    using Self = Wrap;
+    Self& me() { return *this; }
+    Self* at() { return this; }
+};
+
+template <class W> int same_behind() {
+    using A = decltype(W().me());
+    using P = decltype(W().at());
+    using N = W;
+    if (!std::is_same_v<A, N&>) return 1;
+    if (!std::is_same_v<P, N*>) return 2;
+    if (std::is_same_v<A, N&&>) return 3;
+    if (std::is_same_v<P, const N*>) return 4;
+    if (std::is_same_v<A, const N&>) return 5;
+    if (std::is_same_v<P*, N*>) return 6;
+    return 0;
+}
+
+int main() {
+    std::vector<int> v{1, 2, 3};
+    auto next = [](int x) { return x + 1; };
+    if (kinds(v | std::views::transform(next)) != 11) return 50;
+    if (kinds(v | std::views::take(2)) != 11) return 51;
+    if (kinds(v) != 11) return 52;
+    if (same_behind<Wrap<int>>() != 0) return 53;
+    if (same_behind<Wrap<Wrap<char>>>() != 0) return 54;
+    return 42;
+}

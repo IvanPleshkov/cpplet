@@ -718,6 +718,41 @@ private:
         return nullptr;
     }
 
+public:
+    // `Outer<int>::I<3>` and `Outer<int>::I<3u>` spell alike while no pin leads to the parameter of `I`; they are two
+    // types where it is `auto`. `Undecided`: the parameter is not known, and the arguments have two types.
+    enum class TypedValues { Agree, Differ, Undecided };
+    static TypedValues typed_values(const Node& a, const Node& b, const target::TargetInfo& ti) {
+        MemberOfInstance ma = member_of_instance(a);
+        MemberOfInstance mb = member_of_instance(b);
+        const Node* params = ma.owner && ma.args ? params_of_member(ma) : nullptr;
+        if (!ma.owner && !mb.owner && a.kind == NodeKind::TemplateId && b.kind == NodeKind::TemplateId) {
+            // `Cl<3>` with `template <F N> struct Cl;`, `F` a class template.
+            ma.args = ast_helpers::child_at(a, 1);
+            mb.args = ast_helpers::child_at(b, 1);
+            const Declaration* const d = a.children.empty() || !a.children[0] ? nullptr : leaf_decl(*a.children[0]);
+            if (d) params = params_of(*d);
+        }
+        if (!ma.args || !mb.args || ma.args->children.size() != mb.args->children.size()) return TypedValues::Agree;
+        for (std::size_t i = 0; i < ma.args->children.size(); ++i) {
+            const Node* const x = ma.args->children[i].get();
+            const Node* const y = mb.args->children[i].get();
+            if (!x || !y) continue;
+            const auto tx = semantics::nttp_literal_type(*x, ti);
+            const auto ty = semantics::nttp_literal_type(*y, ti);
+            if (!tx || !ty || *tx == *ty) continue;
+            const Node* const p = params && !params->children.empty()
+                ? params->children[std::min(i, params->children.size() - 1)].get() : nullptr;
+            if (!p || p->kind != NodeKind::TemplateNonTypeParam || p->children.empty() || !p->children[0])
+                return TypedValues::Undecided;
+            if (ast_helpers::is_auto_builtin(*p->children[0])) return TypedValues::Differ;
+            const Declaration* const of = p->children[0]->kind == NodeKind::NameRef ? leaf_decl(*p->children[0]) : nullptr;
+            if (of && class_or_enum(*of) && of->is_template) return TypedValues::Undecided;
+        }
+        return TypedValues::Agree;
+    }
+
+private:
     // The named leaves: a class / enum by its pinned declaration; a
     // class-template-id by its template and its arguments; a member of
     // an instance by the instance and its name.
@@ -995,10 +1030,22 @@ bool same_canonical_type(const Node& a, const Node& b, const target::TargetInfo&
                || n.kind == NodeKind::TemplateId
                || n.kind == NodeKind::DecltypeExpr;
     };
-    if (named_type_shape(a) && named_type_shape(b)) {
+    // `TV::iterator<false>&` and `I&` with `using I = decltype(v.begin());`: the names decide behind equal wrappers too.
+    const Node* x = &a;
+    const Node* y = &b;
+    while (x->kind == y->kind && x->children.size() == 1 && y->children.size() == 1 && x->children[0] && y->children[0]
+           && (x->kind == NodeKind::PointerType || (x->kind == NodeKind::ReferenceType && x->punct_id == y->punct_id)
+               || (x->kind == NodeKind::QualifiedType && x->keyword_id == y->keyword_id))) {
+        x = x->children[0].get();
+        y = y->children[0].get();
+    }
+    if (named_type_shape(*x) && named_type_shape(*y)) {
         const long undecided = undecided_alias_pick_count();
-        if (same_named_spelling(a, b, ti)
-            && ((a.kind != NodeKind::DecltypeExpr && b.kind != NodeKind::DecltypeExpr)
+        using Values = overload_internal::StructuralTypeIdentity::TypedValues;
+        const Values values = overload_internal::StructuralTypeIdentity::typed_values(*x, *y, ti);
+        if (values == Values::Differ) return false;
+        if ((values == Values::Agree || x == &a) && same_named_spelling(*x, *y, ti)
+            && ((x->kind != NodeKind::DecltypeExpr && y->kind != NodeKind::DecltypeExpr)
                 || undecided_alias_pick_count() == undecided)) return true;
     }
     return same_type_by_structure(a, b, ti);

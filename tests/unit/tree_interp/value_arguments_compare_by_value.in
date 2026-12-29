@@ -23,6 +23,7 @@ template <F N> struct Cl {};
 template <class T> struct O { template <T N> struct I {}; template <auto N> struct U {}; };
 template <class T> struct P { template <int N> struct I {}; };
 template <> struct P<char> { template <auto N> struct I {}; };
+template <class T> struct U { template <auto N> struct I {}; };
 using Ref = const int&;
 template <Ref N> struct Re {};
 constexpr int k3 = 3, z3 = 3;
@@ -78,6 +79,7 @@ int main() {
     if (Same<const O<int>::I<3>, const O<short>::I<3>>) return 76;
     if (Same<P<int>::I<3>*, P<int>::I<4>*>) return 77;
     if (Same<P<char>::I<3>*, P<char>::I<3u>*>) return 78;
+    if (Same<U<int>::I<3>, U<int>::I<3u>> || !Same<U<int>::I<3>&, U<int>::I<1 + 2>&>) return 87;
     // Calls, specialisations and statics of one type.
     const K<3u> k{5};
     if (g(&k) != 7 || h(k) != 6) return 79;
