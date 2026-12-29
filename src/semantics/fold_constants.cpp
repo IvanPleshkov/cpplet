@@ -32,6 +32,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <exception>
 #include <functional>
 #include <memory>
@@ -3692,6 +3693,60 @@ bool captured_values(const Node& lambda, bool all, int depth, const EvalCtx& ctx
 // `fn`, with the argument expressions `args`, its result converted to
 // `ret_type` when one is declared. #1840: shared by the CallExpr leg and a
 // built-in-looking operator the resolver pinned to an operator function.
+// A call that the evaluation here has no value for, `g(3)` of a function with a local reference, and what the backend
+// said to it. An answer that is read is asked for where a choice hangs on it (`AsksTheBackend`); the driver has it
+// computed when there are functions to run, and lets everything be chosen again.
+bool is_plain_string_literal(const Node& n) {   // of `char`
+    return n.kind == NodeKind::StringLit && n.ud_suffix.empty() && character_literal_kind_of(n) == IntKind::Char;
+}
+struct CallOfTheBackend {
+    struct Argument {
+        FoldedValue value;
+        NodePtr text;   // a string literal
+    };
+    const Node* function = nullptr;
+    std::vector<Argument> args;
+    std::optional<FoldedValue> value;   // `None`: it is no constant for the backend either
+};
+std::map<std::string, CallOfTheBackend>& calls_of_the_backend() {
+    static std::map<std::string, CallOfTheBackend> calls;
+    return calls;
+}
+int g_asks_the_backend = 0;
+long g_calls_left_to_the_backend = 0;
+
+// The value of the call of a function with `args`, as the backend has computed it. None where it has not. `function`
+// tells its definition, null for a template's instance that is not made yet.
+FoldedValue value_from_the_backend(const std::function<const Node*()>& function, const std::vector<const Node*>& args,
+                                   int depth, const EvalCtx& ctx) {
+    std::vector<CallOfTheBackend::Argument> values;
+    for (const Node* a : args) {
+        const Node* const text = a ? ast_helpers::peel_parens(a) : nullptr;
+        const bool literal = text && is_plain_string_literal(*text);
+        values.push_back({a && !literal ? eval(*a, depth, ctx) : FoldedValue{}, literal ? deep_copy(*text) : nullptr});
+        if (!literal && values.back().value.kind != FoldedValue::Int && values.back().value.kind != FoldedValue::Bool) return {};
+    }
+    const Node* const fn = function();
+    if (!fn) {
+        ++g_calls_left_to_the_backend;
+        return {};
+    }
+    std::string key = std::to_string(reinterpret_cast<std::uintptr_t>(fn));
+    for (const auto& [a, text] : values)
+        if (text) (key += ",\"" + std::to_string(text->text.size()) + ':') += text->text;
+        else key += (a.kind == FoldedValue::Bool ? a.bool_val ? ",t" : ",f"
+                                                 : "," + std::to_string(a.int_val) + ":" + std::to_string(static_cast<int>(a.ity)));
+    auto& calls = calls_of_the_backend();
+    auto found = calls.find(key);
+    if (found == calls.end()) {
+        if (!g_asks_the_backend) return {};
+        found = calls.emplace(std::move(key), CallOfTheBackend{fn, std::move(values), std::nullopt}).first;
+    }
+    if (found->second.value) return *found->second.value;
+    ++g_calls_left_to_the_backend;
+    return {};
+}
+
 FoldedValue eval_function_body(const Node* fn, const Node* ret_type,
                                const std::vector<const Node*>& args, int depth,
                                const EvalCtx& ctx,
@@ -4852,9 +4907,16 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                             (*ctx.selected_definition)(expr, ctx.call_scope);
                         if (def.tree && !def.tree->children.empty() && def.tree->children[0]) {
                             // (That of a member, asked without its object, reads nothing of it.)
-                            return eval_function_body(def.tree.get(), def.tree->children[0].get(),
-                                                      arg_nodes, depth, ctx, nullptr,
-                                                      def.scopes.front().get());
+                            const long left = g_calls_left_to_the_backend;
+                            const FoldedValue value = eval_function_body(def.tree.get(), def.tree->children[0].get(),
+                                                                         arg_nodes, depth, ctx, nullptr,
+                                                                         def.scopes.front().get());
+                            if (value.kind != FoldedValue::None || !def.instance || left != g_calls_left_to_the_backend)
+                                return value;
+                            return value_from_the_backend([&] {
+                                const Declaration* const made = def.instance();
+                                return made ? made->ast_node : nullptr;
+                            }, arg_nodes, depth, ctx);
                         }
                         d = def.function;
                     }
@@ -4885,8 +4947,13 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                 }
                 std::vector<const Node*> arg_nodes;
                 for (const auto& a : args.children) arg_nodes.push_back(a.get());
-                return eval_function_body(fn, ret_type, arg_nodes, depth, ctx, nullptr, body_scope,
-                                          callee->kind == NodeKind::NameRef ? ctx.this_class : nullptr, std::move(captured));
+                const bool plain = callee->kind != NodeKind::LambdaExpr && captured.empty();
+                const long left = g_calls_left_to_the_backend;
+                const FoldedValue value =
+                    eval_function_body(fn, ret_type, arg_nodes, depth, ctx, nullptr, body_scope,
+                                       callee->kind == NodeKind::NameRef ? ctx.this_class : nullptr, std::move(captured));
+                if (value.kind != FoldedValue::None || !plain || left != g_calls_left_to_the_backend) return value;
+                return value_from_the_backend([&] { return fn; }, arg_nodes, depth, ctx);
             }
             if (args.kind != NodeKind::ArgList
                 && args.kind != NodeKind::InitList) {
@@ -5737,6 +5804,11 @@ NodePtr fold_template_arg(const Node& arg, SymbolTable& st) {
 
 long constant_evaluations_cut() { return g_constant_evaluations_cut; }
 
+AsksTheBackend::AsksTheBackend() { ++g_asks_the_backend; }
+AsksTheBackend::~AsksTheBackend() { --g_asks_the_backend; }
+bool asks_the_backend() { return g_asks_the_backend > 0; }
+long calls_left_to_the_backend() { return g_calls_left_to_the_backend; }
+
 bool is_enumeration_value(const Node& arg, const target::TargetInfo& ti) {
     const auto type = nttp_literal_type(arg, ti);
     return type && type->category == 4 && nttp_value(arg, ti);
@@ -5989,6 +6061,7 @@ void reset_fold_constants_process_state() {
     g_enum_list_memo[0].clear();
     g_enum_list_memo[1].clear();
     g_enum_list_memo_target = nullptr;
+    calls_of_the_backend().clear();
 }
 
 EnumeratorInitializerScope::EnumeratorInitializerScope(SymbolTable& table)
@@ -10668,6 +10741,20 @@ ir::IrNodePtr folded_constant_for_fold(const Node& expr, ir::Module& m) {
     return nullptr;
 }
 
+// `"abc"`, the argument number `index` of a call of `target`, whose parameter there is a `const char*`.
+ir::IrNodePtr string_literal_for_fold(const Node& literal, const ir::Function& target, std::size_t index) {
+    const ir::TypePtr type = index < target.params.size() && target.params[index] ? target.params[index]->type : nullptr;
+    if (!is_plain_string_literal(literal) || !type || type->kind != ir::TypeKind::Pointer || !type->pointee
+        || type->pointee->kind != ir::TypeKind::Int || type->pointee->int_.kind != IntKind::Char) return nullptr;
+    auto n = std::make_unique<ir::IrNode>();
+    n->kind = ir::IrKind::StringConst;
+    n->text = literal.text;
+    n->field_index = 8;
+    n->type = type;
+    n->start_loc = literal.start_loc;
+    return n;
+}
+
 // `&x` of a variable with static storage, an argument of a call: `less(&x, &y)`.
 ir::IrNodePtr address_of_variable_for_fold(const Node& name, ir::Module& m) {
     const Declaration* d = name.resolved_decl;
@@ -10837,6 +10924,7 @@ ir::IrNodePtr lower_for_fold(const Node& expr, ir::Module& m, int depth,
             for (const auto& a : args.children) {
                 if (!a) continue;
                 auto arg_ir = lower_for_fold(*a, m, depth, true);
+                if (!arg_ir) arg_ir = string_literal_for_fold(*ast_helpers::peel_parens(a.get()), *target, n->children.size());
                 if (!arg_ir) return nullptr;
                 n->children.push_back(std::move(arg_ir));
             }
@@ -11178,6 +11266,62 @@ private:
 };
 
 }  // namespace
+
+bool argument_awaits_the_backend(const Node& arg, const Node& type, SymbolTable& st) {
+    const Node* const builtin = nttp_param_builtin(type);
+    if ((builtin ? is_floating_nttp_type(*builtin, st.target_info()) : !enum_decl_of_type(&type))
+        || is_template_arg_literal(arg)) return false;
+    const std::function<bool(const Node&, int)> over_a_call = [&](const Node& e, int hops) {
+        if (e.kind == NodeKind::DecltypeExpr || e.kind == NodeKind::SizeofExpr || e.kind == NodeKind::LambdaExpr) return false;
+        if (e.kind == NodeKind::CallExpr && !e.children.empty() && e.children[0] && names_a_callee(*e.children[0])
+            && !nttp_param_builtin(*e.children[0]) && !enum_decl_of_type(e.children[0].get())) return true;
+        if (e.kind == NodeKind::NameRef || e.kind == NodeKind::QualifiedName) {
+            const Node* const init = hops < kMaxFoldDepth ? constant_var_initializer(e) : nullptr;
+            return init && over_a_call(*init, hops + 1);
+        }
+        return std::any_of(e.children.begin(), e.children.end(), [&](const NodePtr& c) { return c && over_a_call(*c, hops); });
+    };
+    return over_a_call(arg, 0) && !fold_template_arg(arg, st) && !is_enumeration_value(arg, st.target_info());
+}
+
+bool compute_calls_left_to_the_backend(ir::Module& module, ir::ConstantEvaluator& backend) {
+    bool any = false;
+    for (auto& [key, call] : calls_of_the_backend()) {
+        if (call.value) continue;
+        ir::Function* const target = find_function_by_ast(module, call.function);
+        if (!target || target->params.size() != call.args.size()) continue;   // later, or never
+        call.value.emplace();
+        any = true;
+        if (target->never_constant || (!target->is_constexpr && !target->is_consteval)) continue;
+        ir::IrNode run;
+        run.kind = ir::IrKind::Call;
+        run.callee = target;
+        run.type = target->return_type;
+        bool lowered = true;
+        for (const auto& [a, text] : call.args) {
+            if (text) {
+                run.children.push_back(string_literal_for_fold(*text, *target, run.children.size()));
+                lowered = lowered && run.children.back();
+                continue;
+            }
+            auto arg = std::make_unique<ir::IrNode>();
+            const bool truth = a.kind == FoldedValue::Bool;
+            arg->kind = truth ? ir::IrKind::BoolConst : ir::IrKind::IntConst;
+            arg->int_value = a.int_val;
+            arg->bool_value = a.bool_val;
+            arg->type = truth ? module.types.bool_t() : module.types.int_t(a.ity);
+            run.children.push_back(std::move(arg));
+        }
+        if (!lowered) continue;
+        try {
+            const ir::Value v = backend.evaluate_expr(run);
+            if (const NodePtr literal = value_to_literal(v, *call.function, module.target.info, run.type))
+                *call.value = eval(*literal, 0, EvalCtx(module.target.info));
+        } catch (const std::exception&) {   // no constant
+        }
+    }
+    return any;
+}
 
 void validate_constants_of_declarations(const Node& root, ir::Module& module, ir::ConstantEvaluator& backend,
                                         Diagnostics& diag) {
@@ -11522,6 +11666,25 @@ void unbind_members_of_other_instance(Node& name, const target::TargetInfo& ti) 
     }
 }
 
+// `Q<char[g(7)]>`: the bounds in `type`, a template argument, whose value only the backend can tell.
+bool fold_bounds_in_argument(Node& type, ir::Module& module, ir::ConstantEvaluator& backend, InstanceRegistry* registry) {
+    if (type.kind == NodeKind::DecltypeExpr) return false;
+    bool changed = false;
+    for (std::size_t i = 0; i < type.children.size(); ++i) {
+        NodePtr& slot = type.children[i];
+        if (!slot) continue;
+        changed = fold_bounds_in_argument(*slot, module, backend, registry) || changed;
+        if (i != 1 || !array_bound_wants_evaluation(type, module.target.info)) continue;
+        Diagnostics unused;
+        NodePtr bound = try_fold_via_backend(*slot, module, backend, unused);
+        if (!bound || bound->kind != NodeKind::IntegerLit || bound->int_value < 1) continue;
+        if (registry) registry->retire(std::move(slot));
+        slot = std::move(bound);
+        changed = true;
+    }
+    return changed;
+}
+
 // `owner` — as in `fold_template_arg_constants_q` (#2698).
 bool fold_template_arg_constants_with_backend_rec(Node& n,
                                                   SymbolTable& st,
@@ -11530,11 +11693,14 @@ bool fold_template_arg_constants_with_backend_rec(Node& n,
                                                   Diagnostics& diag,
                                                   const Node* owner) {
     bool changed = false;
+    // `using A = char[g(7)];`, and `Q<A>`.
+    if (ast_helpers::alias_target_of(n)) changed = fold_bounds_in_argument(n, module, backend, nullptr);
     if (n.kind == NodeKind::TemplateArgList) {
         for (std::size_t i = 0; i < n.children.size(); ++i) {
             Node& arg = *n.children[i];
             if (is_template_arg_literal(arg)) continue;
             if (owner && template_arg_binds_object(*owner, i)) continue;
+            changed = fold_bounds_in_argument(arg, module, backend, nullptr) || changed;
             // `sizeof(conditional_t<(f(2) > 3), long, short>) == 8` hangs on the value of `f(2)`.
             if (calls_in_a_template_argument(arg)
                 && fold_template_arg_constants_with_backend_rec(arg, st, module, backend, diag, nullptr)) changed = true;
@@ -11605,7 +11771,7 @@ bool fold_instance_args_rec(Node& n, ir::Module& module,
                                  ir::ConstantEvaluator& backend,
                                  InstanceRegistry& registry,
                                  const Node* owner = nullptr) {
-    bool changed = false;
+    bool changed = ast_helpers::alias_target_of(n) && fold_bounds_in_argument(n, module, backend, &registry);
     if (n.kind == NodeKind::TemplateArgList && !(owner && names_a_made_function(*owner))) {
         for (std::size_t i = 0; i < n.children.size(); ++i) {
             NodePtr& slot = n.children[i];
@@ -11614,6 +11780,7 @@ bool fold_instance_args_rec(Node& n, ir::Module& module,
             }
             // #2698 — a reference parameter's argument names an object.
             if (owner && template_arg_binds_object(*owner, i)) continue;
+            changed = fold_bounds_in_argument(*slot, module, backend, &registry) || changed;
             // `sizeof(conditional_t<(f(2) > 3), long, short>) == 8` hangs on the value of `f(2)`.
             if (calls_in_a_template_argument(*slot) && fold_instance_args_rec(*slot, module, backend, registry)) changed = true;
             Diagnostics unused;

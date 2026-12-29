@@ -90,6 +90,8 @@ struct SelectedDefinition {
     NodePtr tree;
     std::vector<std::unique_ptr<Scope>> scopes;
     std::vector<std::unique_ptr<Declaration>> names;
+    // Of a template: the instance that a call has, for the backend. Null while there is none, and one is asked for then.
+    std::function<const Declaration*()> instance;
 };
 // `constexpr_definition_of_call` (overload.h).
 using SelectedDefinitionQuery =
@@ -100,6 +102,22 @@ std::optional<std::int64_t> nttp_value(const Node& arg,
 // How many evaluations of a constant ended at the limit of depth or of calls. What such a one leaves
 // without a value may have one: a caller that would take "no value" for an answer compares the count.
 long constant_evaluations_cut();
+// While one lives, a call of a constexpr function that the folder has no value for, `g(3)` where `g` has a local
+// reference, is written down for the backend: a constraint or a specialization is chosen by it.
+struct AsksTheBackend {
+    AsksTheBackend();
+    ~AsksTheBackend();
+    AsksTheBackend(const AsksTheBackend&) = delete;
+    AsksTheBackend& operator=(const AsksTheBackend&) = delete;
+};
+bool asks_the_backend();
+// How often such a call was read before it had a value: an answer given meanwhile is a guess.
+long calls_left_to_the_backend();
+// Is `arg`, given for a template parameter of the integral or enumeration type `type`, a call that nobody has evaluated
+// yet, or a constant initialized with one? False for any other type.
+bool argument_awaits_the_backend(const Node& arg, const Node& type, SymbolTable& st);
+// Computes those calls. True: one has its value now, and what hung on it has to be asked again.
+bool compute_calls_left_to_the_backend(ir::Module& module, ir::ConstantEvaluator& backend);
 // `P(2)`, `(P)2`, `P::c`: a value of an enumeration as it stands. The folder
 // keeps it as written (`fold_template_arg` is null for it).
 bool is_enumeration_value(const Node& arg, const target::TargetInfo& ti);

@@ -4740,7 +4740,9 @@ SpecMatch select_specialization(SymbolTable& st,
     // the outcome only where every candidate left is itself decided.
     const long cuts_before = g_member_alias_proof_cuts;
     bool kept_wildcard = false;
-    bool waits_for_a_class = false;
+    bool waits_for_a_class = false;   // or for a call that the backend has the value of
+    const semantics::AsksTheBackend asks;
+    const long calls_left = semantics::calls_left_to_the_backend();
     for (Declaration* spec : specs) {
         const bool of_enclosing = in_class && enclosing
             && spec->specialization_args
@@ -4777,6 +4779,7 @@ SpecMatch select_specialization(SymbolTable& st,
             matches.push_back(std::move(cand));
         }
     }
+    waits_for_a_class = waits_for_a_class || semantics::calls_left_to_the_backend() != calls_left;
     kept_undecided = kept_undecided || waits_for_a_class;
     // `S<T, In<N>>` takes `In<sizeof(C)>` as it is written, `S<T, In<4>>` by its value.
     if (!matches.empty() && matches.size() < specs.size()) {

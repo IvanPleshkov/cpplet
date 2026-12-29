@@ -2197,6 +2197,9 @@ int Compiler::run_pipeline(Stage stop) {
         if (semantics::fold_instance_template_args_with_backend(registry, *module, evaluator))
             any_folded = true;
     });
+    timed("compute_calls_left_to_the_backend", [&] {
+        if (semantics::compute_calls_left_to_the_backend(*module, evaluator)) any_folded = true;
+    });
     timed("enforce_consteval_calls", [&] {
         any_folded = semantics::enforce_consteval_calls(*root, st, *module, evaluator, diagnostics_) || any_folded;
     });
@@ -2242,6 +2245,7 @@ int Compiler::run_pipeline(Stage stop) {
         module->tu_paths = tu_paths;
         timed("load_module#2", [&] { evaluator.load(*module); });
         any_folded = semantics::fold_unread_constants_with_backend(*root, registry, *module, evaluator);
+        if (semantics::compute_calls_left_to_the_backend(*module, evaluator)) any_folded = true;
     }
 
     semantics::record_immediate_calls_in_instances(*root, st, *module);
