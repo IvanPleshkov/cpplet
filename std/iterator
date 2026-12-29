@@ -562,6 +562,9 @@ protected:
     Iterator current;
 public:
     using iterator_type = Iterator;
+    // [reverse.iterators.general]/2-3: over an iterator that makes its elements, as one of a transform_view does, only
+    // the concept says that it can jump.
+    using iterator_concept = conditional_t<random_access_iterator<Iterator>, random_access_iterator_tag, bidirectional_iterator_tag>;
     using iterator_category = typename iterator_traits<Iterator>::iterator_category;
     using value_type = typename iterator_traits<Iterator>::value_type;
     using difference_type = typename iterator_traits<Iterator>::difference_type;
