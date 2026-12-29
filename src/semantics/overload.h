@@ -552,6 +552,7 @@ enum class ClassInit { Direct, Copy };
 struct DeducedClass {
     bool known = false;       // without a `type`: no guide takes the values, or
     bool ambiguous = false;   // two are equally good
+    bool waits = false;       // not known before a class that a guide asks about is made, in the next round
     NodePtr type;
 };
 DeducedClass deduce_class(SymbolTable& st, const Declaration& primary, const Node& args, bool braced, ClassInit init,

@@ -282,6 +282,12 @@ template<class I>
 concept __iterator_argument = !is_integral_v<I> && requires(I& i) { *i; ++i; };
 // The value type of a range, for the deduction guides of the containers.
 template<class R> using __range_value = iter_value_t<decltype(ranges::begin(declval<R&>()))>;
+// The same for the maps, whose elements are pairs or tuples of two ([container.alloc.reqmts], range-key-type).
+template<class R> using __range_key = remove_const_t<tuple_element_t<0, __range_value<R>>>;
+template<class R> using __range_mapped = tuple_element_t<1, __range_value<R>>;
+// The guides take an argument for an allocator, or for a comparison, a hash or a predicate, by what it is
+// ([container.reqmts]/69: "a type that qualifies as an allocator").
+template<class A> concept __allocator_argument = requires(A& a) { typename A::value_type; a.allocate(size_t(1)); };
 // [container.intro.reqmts]: `container-compatible-range<T>`, what `append_range` and its like and the constructors
 // with `from_range` take.
 template<class R, class T>

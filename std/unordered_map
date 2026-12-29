@@ -74,10 +74,32 @@ public:
 };
 // https://en.cppreference.com/w/cpp/container/unordered_map/deduction_guides
 template<class InputIt, class Hash = hash<__iter_key_t<InputIt>>, class Pred = equal_to<__iter_key_t<InputIt>>, class Allocator = allocator<pair<const __iter_key_t<InputIt>, __iter_mapped_t<InputIt>>>>
-requires __iterator_argument<InputIt>
+requires (__iterator_argument<InputIt> && !__allocator_argument<Hash> && !__allocator_argument<Pred>)
 unordered_map(InputIt, InputIt, size_t = 0, Hash = Hash(), Pred = Pred(), Allocator = Allocator()) -> unordered_map<__iter_key_t<InputIt>, __iter_mapped_t<InputIt>, Hash, Pred, Allocator>;
 template<class Key, class T, class Hash = hash<Key>, class Pred = equal_to<Key>, class Allocator = allocator<pair<const Key, T>>>
+    requires (!__allocator_argument<Hash> && !__allocator_argument<Pred>)
 unordered_map(initializer_list<pair<Key, T>>, size_t = 0, Hash = Hash(), Pred = Pred(), Allocator = Allocator()) -> unordered_map<Key, T, Hash, Pred, Allocator>;
+template<class R, class Hash = hash<__range_key<R>>, class Pred = equal_to<__range_key<R>>, class Allocator = allocator<pair<const __range_key<R>, __range_mapped<R>>>>
+    requires (!__allocator_argument<Hash> && !__allocator_argument<Pred>)
+unordered_map(from_range_t, R&&, size_t = 0, Hash = Hash(), Pred = Pred(), Allocator = Allocator()) -> unordered_map<__range_key<R>, __range_mapped<R>, Hash, Pred, Allocator>;
+template<class InputIt, __allocator_argument Allocator> requires __iterator_argument<InputIt>
+unordered_map(InputIt, InputIt, size_t, Allocator) -> unordered_map<__iter_key_t<InputIt>, __iter_mapped_t<InputIt>, hash<__iter_key_t<InputIt>>, equal_to<__iter_key_t<InputIt>>, Allocator>;
+template<class InputIt, __allocator_argument Allocator> requires __iterator_argument<InputIt>
+unordered_map(InputIt, InputIt, Allocator) -> unordered_map<__iter_key_t<InputIt>, __iter_mapped_t<InputIt>, hash<__iter_key_t<InputIt>>, equal_to<__iter_key_t<InputIt>>, Allocator>;
+template<class InputIt, class Hash, __allocator_argument Allocator> requires __iterator_argument<InputIt>
+unordered_map(InputIt, InputIt, size_t, Hash, Allocator) -> unordered_map<__iter_key_t<InputIt>, __iter_mapped_t<InputIt>, Hash, equal_to<__iter_key_t<InputIt>>, Allocator>;
+template<class R, __allocator_argument Allocator>
+unordered_map(from_range_t, R&&, size_t, Allocator) -> unordered_map<__range_key<R>, __range_mapped<R>, hash<__range_key<R>>, equal_to<__range_key<R>>, Allocator>;
+template<class R, __allocator_argument Allocator>
+unordered_map(from_range_t, R&&, Allocator) -> unordered_map<__range_key<R>, __range_mapped<R>, hash<__range_key<R>>, equal_to<__range_key<R>>, Allocator>;
+template<class R, class Hash, __allocator_argument Allocator>
+unordered_map(from_range_t, R&&, size_t, Hash, Allocator) -> unordered_map<__range_key<R>, __range_mapped<R>, Hash, equal_to<__range_key<R>>, Allocator>;
+template<class Key, class T, __allocator_argument Allocator>
+unordered_map(initializer_list<pair<Key, T>>, size_t, Allocator) -> unordered_map<Key, T, hash<Key>, equal_to<Key>, Allocator>;
+template<class Key, class T, __allocator_argument Allocator>
+unordered_map(initializer_list<pair<Key, T>>, Allocator) -> unordered_map<Key, T, hash<Key>, equal_to<Key>, Allocator>;
+template<class Key, class T, class Hash, __allocator_argument Allocator>
+unordered_map(initializer_list<pair<Key, T>>, size_t, Hash, Allocator) -> unordered_map<Key, T, Hash, equal_to<Key>, Allocator>;
 template<class Key, class T, class Hash, class Pred, class Allocator>
 void swap(unordered_map<Key, T, Hash, Pred, Allocator>& x, unordered_map<Key, T, Hash, Pred, Allocator>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
 
@@ -98,10 +120,32 @@ public:
 };
 // https://en.cppreference.com/w/cpp/container/unordered_multimap/deduction_guides
 template<class InputIt, class Hash = hash<__iter_key_t<InputIt>>, class Pred = equal_to<__iter_key_t<InputIt>>, class Allocator = allocator<pair<const __iter_key_t<InputIt>, __iter_mapped_t<InputIt>>>>
-requires __iterator_argument<InputIt>
+requires (__iterator_argument<InputIt> && !__allocator_argument<Hash> && !__allocator_argument<Pred>)
 unordered_multimap(InputIt, InputIt, size_t = 0, Hash = Hash(), Pred = Pred(), Allocator = Allocator()) -> unordered_multimap<__iter_key_t<InputIt>, __iter_mapped_t<InputIt>, Hash, Pred, Allocator>;
 template<class Key, class T, class Hash = hash<Key>, class Pred = equal_to<Key>, class Allocator = allocator<pair<const Key, T>>>
+    requires (!__allocator_argument<Hash> && !__allocator_argument<Pred>)
 unordered_multimap(initializer_list<pair<Key, T>>, size_t = 0, Hash = Hash(), Pred = Pred(), Allocator = Allocator()) -> unordered_multimap<Key, T, Hash, Pred, Allocator>;
+template<class R, class Hash = hash<__range_key<R>>, class Pred = equal_to<__range_key<R>>, class Allocator = allocator<pair<const __range_key<R>, __range_mapped<R>>>>
+    requires (!__allocator_argument<Hash> && !__allocator_argument<Pred>)
+unordered_multimap(from_range_t, R&&, size_t = 0, Hash = Hash(), Pred = Pred(), Allocator = Allocator()) -> unordered_multimap<__range_key<R>, __range_mapped<R>, Hash, Pred, Allocator>;
+template<class InputIt, __allocator_argument Allocator> requires __iterator_argument<InputIt>
+unordered_multimap(InputIt, InputIt, size_t, Allocator) -> unordered_multimap<__iter_key_t<InputIt>, __iter_mapped_t<InputIt>, hash<__iter_key_t<InputIt>>, equal_to<__iter_key_t<InputIt>>, Allocator>;
+template<class InputIt, __allocator_argument Allocator> requires __iterator_argument<InputIt>
+unordered_multimap(InputIt, InputIt, Allocator) -> unordered_multimap<__iter_key_t<InputIt>, __iter_mapped_t<InputIt>, hash<__iter_key_t<InputIt>>, equal_to<__iter_key_t<InputIt>>, Allocator>;
+template<class InputIt, class Hash, __allocator_argument Allocator> requires __iterator_argument<InputIt>
+unordered_multimap(InputIt, InputIt, size_t, Hash, Allocator) -> unordered_multimap<__iter_key_t<InputIt>, __iter_mapped_t<InputIt>, Hash, equal_to<__iter_key_t<InputIt>>, Allocator>;
+template<class R, __allocator_argument Allocator>
+unordered_multimap(from_range_t, R&&, size_t, Allocator) -> unordered_multimap<__range_key<R>, __range_mapped<R>, hash<__range_key<R>>, equal_to<__range_key<R>>, Allocator>;
+template<class R, __allocator_argument Allocator>
+unordered_multimap(from_range_t, R&&, Allocator) -> unordered_multimap<__range_key<R>, __range_mapped<R>, hash<__range_key<R>>, equal_to<__range_key<R>>, Allocator>;
+template<class R, class Hash, __allocator_argument Allocator>
+unordered_multimap(from_range_t, R&&, size_t, Hash, Allocator) -> unordered_multimap<__range_key<R>, __range_mapped<R>, Hash, equal_to<__range_key<R>>, Allocator>;
+template<class Key, class T, __allocator_argument Allocator>
+unordered_multimap(initializer_list<pair<Key, T>>, size_t, Allocator) -> unordered_multimap<Key, T, hash<Key>, equal_to<Key>, Allocator>;
+template<class Key, class T, __allocator_argument Allocator>
+unordered_multimap(initializer_list<pair<Key, T>>, Allocator) -> unordered_multimap<Key, T, hash<Key>, equal_to<Key>, Allocator>;
+template<class Key, class T, class Hash, __allocator_argument Allocator>
+unordered_multimap(initializer_list<pair<Key, T>>, size_t, Hash, Allocator) -> unordered_multimap<Key, T, Hash, equal_to<Key>, Allocator>;
 template<class Key, class T, class Hash, class Pred, class Allocator>
 void swap(unordered_multimap<Key, T, Hash, Pred, Allocator>& x, unordered_multimap<Key, T, Hash, Pred, Allocator>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
 

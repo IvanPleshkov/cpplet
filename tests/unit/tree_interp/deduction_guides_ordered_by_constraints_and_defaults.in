@@ -1,0 +1,93 @@
+// #3465: the choice among the deduction guides of a class template ([over.match.class.deduct]): `template<C T>`
+// constrains a guide, parameters with default arguments and constraints that wait for a class are compared.
+template<class A, class B> constexpr bool same = false;
+template<class A> constexpr bool same<A, A> = true;
+template<class T> T&& dv();
+template<class T> struct noref { using type = T; };
+template<class T> struct noref<T&> { using type = T; };
+struct tag {};
+template<class T> struct less {};
+template<class T> struct al { using value_type = T; T* allocate(unsigned long) { return nullptr; } };
+template<class A> concept alloc = requires(A& a) { typename A::value_type; a.allocate(1ul); };
+struct V { using value_type = int; int* begin() { return nullptr; } };
+
+namespace after_a_default_argument {   // the constraint stands before a guide whose parameter is written `H = H()`
+template<class K, class H = less<K>> struct M { int n = 7; template<class R> M(tag, R&&, unsigned long = 0, H = H()) {} };
+template<class R, class H = less<int>> requires (true) M(tag, R&&, unsigned long = 0, H = H()) -> M<typename noref<R>::type, H>;
+template<class K, class C = less<K>, class KC = V> struct S { S(KC, const C& = C()) {} };
+template<class KC, class C = less<typename KC::value_type>> requires (!alloc<C>) S(KC, C = C()) -> S<typename KC::value_type, C, KC>;
+int check() {
+    int p = 0;
+    M m(tag{}, p);
+    static_assert(same<decltype(m), M<int>>);
+    V more;
+    S a(more);
+    static_assert(same<decltype(a), S<int>>);
+    return m.n;
+}
+}
+
+namespace more_specialized {
+template<class T, class K = int> struct Q {
+    template<class C> Q(C, K) {}
+    template<class R> Q(tag, R&&) {}
+    template<class R, class C> Q(tag, R&&, C) {}
+};
+template<class C, class K> Q(C, K) -> Q<C, K>;
+template<class R, class C = long> Q(tag, R&&, C = C()) -> Q<R, C>;
+
+template<class T, class K = int> struct P { template<class C> P(C, K) {} template<class R> P(tag, R&&) {} };
+template<class C, class K> requires (!alloc<C> && !alloc<K>) P(C, K) -> P<C, K>;
+template<class R, class C = long> requires (!alloc<C>) P(tag, R&&, C = C()) -> P<R, C>;
+
+template<class R> using value = typename noref<decltype(*dv<R&>().begin())>::type;
+template<class T, class K = int> struct O { template<class C> O(C, K) {} template<class R> O(tag, R&&) {} };
+template<class C, class K> O(C, K) -> O<C, K>;
+template<class R, class C = less<value<R>>> O(tag, R&&, C = C()) -> O<R, C>;
+void check() {
+    V v;
+    Q q(tag{}, v);
+    static_assert(same<decltype(q), Q<V&, long>>);
+    P p(tag{}, v);
+    static_assert(same<decltype(p), P<V&, long>>);
+    O o(tag{}, v);
+    static_assert(same<decltype(o), O<V&, less<int>>>);
+}
+}
+
+namespace constrained_parameter {
+template<class T, class C = less<T>> struct S {
+    int how = 0;
+    S() {}
+    template<class R> S(tag, R&&, const C& = C()) : how(1) {}
+    template<class R, class A> requires alloc<A> S(tag, R&&, const A&) : how(2) {}
+};
+template<class R, class C = less<typename noref<R>::type::value_type>, alloc A = al<typename noref<R>::type::value_type>> requires (!alloc<C>)
+S(tag, R&&, C = C(), A = A()) -> S<typename noref<R>::type::value_type, C>;
+template<class R, alloc A> S(tag, R&&, A) -> S<typename noref<R>::type::value_type>;
+template<class T> struct greater {};
+
+template<class T, class U> concept as = same<T, U>;
+template<class T> struct X { X(T) {} X(T, int) {} };
+template<as<int> T> X(T) -> X<long>;
+template<alloc... A> requires (sizeof...(A) == 1) X(A..., int) -> X<char>;
+template<class T> constexpr bool makes = requires(T t) { X(t, 1); };
+int check() {
+    V v;
+    S a(tag(), v, greater<int>());
+    static_assert(same<decltype(a), S<int, greater<int>>>);
+    S b(tag(), v, al<int>());
+    static_assert(same<decltype(b), S<int>>);
+    S c(tag(), v);
+    static_assert(same<decltype(c), S<int>>);
+    static_assert(same<decltype(X(1)), X<long>> && same<decltype(X(2.5)), X<double>> && same<decltype(X(1, 2)), X<int>>);
+    return a.how * 100 + b.how * 10 + c.how;
+}
+}
+
+int main() {
+    if (after_a_default_argument::check() != 7) return 50;
+    more_specialized::check();
+    if (constrained_parameter::check() != 121) return 51;
+    return 42;
+}

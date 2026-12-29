@@ -1,0 +1,16 @@
+// What a class says of itself as a range does not depend on the order of the headers: <string> before <ranges>.
+#include <string>
+#include <string_view>
+#include <algorithm>
+#include <ranges>
+#include <type_traits>
+int main() {
+    if (!std::ranges::borrowed_range<std::string_view> || !std::ranges::view<std::wstring_view>) return 50;
+    static_assert(std::is_same_v<decltype(std::ranges::find(std::string_view("ab"), 'b')), std::string_view::iterator>);
+    if (*std::ranges::find(std::string_view("ab"), 'b') != 'b') return 51;
+    static_assert(std::is_same_v<std::views::all_t<std::string_view&>, std::string_view>);
+    static_assert(std::is_same_v<decltype(std::string_view("abc") | std::views::drop(1)), std::string_view>);
+    if ((std::string_view("abc") | std::views::drop(1)) != "bc") return 52;
+    if (std::ranges::borrowed_range<std::string> || std::ranges::view<std::string>) return 53;
+    return 42;
+}

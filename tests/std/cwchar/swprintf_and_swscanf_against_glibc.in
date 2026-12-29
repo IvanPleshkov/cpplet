@@ -1,0 +1,70 @@
+// #3409: swprintf and swscanf, each conversion with its flags. The expected text is that of g++ 13 with glibc 2.39.
+#include <cwchar>
+#include <cstdio>
+#include <cerrno>
+#include <cstring>
+#include <cstddef>
+#include <cstdint>
+static int line = 0;
+static void show(const wchar_t* s, int r) {
+    std::printf("%d: %d [", ++line, r);
+    for (int i = 0; s[i] && i < 200; ++i) {
+        if (s[i] >= 32 && s[i] < 127) std::printf("%c", (char)s[i]);
+        else std::printf("<%x>", (unsigned)s[i]);
+    }
+    std::printf("]\n");
+}
+#define T(...) do { wchar_t b[256]; std::wmemset(b, L'#', 255); b[255] = 0; errno = 0; int r = std::swprintf(b, 256, __VA_ARGS__); show(r < 0 ? L"" : b, r); if (r < 0) std::printf("  errno %d\n", errno == EILSEQ ? 1 : errno == EOVERFLOW ? 2 : errno == 0 ? 0 : 3); } while (0)
+int main() {
+    T(L"%d", 7);
+    T(L"plain");
+    T(L"%d %i %u %x %X %#x %o %#o", -5, 6, 7u, 255u, 255u, 255u, 8u, 8u);
+    T(L"[%5d][%-5d][%05d][%+d][% d][%.3d][%8.3d]", 42, 42, 42, 42, 42, 42, 42);
+    T(L"[%*d][%-*d][%.*d]", 6, 1, 6, 2, 4, 3);
+    T(L"%ld %lld %hd %hhd %zu %td %jd", 1234567890L, -9000000000LL, (short)-7, (signed char)-8, (size_t)9, (ptrdiff_t)-10, (std::intmax_t)11);
+    T(L"%f %.2f %e %g %G %a", 1.5, 2.345, 12345.678, 0.0001, 1e20, 1.0);
+    T(L"%Lf %.10Lg", 1.25L, 3.0L);
+    T(L"[%10.3f][%-10.1f][%010.2f]", 3.14159, 2.5, -1.5);
+    T(L"%s|%10s|%-10s|%.2s", "narrow", "abc", "abc", "abcdef");
+    T(L"%ls|%10ls|%-10ls|%.2ls", L"wide", L"abc", L"abc", L"abcdef");
+    T(L"%S %C", L"up", L'c');
+    T(L"%c%lc|%5c|%-5lc|", 'a', (std::wint_t)L'b', 'c', (std::wint_t)L'd');
+    T(L"%ls %lc", L"\u00e9\u4e2d", (std::wint_t)0x20ac);
+    T(L"\u00e9%d\u4e2d", 5);
+    T(L"%s", "\xe9");
+    T(L"%c", 0xe9);
+    T(L"100%%");
+    T(L"%p %p", (void*)0, (void*)0x1f);
+    T(L"%s", (const char*)nullptr);
+    T(L"%ls", (const wchar_t*)nullptr);
+    T(L"%.3ls", (const wchar_t*)nullptr);
+    int n1 = -1; long n2 = -1;
+    T(L"abc%ndef%ln", &n1, &n2);
+    std::printf("n %d %ld\n", n1, n2);
+    T(L"");
+    T(L"%y");
+    T(L"%5");
+    { wchar_t b[5]; std::wmemset(b, L'#', 5); int r = std::swprintf(b, 5, L"%d", 1234); show(b, r); }
+    { wchar_t b[6]; std::wmemset(b, L'#', 5); b[5] = 0; int r = std::swprintf(b, 4, L"%d", 1234); std::printf("%d short %d %d\n", r, b[3] == 0, b[4] == L'#'); }
+    { wchar_t b[2] = L"q"; int r = std::swprintf(b, 0, L"%d", 1234); std::printf("%d zero %d\n", r, b[0] == L'q'); }
+    T(L"%hs %hhd", "h", 300);
+    T(L"%zd %zx %tx", (std::ptrdiff_t)-1, (size_t)255, (ptrdiff_t)16);
+    T(L"%.0f %.0e %#.0f", 0.5, 15.0, 3.0);
+    T(L"%f %F %e", 1.0/0.0, -1.0/0.0, 0.0/0.0 > 0 ? 1.0 : 2.0);
+    // scanning
+    int a = 0, b = 0; char s[32] = ""; wchar_t w[32] = L""; double d = 0; float f = 0; long l = 0; unsigned u = 0; wchar_t c = 0; char nc = 0;
+    int r = std::swscanf(L"12 -7 word", L"%d%d%s", &a, &b, s); std::printf("%d %d %d %s\n", r, a, b, s);
+    r = std::swscanf(L"wide 3.5 2.25", L"%ls%lf%f", w, &d, &f); std::printf("%d %g %g\n", r, d, (double)f); show(w, 0);
+    r = std::swscanf(L"ff 077 0x1f", L"%x%i%li", &u, &a, &l); std::printf("%d %u %d %ld\n", r, u, a, l);
+    r = std::swscanf(L"xyz", L"%c%lc", &nc, &c); std::printf("%d %c %c\n", r, nc, (char)c);
+    r = std::swscanf(L"abc123", L"%[a-z]%d", s, &a); std::printf("%d %s %d\n", r, s, a);
+    r = std::swscanf(L"abc123", L"%l[^0-9]%d", w, &a); std::printf("%d %d\n", r, a); show(w, 0);
+    r = std::swscanf(L"\u00e9\u4e2dz", L"%l[\u00e9-\u4e2d]", w); std::printf("%d\n", r); show(w, 0);
+    r = std::swscanf(L"\u00e9 5", L"\u00e9%d", &a); std::printf("%d %d\n", r, a);
+    r = std::swscanf(L"\u00e9 5", L"%s", s); std::printf("%d\n", r);
+    r = std::swscanf(L"", L"%d", &a); std::printf("%d\n", r);
+    r = std::swscanf(L"q", L"%d", &a); std::printf("%d\n", r);
+    r = std::swscanf(L"5,6", L"%d,%d%n", &a, &b, &n1); std::printf("%d %d %d %d\n", r, a, b, n1);
+    r = std::swscanf(L"1234567", L"%3d%*2d%d", &a, &b); std::printf("%d %d %d\n", r, a, b);
+    return 42;
+}

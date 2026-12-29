@@ -1,0 +1,24 @@
+// #3465: the deduction guides of std::flat_map, those from a range among them ([flat.map.defn]).
+#include <flat_map>
+#include <deque>
+#include <ranges>
+template<class A, class B> constexpr bool same = std::is_same_v<A, B>;
+int main() {
+    std::vector<std::pair<int, char>> pairs{{3, 'c'}, {1, 'a'}, {2, 'b'}, {1, 'z'}};
+    std::flat_map a(std::from_range, pairs);
+    static_assert(same<decltype(a), std::flat_map<int, char>>);
+    std::flat_map b(pairs.begin(), pairs.end());
+    static_assert(same<decltype(b), std::flat_map<int, char>>);
+    std::flat_map c(std::vector<int>{3, 1, 2, 1}, std::deque<char>{'c', 'a', 'b', 'z'});
+    static_assert(same<decltype(c), std::flat_map<int, char, std::less<int>, std::vector<int>, std::deque<char>>>);
+    if (a != b || a.size() != 3 || a[1] != 'a' || c[1] != 'a' || c.size() != 3 || c[3] != 'c' || c[2] != 'b') return 50;
+    std::vector<int> k{4, 6};
+    std::vector<long> v{40, 60};
+    auto d = std::views::zip(k, v) | std::ranges::to<std::flat_map>();
+    static_assert(same<decltype(d), std::flat_map<int, long>>);
+    if (d.size() != 2 || d.at(6) != 60) return 51;
+    std::flat_multimap e(std::from_range, pairs, std::greater<int>());
+    static_assert(same<decltype(e), std::flat_multimap<int, char, std::greater<int>>>);
+    if (e.size() != 4 || e.begin()->first != 3 || e.count(1) != 2) return 52;
+    return 42;
+}

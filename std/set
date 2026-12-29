@@ -176,7 +176,10 @@ public:
 
 // https://en.cppreference.com/w/cpp/container/set/deduction_guides
 template<class R, class Compare = less<__range_value<R>>, class Allocator = allocator<__range_value<R>>>
+    requires (!__allocator_argument<Compare>)
 set(from_range_t, R&&, Compare = Compare(), Allocator = Allocator()) -> set<__range_value<R>, Compare, Allocator>;
+template<class R, __allocator_argument Allocator>
+set(from_range_t, R&&, Allocator) -> set<__range_value<R>, less<__range_value<R>>, Allocator>;
 template<class InputIt, class Compare = less<typename iterator_traits<InputIt>::value_type>, class Allocator = allocator<typename iterator_traits<InputIt>::value_type>>
 set(InputIt, InputIt, Compare = Compare(), Allocator = Allocator())
     -> set<typename iterator_traits<InputIt>::value_type, Compare, Allocator>;
@@ -380,7 +383,10 @@ public:
 
 // https://en.cppreference.com/w/cpp/container/multiset/deduction_guides
 template<class R, class Compare = less<__range_value<R>>, class Allocator = allocator<__range_value<R>>>
+    requires (!__allocator_argument<Compare>)
 multiset(from_range_t, R&&, Compare = Compare(), Allocator = Allocator()) -> multiset<__range_value<R>, Compare, Allocator>;
+template<class R, __allocator_argument Allocator>
+multiset(from_range_t, R&&, Allocator) -> multiset<__range_value<R>, less<__range_value<R>>, Allocator>;
 template<class InputIt, class Compare = less<typename iterator_traits<InputIt>::value_type>, class Allocator = allocator<typename iterator_traits<InputIt>::value_type>>
 multiset(InputIt, InputIt, Compare = Compare(), Allocator = Allocator())
     -> multiset<typename iterator_traits<InputIt>::value_type, Compare, Allocator>;

@@ -1,0 +1,32 @@
+// #3465: std::pair of a std::tuple and of a std::array ([pairs.pair]).
+#include <array>
+#include <tuple>
+#include <utility>
+#include <string>
+#include <memory>
+struct E { int v; explicit E(int x) : v(x) {} };
+int main() {
+    std::tuple<int, std::string> t(1, "ab");
+    std::pair<int, std::string> p = t;
+    if (p.first != 1 || p.second != "ab") return 50;
+    std::array<int, 2> a{3, 4};
+    std::pair<long, int> q(a);
+    if (q.first != 3 || q.second != 4) return 51;
+    q = std::tuple<int, int>(5, 6);
+    if (q.first != 5 || q.second != 6) return 52;
+    q = a;
+    if (q.first != 3) return 53;
+    int x = 7;
+    std::unique_ptr<int> u = std::make_unique<int>(9);
+    std::pair<const int, std::unique_ptr<int>> r = std::tuple<int&, std::unique_ptr<int>&&>(x, std::move(u));
+    if (r.first != 7 || *r.second != 9 || u) return 54;
+    static_assert(std::is_constructible_v<std::pair<E, int>, std::tuple<int, int>>);
+    static_assert(!std::is_convertible_v<std::tuple<int, int>, std::pair<E, int>>);
+    static_assert(!std::is_constructible_v<std::pair<int, int>, std::tuple<int>>);
+    static_assert(!std::is_constructible_v<std::pair<int, int>, std::tuple<int, std::string>>);
+    static_assert(!std::is_constructible_v<std::pair<int, int>, std::array<int, 3>>);
+    static_assert(!std::is_constructible_v<std::pair<int, int>, int>);
+    static_assert(!std::is_assignable_v<std::pair<const int, int>&, std::tuple<int, int>>);
+    static_assert(!std::is_assignable_v<std::pair<int, int>&, int>);
+    return 42;
+}

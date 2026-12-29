@@ -1,0 +1,67 @@
+#pragma once
+
+// What <flat_map> and <flat_set> share.
+
+#include "cstddef"
+#include "type_traits"
+#include "iterator"
+#include "__allocator"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/container/flat_map/sorted_unique_t
+struct sorted_unique_t { explicit sorted_unique_t() = default; };
+inline constexpr sorted_unique_t sorted_unique{};
+struct sorted_equivalent_t { explicit sorted_equivalent_t() = default; };
+inline constexpr sorted_equivalent_t sorted_equivalent{};
+
+struct __with_allocator_t { explicit __with_allocator_t() = default; };   // of a base: made with an allocator
+
+// A comparison that takes other types than the key, too.
+template<class Compare> concept __transparent = requires { typename Compare::is_transparent; };
+// What the guides take for a container, and not for an iterator or a comparison.
+template<class C> concept __container_argument = requires(C& c) { typename C::value_type; c.begin(); c.end(); c.size(); }
+    && !__allocator_argument<C>;
+
+// Where `x` belongs among the keys `c`: before each one that is not less, or after each one that `x` is not less than.
+template<class C, class K, class Compare> typename C::size_type __flat_lower(const C& c, const K& x, const Compare& comp) {
+    const auto first = c.begin();
+    typename C::size_type from = 0, n = c.size();
+    while (n > 0) {
+        const typename C::size_type half = n / 2;
+        if (comp(first[static_cast<typename C::difference_type>(from + half)], x)) {
+            from += half + 1;
+            n -= half + 1;
+        } else {
+            n = half;
+        }
+    }
+    return from;
+}
+template<class C, class K, class Compare> typename C::size_type __flat_upper(const C& c, const K& x, const Compare& comp) {
+    const auto first = c.begin();
+    typename C::size_type from = 0, n = c.size();
+    while (n > 0) {
+        const typename C::size_type half = n / 2;
+        if (!comp(x, first[static_cast<typename C::difference_type>(from + half)])) {
+            from += half + 1;
+            n -= half + 1;
+        } else {
+            n = half;
+        }
+    }
+    return from;
+}
+
+// An exception in the middle of a change leaves a container that is empty, and so in order ([container.adaptors.general]).
+template<class Flat> class __flat_guard {
+    Flat* _flat;
+public:
+    explicit __flat_guard(Flat& flat) : _flat(&flat) {}
+    __flat_guard(const __flat_guard&) = delete;
+    __flat_guard& operator=(const __flat_guard&) = delete;
+    ~__flat_guard() { if (_flat) _flat->clear(); }
+    void done() noexcept { _flat = nullptr; }
+};
+
+}  // namespace std

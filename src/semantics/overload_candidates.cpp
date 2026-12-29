@@ -520,9 +520,8 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
     for (std::size_t k = 0; k < survivors.size(); ++k) {
         const Candidate& c = survivors[k];
         user_sequences[k].resize(c.ranks.size());
-        if (c.ranks.size() != args.size() + object_offset
-            || pack_position(*c.decl) != SIZE_MAX || !c.decl->ast_node) continue;
-        for (std::size_t i = 0; i < args.size(); ++i) {
+        if (c.ranks.size() != args.size() + object_offset || !c.decl->ast_node) continue;
+        for (std::size_t i = 0; i < std::min(args.size(), pack_position(*c.decl)); ++i) {
             if (c.ranks[i + object_offset] != kRankUserConversion
                 || !args[i] || !cached_arg_types[i]) continue;
             const Node* pt = param_type_at_node(*c.decl->ast_node, static_cast<int>(i));
@@ -793,8 +792,10 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
         // (`long&&` from an `int` lvalue) binds an rvalue — the
         // temporary — so against an lvalue reference of the same rank
         // (`const long&`, also a temporary) it is the better binding.
-        // Asked only of a NON-template candidate's concrete `&&`
-        // parameter; every other shape stays "not read". Without it the
+        // Asked only of a concrete `&&` parameter, before any pack and
+        // with no template parameter in it (`f(S&&, A&&...)`: partial
+        // ordering does not compare two with packs); every other shape
+        // stays "not read". Without it the
         // two tied and the call was ambiguous (or fell to the IR
         // re-pick), where g++ picks the `&&` overload.
         const std::size_t off_t = object ? 1 : 0;
@@ -802,12 +803,10 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
         bool any_temp = false;
         for (std::size_t k = 0; k < survivors.size(); ++k) {
             const Candidate& c = survivors[k];
-            if (c.is_template || c.ranks.size() != args.size() + off_t) {
-                continue;
-            }
+            if (c.ranks.size() != args.size() + off_t) continue;
             const Node* fn = c.decl->ast_node;
-            if (!fn || pack_position(*c.decl) != SIZE_MAX) continue;
-            for (std::size_t i = 0; i < args.size(); ++i) {
+            if (!fn) continue;
+            for (std::size_t i = 0; i < std::min(args.size(), pack_position(*c.decl)); ++i) {
                 if (rvalue_arg[i] || !args[i]
                     || i >= cached_arg_types.size() || !cached_arg_types[i]) {
                     continue;
@@ -815,7 +814,8 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
                 const Node* pt = param_type_at_node(*fn, static_cast<int>(i));
                 if (!pt || pt->kind != NodeKind::ReferenceType
                     || pt->punct_id != PunctuatorId::LogicalAnd
-                    || pt->children.empty() || !is_concrete_referent(*pt)) {
+                    || pt->children.empty() || !is_concrete_referent(*pt)
+                    || (c.is_template && tree_has_dependent_name_ref(*pt))) {
                     continue;
                 }
                 const Node& at = *cached_arg_types[i];
@@ -848,20 +848,20 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
                                                : nullptr;
                 const Node* fn = td ? template_wrapped_decl(*td)
                                     : c.decl->ast_node;
-                if (!fn || pack_position(*c.decl) != SIZE_MAX) continue;
+                if (!fn) continue;
                 std::vector<int>& b = binds[k];
                 b.assign(args.size(), 0);
-                for (std::size_t i = 0; i < args.size(); ++i) {
+                for (std::size_t i = 0; i < std::min(args.size(), pack_position(*c.decl)); ++i) {
                     if (!rvalue_arg[i]) continue;
                     const Node* pt = param_type_at_node(*fn, static_cast<int>(i));
                     if (!pt) continue;
                     if (rvalue_arg[i] == 2) {
                         // A temporary-bound argument: +1 only for the
                         // `&&` the predicate read as ViaTemporary, -1
-                        // for a non-template lvalue reference.
+                        // for a concrete lvalue reference.
                         if (!temp_rref[k].empty() && temp_rref[k][i]) {
                             b[i] = 1;
-                        } else if (!td && reference_param_kind(nullptr, *pt)
+                        } else if ((!td || !tree_has_dependent_name_ref(*pt)) && reference_param_kind(td, *pt)
                                               == ReferenceParamKind::LValue) {
                             b[i] = -1;
                         }

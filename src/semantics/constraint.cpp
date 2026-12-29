@@ -2020,7 +2020,8 @@ void make_qualifying_classes(const Node& name, SymbolTable& st, const Scope* sco
             || class_instance_for_type(*q, st, scope, registry)) continue;
         NodePtr cls = deep_copy(*q);
         reduce_inferred_alias_ids(cls, st);
-        if (!cls || cls->kind != NodeKind::TemplateId) continue;
+        // `el<1, val<R>>` while `val<R>` stands for no type yet: the class for that name would be the primary template.
+        if (!cls || cls->kind != NodeKind::TemplateId || pattern_holds_alias_template(*cls)) continue;
         if (class_instance_for_layout(*cls, st)) {
             classes.made = true;
         } else {

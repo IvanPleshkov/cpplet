@@ -1,0 +1,105 @@
+// #3409: the multibyte functions, the wide streams and the rest of <cwchar> in the "C" locale. The expected text is that of
+// g++ 13 with glibc 2.39.
+#include <cwchar>
+#include <cstdio>
+#include <cerrno>
+#include <ctime>
+#include <cstring>
+
+struct Row {   // the values in the order they are written
+    template<class... A> Row(A... a) {
+        (std::printf("%d ", static_cast<int>(a)), ...);
+        std::printf("\n");
+    }
+};
+static int code() {
+    const int r = errno == EILSEQ ? 1 : errno == 0 ? 0 : 2;
+    errno = 0;
+    return r;
+}
+
+int main() {
+    std::mbstate_t st{};
+    wchar_t w = L'#';
+    char buf[16] = {};
+    Row{std::mbrtowc(&w, "a", 1, &st), w};
+    Row{std::mbrtowc(&w, "", 1, &st), w};
+    Row{std::mbrtowc(&w, "a", 0, &st), std::mbrtowc(&w, "\xe9", 1, &st), code(), w};
+    Row{std::mbrtowc(nullptr, nullptr, 0, &st), code()};
+    Row{std::wcrtomb(buf, L'a', &st), buf[0], std::wcrtomb(buf, L'\u00e9', &st), code()};
+    Row{std::wcrtomb(buf, L'\0', &st), buf[0], std::wcrtomb(nullptr, L'x', &st)};
+    Row{std::mbrlen("ab", 2, &st), std::mbrlen("", 1, &st), std::mbrlen("\xe9", 1, &st), code()};
+    st = std::mbstate_t{};
+    Row{std::mbsinit(&st) != 0, std::mbsinit(nullptr) != 0};
+    Row{std::btowc('a'), std::btowc(0xe9), std::btowc(EOF), std::btowc(0), std::wctob(L'a'), std::wctob(0xe9), std::wctob(WEOF)};
+
+    wchar_t dst[8];
+    std::wmemset(dst, L'#', 8);
+    const char* src = "hello";
+    Row{std::mbsrtowcs(dst, &src, 8, &st), src == nullptr, dst[4], dst[5], dst[6]};
+    src = "hello";
+    std::wmemset(dst, L'#', 8);
+    Row{std::mbsrtowcs(dst, &src, 3, &st), *src, dst[2], dst[3]};
+    src = "he\xe9";
+    const char* const bad = src;
+    Row{std::mbsrtowcs(dst, &src, 8, &st), src - bad, code()};
+    src = "hello";
+    Row{std::mbsrtowcs(nullptr, &src, 0, &st), src != nullptr};
+    const wchar_t* ws = L"wide";
+    char out[8];
+    std::memset(out, '#', 8);
+    Row{std::wcsrtombs(out, &ws, 8, &st), ws == nullptr, out[3], out[4], out[5]};
+    ws = L"wide";
+    std::memset(out, '#', 8);
+    Row{std::wcsrtombs(out, &ws, 2, &st), *ws, out[1], out[2]};
+    ws = L"w\u00e9";
+    const wchar_t* const wide_bad = ws;
+    Row{std::wcsrtombs(out, &ws, 8, &st), ws - wide_bad, code()};
+    ws = L"wide";
+    Row{std::wcsrtombs(nullptr, &ws, 0, &st), *ws};
+
+    wchar_t text[] = L",a,b;;cd,";
+    wchar_t* at = nullptr;
+    for (wchar_t* x = std::wcstok(text, L",;", &at); x; x = std::wcstok(nullptr, L",;", &at)) Row{*x, std::wcslen(x)};
+    Row{std::wmemcmp(L"abc", L"abd", 3) < 0, std::wmemcmp(L"abd", L"abc", 3) > 0, std::wmemcmp(L"abc", L"abd", 2)};
+    Row{std::wmemchr(ws, L'd', 4) - ws, std::wmemchr(ws, L'q', 4) == nullptr};
+
+    std::tm when{};
+    when.tm_year = 126;
+    when.tm_mon = 11;
+    when.tm_mday = 29;
+    when.tm_hour = 13;
+    when.tm_wday = 2;
+    wchar_t day[64];
+    const std::size_t n = std::wcsftime(day, 64, L"%Y-%m-%d %H:%M %A \u00e9%%", &when);
+    for (std::size_t i = 0; i < n; ++i) std::printf(day[i] < 128 ? "%c" : "<%x>", static_cast<int>(day[i]));
+    std::printf("\n");
+    Row{n, std::wcsftime(day, 5, L"%Y-%m", &when), std::wcsftime(day, 8, L"%Y-%m", &when), day[6], std::wcsftime(day, 7, L"%Y-%m", &when)};
+
+    std::FILE* f = std::tmpfile();
+    Row{std::fwide(f, 0), std::fwprintf(f, L"%d %ls\nline two\nend", 42, L"text"), std::fwide(f, 0) > 0, std::fwide(f, -1) > 0};
+    Row{std::fputws(L"!\n", f) >= 0, std::fputwc(L'z', f)};
+    std::rewind(f);
+    int v = 0;
+    wchar_t word[16];
+    Row{std::fwscanf(f, L"%d%ls", &v, word), v, std::wcslen(word)};
+    Row{std::fgetwc(f), std::ungetwc(L'Q', f), std::getwc(f)};
+    wchar_t ln[32];
+    Row{std::fgetws(ln, 32, f) == ln, std::wcslen(ln), ln[7], ln[8]};
+    Row{std::fgetws(ln, 3, f) == ln, std::wcslen(ln), ln[1]};
+    int sum = 0;
+    for (std::wint_t c; (c = std::fgetwc(f)) != WEOF;) sum = (sum * 3 + static_cast<int>(c)) % 1000;
+    Row{sum, std::feof(f) != 0, std::fgetws(ln, 3, f) == nullptr};
+    std::fclose(f);
+
+    // A stream of bytes takes no wide characters, and the other way round.
+    f = std::tmpfile();
+    std::fputs("x", f);
+    Row{std::fwide(f, 0) < 0, std::fwide(f, 1) < 0, std::fwprintf(f, L"abc"), std::fputws(L"abc", f)};
+    std::fclose(f);
+    f = std::tmpfile();
+    std::fputws(L"x", f);
+    Row{std::fprintf(f, "abc"), std::fputs("a", f)};
+    std::fclose(f);
+    return 42;
+}

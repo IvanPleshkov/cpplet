@@ -1,0 +1,101 @@
+// <mdspan> of C++23: extents, the three layouts, the accessor, the deduction guides and the conversions
+// ([mdspan.extents], [mdspan.layout], [mdspan.mdspan]).
+#include <array>
+#include <mdspan>
+#include <numeric>
+#include <span>
+#include <type_traits>
+#include <vector>
+using std::dynamic_extent, std::extents, std::dextents, std::is_same_v;
+template<class A, class B> constexpr bool converts = std::is_convertible_v<A, B>;
+
+constexpr int trace(std::mdspan<const int, extents<int, 3, 3>> m) {
+    int n = 0;
+    for (int i = 0; i < 3; ++i) n += m[i, i];
+    return n;
+}
+constexpr int table[] = {1, 2, 3, 4, 5, 6, 7, 8, 9};
+static_assert(trace(std::mdspan<const int, extents<int, 3, 3>>(table)) == 15);
+
+// An accessor of the program: every element twice as large.
+struct doubled {
+    using offset_policy = doubled;
+    using element_type = const int;
+    using reference = int;
+    using data_handle_type = const int*;
+    reference access(data_handle_type p, std::size_t i) const { return 2 * p[i]; }
+    data_handle_type offset(data_handle_type p, std::size_t i) const { return p + i; }
+};
+template<class T, class E, class L, class A>
+long sum(std::mdspan<T, E, L, A> m) {
+    long n = 0;
+    if constexpr (m.rank() == 1) { for (typename E::index_type i = 0; i < m.extent(0); ++i) n = n * 3 + m[i]; }
+    else for (typename E::index_type i = 0; i < m.extent(0); ++i)
+        for (typename E::index_type j = 0; j < m.extent(1); ++j) n = n * 3 + m[i, j];
+    return n;
+}
+
+int main() {
+    using E = extents<int, 2, dynamic_extent, 4>;
+    static_assert(E::rank() == 3 && E::rank_dynamic() == 1 && E::static_extent(0) == 2 && E::static_extent(1) == dynamic_extent);
+    static_assert(is_same_v<dextents<int, 2>, extents<int, dynamic_extent, dynamic_extent>> && is_same_v<E::size_type, unsigned>);
+    constexpr E e(3);
+    static_assert(e.extent(0) == 2 && e.extent(1) == 3 && e.extent(2) == 4 && E(2, 3, 4) == e && E(std::array{3}) == e && E().extent(1) == 0);
+    static_assert(e == dextents<long, 3>(2, 3, 4) && e != dextents<long, 3>(2, 3, 5) && e != dextents<long, 2>(2, 3));
+    static_assert(converts<extents<int, 2, 3>, dextents<int, 2>> && !converts<dextents<int, 2>, extents<int, 2, 3>>);
+    static_assert(std::is_constructible_v<extents<int, 2, 3>, dextents<int, 2>> && !std::is_constructible_v<extents<int, 2, 3>, extents<int, 2, 4>>);
+    static_assert(converts<extents<int, 2>, extents<long long, 2>> && !converts<extents<long long, 2>, extents<int, 2>>);
+    static_assert(!std::is_constructible_v<E, int, int> && !converts<int, dextents<int, 1>> && converts<std::array<int, 1>, dextents<int, 1>>);
+    static_assert(is_same_v<decltype(extents(2, 3)), dextents<std::size_t, 2>>);
+
+    // Layouts
+    std::layout_left::mapping<E> left(e);
+    std::layout_right::mapping<E> right(e);
+    if (left(1, 2, 3) != 1 + 2 * 2 + 3 * 6 || right(1, 2, 3) != 1 * 12 + 2 * 4 + 3) return 50;
+    if (left.stride(2) != 6 || right.stride(0) != 12 || right.stride(2) != 1 || left.required_span_size() != 24) return 51;
+    std::layout_stride::mapping<E> steps(e, std::array{1, 8, 2}), from_left(left);
+    if (steps(1, 2, 3) != 1 + 16 + 6 || steps.required_span_size() != 1 + 1 + 16 + 6 || !steps.is_exhaustive()) return 52;
+    if (from_left != left || from_left == right || !from_left.is_exhaustive() || from_left.strides() != std::array{1, 2, 6}) return 53;
+    if (std::layout_stride::mapping<E>(e, std::array{1, 9, 2}).is_exhaustive() || std::layout_stride::mapping<E>(e, std::array{12, 4, 1}) != right) return 54;
+    if (std::layout_stride::mapping<E>().required_span_size() != 0 || left != std::layout_left::mapping<dextents<int, 3>>(dextents<int, 3>(2, 3, 4))) return 55;
+    static_assert(converts<std::layout_left::mapping<extents<int, 3>>, std::layout_right::mapping<extents<int, 3>>>);
+    static_assert(!std::is_constructible_v<std::layout_left::mapping<E>, std::layout_right::mapping<E>>);
+    static_assert(std::is_constructible_v<std::layout_stride::mapping<E>, std::layout_left::mapping<E>> && !converts<std::layout_stride::mapping<E>, std::layout_left::mapping<E>>);
+    static_assert(decltype(left)::is_always_exhaustive() && !decltype(steps)::is_always_exhaustive());
+
+    // mdspan
+    std::vector<int> v(24);
+    std::iota(v.begin(), v.end(), 0);
+    std::mdspan m(v.data(), 4, 6);
+    static_assert(is_same_v<decltype(m), std::mdspan<int, dextents<std::size_t, 2>>> && is_same_v<decltype(m[1, 2]), int&>);
+    if (m[2, 3] != 15 || m[std::array{3, 5}] != 23 || m.size() != 24 || m.empty() || m.stride(0) != 6 || m.data_handle() != v.data()) return 56;
+    int at[2] = {1, 1};
+    if (m[std::span<int, 2>(at)] != 7) return 57;
+    std::mdspan columns(v.data(), std::layout_left::mapping<dextents<int, 2>>(dextents<int, 2>(4, 6)));
+    static_assert(is_same_v<decltype(columns), std::mdspan<int, dextents<int, 2>, std::layout_left>>);
+    if (columns[2, 3] != 14 || !columns.is_exhaustive()) return 58;
+    std::mdspan every_second(v.data(), std::layout_stride::mapping<extents<int, 3, 2>>(extents<int, 3, 2>(), std::array{8, 2}));
+    if (every_second[2, 1] != 18 || every_second.is_exhaustive() || sum(every_second) != ((((0 * 3 + 2) * 3 + 8) * 3 + 10) * 3 + 16) * 3 + 18) return 59;
+    int row[3] = {1, 2, 3};
+    std::mdspan c(row);
+    static_assert(is_same_v<decltype(c), std::mdspan<int, extents<std::size_t, 3>>> && c.static_extent(0) == 3);
+    static_assert(is_same_v<decltype(std::mdspan(row, std::array{1, 3})), std::mdspan<int, dextents<std::size_t, 2>>>);
+    static_assert(is_same_v<decltype(std::mdspan(row, extents<int, 3>())), std::mdspan<int, extents<int, 3>>>);
+    int* p = row;
+    std::mdspan zero(p);
+    static_assert(zero.rank() == 0 && is_same_v<decltype(zero), std::mdspan<int, extents<std::size_t>>>);
+    if (zero[std::array<int, 0>{}] != 1 || zero.size() != 1 || sum(c) != 18) return 60;
+    std::mdspan twice(static_cast<const int*>(row), std::layout_right::mapping<extents<int, 3>>(), doubled());
+    static_assert(is_same_v<decltype(twice)::reference, int> && is_same_v<decltype(twice)::value_type, int>);
+    if (sum(twice) != 36) return 61;
+    std::mdspan<const int, dextents<std::size_t, 1>> readable = c;
+    static_assert(!std::is_constructible_v<decltype(c), decltype(readable)> && !converts<std::mdspan<int, dextents<int, 1>>, decltype(c)>);
+    if (sum(readable) != 18) return 62;
+    std::mdspan<int, dextents<int, 2>> none, some(row, 1, 3);
+    if (!none.empty() || none.data_handle() != nullptr || none.extent(1) != 0) return 63;
+    swap(none, some);
+    if (!some.empty() || none[0, 2] != 3) return 64;
+    static_assert(sizeof(std::mdspan<int, extents<int, 3, 3>>) == sizeof(int*) && std::is_trivially_copyable_v<decltype(m)>);
+    static_assert(!std::is_default_constructible_v<std::mdspan<int, extents<int, 3>>>);
+    return 42;
+}

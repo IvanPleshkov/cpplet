@@ -1,0 +1,65 @@
+// The streams over memory of the program ([span.streams]): they read and write the characters of a std::span.
+#include <cstdio>
+#include <iomanip>
+#include <spanstream>
+#include <string>
+#include <string_view>
+#include <vector>
+int main() {
+    char text[] = "12 abc 3.5";
+    std::ispanstream in(std::span<char>(text, 10));
+    int n = 0;
+    std::string word;
+    double d = 0;
+    in >> n >> word >> d;
+    if (n != 12 || word != "abc" || d != 3.5 || !in.eof()) return 50;
+    if (in.span().size() != 10 || in.span().data() != text) return 51;
+    in.clear();
+    in.seekg(3);
+    if (!(in >> word) || word != "abc" || in.tellg() != 6) return 52;
+
+    char out[16];
+    std::ospanstream os(out);
+    os << "x=" << 42 << std::setw(4) << 7;
+    if (std::string_view(os.span().data(), os.span().size()) != "x=42   7" || os.span().data() != out || os.tellp() != 8) return 53;
+    os << "0123456789";
+    if (os || os.span().size() != 16 || std::string_view(out, 16) != "x=42   701234567") return 54;
+    os.clear();
+    os.seekp(2);
+    os << "9";
+    if (os.span().size() != 3 || out[2] != '9' || out[3] != '2') return 55;
+
+    std::vector<char> buffer(8, '.');
+    std::spanstream both(buffer);
+    both << "5 6";
+    int a = 0, b = 0;
+    both >> a >> b;
+    if (a != 5 || b != 6) return 56;
+    if (both.span().size() != 3) return 57;
+
+    std::ispanstream view(std::string_view("7 8"));
+    std::ispanstream moved(std::move(view));
+    if (!(moved >> a >> b) || a != 7 || b != 8) return 58;
+    moved.span(std::string_view("9"));
+    moved.clear();
+    if (!(moved >> a) || a != 9) return 59;
+    char one[4] = {'1', ' ', '2', ' '}, two[2] = {'3', ' '};
+    std::ispanstream x{std::span<char>(one)}, y{std::span<char>(two)};
+    x >> a;
+    swap(x, y);
+    x >> a;
+    y >> b;
+    if (a != 3 || b != 2) return 60;
+    x = std::move(y);
+    if (x.span().data() != one) return 61;
+
+    std::spanbuf sb(std::span<char>(out), std::ios_base::out | std::ios_base::ate);
+    if (sb.span().size() != 16 || sb.sputc('z') != EOF) return 62;
+    std::spanbuf ro(std::span<char>(text, 2), std::ios_base::in);
+    if (ro.sgetc() != '1' || ro.sputc('q') != EOF || ro.span().size() != 2 || ro.pubseekoff(0, std::ios_base::end, std::ios_base::in) != 2) return 63;
+    wchar_t wide[8];
+    std::wospanstream ws(wide);
+    ws << L"w" << 1;
+    if (ws.span().size() != 2 || wide[1] != L'1') return 64;
+    return 42;
+}

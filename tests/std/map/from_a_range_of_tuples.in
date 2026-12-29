@@ -1,0 +1,36 @@
+// #3465: std::map and std::unordered_map of what std::views::zip and std::views::enumerate give; insert of what a pair is made of.
+#include <map>
+#include <unordered_map>
+#include <ranges>
+#include <vector>
+#include <string>
+#include <tuple>
+#include <array>
+struct Named : std::pair<int, std::string> { using pair::pair; };
+struct Gives { operator std::pair<const int, std::string>() const { return {9, "nine"}; } };
+int main() {
+    std::vector<int> a{1, 2, 3};
+    std::vector<std::string> b{"x", "y", "z"};
+    auto m = std::views::zip(a, b) | std::ranges::to<std::map>();
+    static_assert(std::is_same_v<decltype(m), std::map<int, std::string>>);
+    if (m.size() != 3 || m[2] != "y" || b[1] != "y") return 50;
+    auto u = std::views::zip(a, b) | std::ranges::to<std::unordered_map>();
+    static_assert(std::is_same_v<decltype(u), std::unordered_map<int, std::string>>);
+    if (u.size() != 3 || u.at(3) != "z") return 51;
+    std::multimap<int, std::string> mm(std::from_range, std::views::zip(a, b));
+    if (mm.size() != 3 || mm.begin()->second != "x") return 52;
+    m.insert(std::tuple(7, "seven"));
+    m.insert(Named(8, "eight"));
+    m.insert(Gives());
+    m.insert(std::pair<short, const char*>(10, "ten"));
+    if (m.size() != 7 || m[7] != "seven" || m[8] != "eight" || m[9] != "nine" || m[10] != "ten") return 53;
+    mm.insert(Gives());
+    mm.insert(std::tuple(1, "xx"));
+    if (mm.size() != 5 || mm.count(1) != 2 || mm.rbegin()->second != "nine") return 54;
+    auto e = std::views::enumerate(b) | std::ranges::to<std::map>();
+    static_assert(std::is_same_v<decltype(e), std::map<std::ptrdiff_t, std::string>>);
+    if (e[2] != "z") return 55;
+    std::map<int, std::string> k = std::views::zip(a, b) | std::views::drop(1) | std::ranges::to<std::map<int, std::string>>();
+    if (k.size() != 2 || k.begin()->first != 2) return 56;
+    return 42;
+}

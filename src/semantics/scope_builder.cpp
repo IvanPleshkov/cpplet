@@ -4484,6 +4484,9 @@ bool alias_targets_equal_modulo_defaults(const Node& a, const Node& b,
     return ca && cb && types_equal(*ca, *cb);
 }
 
+std::vector<NodePtr> take_type_constraints(SymbolTable& st, Node& params_mut, const Node* written_head, Scope* parent);
+NodePtr put_type_constraints_first(std::vector<NodePtr> head_atoms, Node* clause);
+
 // `concept Name = <constraint-Expr> ;` → register a Declaration of
 // DeclKind::Concept under `Name` in `current`. The constraint
 // expression itself is left as a borrowed pointer for the picker's
@@ -4508,6 +4511,17 @@ void register_deduction_guide(SymbolTable& st, const Node& dg, Scope* parent) {
     if (head.kind != NodeKind::NameRef) return;
     if (head.text.empty()) return;
     if (!parent) return;
+    // `template<C T> S(T) -> S<T>;` is constrained by `C<T>`, as a template of a function is.
+    if (tpl_params.kind == NodeKind::TemplateParamList) {
+        Node& guide = const_cast<Node&>(dg);
+        const auto clause = std::find_if(guide.children.begin(), guide.children.end(), [](const NodePtr& c) {
+            return c && c->kind == NodeKind::RequiresClause; });
+        Node* const written = clause != guide.children.end() ? clause->get() : nullptr;
+        std::vector<NodePtr> atoms = take_type_constraints(
+            st, *guide.children[0], written && !written->children.empty() ? written->children[0].get() : nullptr, parent);
+        if (!atoms.empty())
+            if (NodePtr made = put_type_constraints_first(std::move(atoms), written)) guide.children.push_back(std::move(made));
+    }
     // Build a TemplateParams scope under `parent` so the guide's
     // `T` / `U` references inside its ArgList and result TemplateId
     // resolve to `TemplateParam` Declarations. Without this,
@@ -5286,47 +5300,34 @@ void rename_parameters_named_in_defaults(const Node& td, const Node& primary, Sc
     }
 }
 
-void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
-    if (td.children.size() < 2) return;
-
-    // 1. TemplateParams scope, child of `parent`, holding the params.
-    Scope* tparam_scope = st.make_scope(ScopeKind::TemplateParams, parent, &td);
-    st.bind_node_scope(&td, tparam_scope);
-    const OpenTemplateHead open_head(tparam_scope);
-
-    // Reclassify type-constrained params before walking. The parser
-    // can't disambiguate `template<C T>` (type-constrained: C is a
-    // concept) from `template<MyAlias N>` (non-type with type-alias),
-    // so it defaults to `TemplateNonTypeParam(NameRef C, NameRef T)`.
-    // Now that we have lookup, we can decide: if the first NameRef
-    // resolves to a `DeclKind::Concept` in the enclosing scope, the
-    // shape is a type-constrained type parameter. Mutate the AST
-    // node in place to a `TemplateTypeParam` with just the name —
-    // and, because that reshape erases the type-constraint from the
-    // parameter, its `C<T>` contribution is written back INTO the
-    // tree as the head `requires` clause (`head_atoms`, below), the
-    // same desugaring abbreviated_templates.cpp gives `f(C auto)`.
-    // #2715 #2718 — it used to live only on the Declaration built
-    // here (`synthesized_constraint`), so every OTHER consumer of the
-    // template's AST saw an unconstrained parameter: a class partial
-    // specialisation (which returns before that store and is matched
-    // by its head clause) and a member template of a class template
-    // (whose instance member is re-registered from the reshaped copy).
-    // A constrained-placeholder NTTP (`template<C auto V>`) keeps its
-    // placeholder (deduction reads it), so its `C<decltype(V)>` atom is
-    // re-synthesised on every registration of the tree; it joins the
-    // head clause only when that clause does not already carry it.
-    // Nothing is deep-copied into a Declaration: a copy lives outside
-    // the tree resolve_names walks, so its `T` is never marked
-    // dependent and a non-concept atom (`sizeof(T) >= 8`) evaluated
-    // from it falls open (the round-1 #2715 review).
+// Reclassify type-constrained params before walking. The parser
+// can't disambiguate `template<C T>` (type-constrained: C is a
+// concept) from `template<MyAlias N>` (non-type with type-alias),
+// so it defaults to `TemplateNonTypeParam(NameRef C, NameRef T)`.
+// Now that we have lookup, we can decide: if the first NameRef
+// resolves to a `DeclKind::Concept` in the enclosing scope, the
+// shape is a type-constrained type parameter. Mutate the AST
+// node in place to a `TemplateTypeParam` with just the name —
+// and, because that reshape erases the type-constraint from the
+// parameter, its `C<T>` contribution is written back INTO the
+// tree as the head `requires` clause (`head_atoms`, below), the
+// same desugaring abbreviated_templates.cpp gives `f(C auto)`.
+// #2715 #2718 — it used to live only on the Declaration built
+// here (`synthesized_constraint`), so every OTHER consumer of the
+// template's AST saw an unconstrained parameter: a class partial
+// specialisation (which returns before that store and is matched
+// by its head clause) and a member template of a class template
+// (whose instance member is re-registered from the reshaped copy).
+// A constrained-placeholder NTTP (`template<C auto V>`) keeps its
+// placeholder (deduction reads it), so its `C<decltype(V)>` atom is
+// re-synthesised on every registration of the tree; it joins the
+// head clause only when that clause does not already carry it.
+// Nothing is deep-copied into a Declaration: a copy lives outside
+// the tree resolve_names walks, so its `T` is never marked
+// dependent and a non-concept atom (`sizeof(T) >= 8`) evaluated
+// from it falls open (the round-1 #2715 review).
+std::vector<NodePtr> take_type_constraints(SymbolTable& st, Node& params_mut, const Node* written_head, Scope* parent) {
     std::vector<NodePtr> head_atoms;
-    const Node* written_head =
-        (td.children.size() >= 3 && td.children[1]
-         && td.children[1]->kind == NodeKind::RequiresClause
-         && !td.children[1]->children.empty())
-        ? td.children[1]->children[0].get() : nullptr;
-    Node& params_mut = const_cast<Node&>(*td.children[0]);
     if (params_mut.kind == NodeKind::TemplateParamList) {
         for (auto& p : params_mut.children) {
             if (p->kind != NodeKind::TemplateNonTypeParam) continue;
@@ -5442,34 +5443,51 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
             if (default_owned) p->children.push_back(std::move(default_owned));
         }
     }
-    // The type-constraints come first in the associated constraints,
-    // then the written head clause ([temp.constr.decl]/3.1-3.2); the
-    // trailing clause stays on the declarator (see the wiring below).
+    return head_atoms;
+}
+
+// The type-constraints come first in the associated constraints, then the written head clause
+// ([temp.constr.decl]/3.1-3.2); the trailing clause stays on the declarator. `clause` is the written one or null;
+// a new one is returned where there was none.
+NodePtr put_type_constraints_first(std::vector<NodePtr> head_atoms, Node* clause) {
+    NodePtr combined = std::move(head_atoms.front());
+    for (std::size_t k = 1; k < head_atoms.size(); ++k)
+        combined = synth_logical_and(std::move(combined), std::move(head_atoms[k]));
+    if (clause && !clause->children.empty() && clause->children[0]) {
+        clause->children[0] = synth_logical_and(std::move(combined), std::move(clause->children[0]));
+        return nullptr;
+    }
+    if (clause) {
+        clause->children.clear();
+        clause->children.push_back(std::move(combined));
+        return nullptr;
+    }
+    auto rc = std::make_unique<Node>();
+    rc->kind = NodeKind::RequiresClause;
+    rc->start_loc = combined->start_loc;
+    rc->end_loc = combined->end_loc;
+    rc->children.push_back(std::move(combined));
+    return rc;
+}
+
+void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
+    if (td.children.size() < 2) return;
+
+    // 1. TemplateParams scope, child of `parent`, holding the params.
+    Scope* tparam_scope = st.make_scope(ScopeKind::TemplateParams, parent, &td);
+    st.bind_node_scope(&td, tparam_scope);
+    const OpenTemplateHead open_head(tparam_scope);
+
+    // `template<C T>` constrains a type (see `take_type_constraints`).
+    Node& td_mut = const_cast<Node&>(td);
+    Node* const written_clause = td.children.size() >= 3 && td.children[1] && td.children[1]->kind == NodeKind::RequiresClause
+        ? td.children[1].get() : nullptr;
+    std::vector<NodePtr> head_atoms = take_type_constraints(
+        st, *td_mut.children[0], written_clause && !written_clause->children.empty() ? written_clause->children[0].get() : nullptr,
+        parent);
     if (!head_atoms.empty()) {
-        NodePtr combined = std::move(head_atoms.front());
-        for (std::size_t k = 1; k < head_atoms.size(); ++k) {
-            combined = synth_logical_and(std::move(combined),
-                                         std::move(head_atoms[k]));
-        }
-        Node& td_mut = const_cast<Node&>(td);
-        if (td_mut.children.size() >= 3 && td_mut.children[1]
-            && td_mut.children[1]->kind == NodeKind::RequiresClause) {
-            Node& rc = *td_mut.children[1];
-            if (!rc.children.empty() && rc.children[0]) {
-                rc.children[0] = synth_logical_and(std::move(combined),
-                                                   std::move(rc.children[0]));
-            } else {
-                rc.children.clear();
-                rc.children.push_back(std::move(combined));
-            }
-        } else {
-            auto rc = std::make_unique<Node>();
-            rc->kind = NodeKind::RequiresClause;
-            rc->start_loc = combined->start_loc;
-            rc->end_loc = combined->end_loc;
-            rc->children.push_back(std::move(combined));
-            td_mut.children.insert(td_mut.children.begin() + 1, std::move(rc));
-        }
+        if (NodePtr clause = put_type_constraints_first(std::move(head_atoms), written_clause))
+            td_mut.children.insert(td_mut.children.begin() + 1, std::move(clause));
     }
 
     const Node& params = *td.children[0];

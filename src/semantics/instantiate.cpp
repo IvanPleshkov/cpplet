@@ -955,6 +955,16 @@ static long operands_in(const Node& n) {
     return count;
 }
 
+// The value of the substituted condition of `explicit(c)`, null while it is not known.
+static std::optional<bool> explicit_condition_value(const Node& condition, SymbolTable& st, const Scope* scope) {
+    const Node* expression = &condition;
+    while ((expression->kind == NodeKind::ParenExpr || expression->kind == NodeKind::ParenGroup)
+           && expression->children.size() == 1 && expression->children[0])
+        expression = expression->children[0].get();
+    const ConstraintResult value = evaluate_constraint(*expression, {}, {}, st, scope);
+    return value.undecided ? condition_with_all_templates(*expression, st, scope) : std::optional<bool>(value.satisfied);
+}
+
 bool refold_waiting_instances(SymbolTable& st, InstanceRegistry& registry, Diagnostics& diagnostics, bool* decided) {
     if (!registry.root_ast()) return false;
     const ClassInstancesForLayout sizes(registry, diagnostics);
@@ -962,7 +972,14 @@ bool refold_waiting_instances(SymbolTable& st, InstanceRegistry& registry, Diagn
     bool waiting = false;
     for (std::size_t i = 0; i < registry.entries().size(); ++i) {
         Instance* const inst = registry.entries()[i].get();
-        if (!inst || inst->pruned || !inst->tree || !inst->awaits_variable_pick) continue;
+        if (!inst || inst->pruned || !inst->tree) continue;
+        if (inst->explicit_condition && inst->decl) {
+            if (const auto is = explicit_condition_value(*inst->explicit_condition, st, inst->decl->owning_scope)) {
+                inst->decl->is_explicit = *is;
+                inst->explicit_condition = nullptr;
+            }
+        }
+        if (!inst->awaits_variable_pick) continue;
         const long no_verdict = semantics::variable_picks_without_a_verdict();
         const long no_type = semantics::arguments_without_a_type();
         const long operands = operands_in(*inst->tree);
@@ -1198,7 +1215,7 @@ static bool holds_packs_of_two_lengths(const Node& n) {
 // and after materialization; the primary's conservative bit is not final.
 bool template_specialization_is_explicit(const Node& td, bool written_explicit,
         const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
-        SymbolTable& st, const Scope* scope, bool* undecided) {
+        SymbolTable& st, const Scope* scope, bool* undecided, NodePtr* waiting) {
     const auto& ti = st.target_info();
     if (!written_explicit) return false;
     for (const auto& child : td.children) {
@@ -1215,16 +1232,10 @@ bool template_specialization_is_explicit(const Node& td, bool written_explicit,
                 // specialization ([temp.variadic]/8), and nothing to wait for.
                 if (holds_packs_of_two_lengths(*result.tree)) return true;
                 if (semantics::explicit_condition_is_false(*result.tree, ti)) return false;
-                const Node* expression = result.tree.get();
-                while ((expression->kind == NodeKind::ParenExpr
-                        || expression->kind == NodeKind::ParenGroup)
-                       && expression->children.size() == 1 && expression->children[0])
-                    expression = expression->children[0].get();
-                auto value = evaluate_constraint(*expression, {}, {}, st, scope);
-                if (value.undecided)
-                    if (const auto v = condition_with_all_templates(*expression, st, scope)) value = {*v, nullptr};
-                if (value.undecided && undecided) *undecided = true;
-                if (!value.undecided && !value.satisfied) return false;
+                const std::optional<bool> value = explicit_condition_value(*result.tree, st, scope);
+                if (value == false) return false;
+                if (!value && undecided) *undecided = true;
+                if (!value && waiting) *waiting = std::move(result.tree);
             }
         }
     }

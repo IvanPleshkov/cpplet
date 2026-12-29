@@ -1,0 +1,29 @@
+// #3465: the deduction guides of std::flat_set and std::flat_multiset, those from a range among them ([flat.set.defn]).
+#include <flat_set>
+#include <deque>
+#include <functional>
+#include <ranges>
+template<class A, class B> constexpr bool same = std::is_same_v<A, B>;
+int main() {
+    std::vector<int> v{9, 7, 8, 7, 1};
+    std::flat_set a(std::from_range, v);
+    static_assert(same<decltype(a), std::flat_set<int>>);
+    std::flat_set b(v);
+    static_assert(same<decltype(b), std::flat_set<int>>);
+    std::flat_set c(v.begin(), v.end(), std::greater<int>());
+    static_assert(same<decltype(c), std::flat_set<int, std::greater<int>>>);
+    std::flat_set d(std::sorted_unique, std::deque<int>{1, 2});
+    static_assert(same<decltype(d), std::flat_set<int, std::less<int>, std::deque<int>>>);
+    std::flat_set e{3, 2, 1};
+    static_assert(same<decltype(e), std::flat_set<int>>);
+    if (a != b || a.size() != 4 || *c.begin() != 9 || d.size() != 2 || *e.begin() != 1) return 50;
+    std::flat_multiset f(std::from_range, v, std::greater<int>());
+    static_assert(same<decltype(f), std::flat_multiset<int, std::greater<int>>>);
+    std::flat_multiset g(v, std::allocator<int>());
+    static_assert(same<decltype(g), std::flat_multiset<int>>);
+    if (f.size() != 5 || *f.begin() != 9 || g.count(7) != 2) return 51;
+    auto h = v | std::views::transform([](int x) { return x / 2L; }) | std::ranges::to<std::flat_set>();
+    static_assert(same<decltype(h), std::flat_set<long>>);
+    if (h.size() != 3 || *h.rbegin() != 4) return 52;
+    return 42;
+}

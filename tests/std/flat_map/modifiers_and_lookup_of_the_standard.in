@@ -1,0 +1,34 @@
+// #3465: std::flat_map ([flat.map]): element access, modifiers, lookup, its iterators.
+#include <flat_map>
+#include <memory>
+#include <string>
+#include <string_view>
+int main() {
+    std::flat_map<std::string, int> m{{"b", 2}, {"a", 1}, {"b", 3}};
+    if (m.size() != 2 || m["a"] != 1 || m.at("b") != 2) return 50;
+    m["c"] = 7;
+    if (m.keys().size() != 3 || m.values()[2] != 7 || m.begin()->first != "a" || m.begin()->second != 1) return 51;
+    m.begin()->second = 10;
+    for (auto [k, v] : m) v += 1;
+    if (m["a"] != 11 || m["c"] != 8) return 52;
+    if (m.insert({"a", 5}).second || !m.emplace("0", 4).second || m.begin()->second != 4) return 53;
+    if (m.insert_or_assign("a", 6).second || m["a"] != 6 || m.try_emplace("a", 1).second) return 54;
+    if (m.erase("0") != 1 || m.find("0") != m.end() || m.find("b")->second != 3) return 55;
+    try {
+        (void)m.at("zz");
+        return 56;
+    } catch (const std::out_of_range&) {
+    }
+    const auto& cm = m;
+    std::flat_map<std::string, int>::const_iterator ci = m.begin();
+    if (ci != cm.begin() || cm.at("a") != 6 || cm.end() - ci != 3 || !(ci < cm.end()) || (ci + 1)->first != "b") return 57;
+    std::flat_map<std::string, int, std::less<>> t{{"x", 1}, {"y", 2}};
+    if (!t.contains(std::string_view("x")) || t.find("y")->second != 2 || t.count("q") != 0 || t[std::string_view("w")] != 0) return 58;
+    std::flat_map<int, std::unique_ptr<int>> own;
+    own.emplace(2, std::make_unique<int>(20));
+    own[1] = std::make_unique<int>(10);
+    if (*own.at(1) + *own.at(2) != 30) return 59;
+    std::flat_map<int, std::unique_ptr<int>> moved = std::move(own);
+    if (!own.empty() || moved.size() != 2 || moved.erase(moved.begin())->first != 2) return 60;
+    return 42;
+}

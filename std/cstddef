@@ -2,6 +2,8 @@
 
 // https://en.cppreference.com/w/cpp/header/cstddef
 
+#include "version"  // [version.syn]/2: the headers define their macros, too; most of them include this one
+
 namespace std {
 
 // The target's typedef choices (#2300, design §3.2), as GCC's <stddef.h>

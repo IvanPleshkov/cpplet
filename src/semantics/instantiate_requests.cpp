@@ -2338,6 +2338,12 @@ bool request_class_instance(const Node& tid, SymbolTable& st) {
         || !args_are_concrete(*tid.children[1])) {
         return false;
     }
+    // `el<1, val<R>>` while `val<R>` stands for no type yet: the class for that name would be the primary template.
+    if (pattern_holds_alias_template(*tid.children[1])) {
+        NodePtr read = deep_copy(*tid.children[1]);
+        reduce_inferred_alias_ids(read, st);
+        if (!read || pattern_holds_alias_template(*read)) return false;
+    }
     const Node& head = *tid.children[0];
     const Declaration* hd = head.resolved_decl;
     if (!hd && head.kind == NodeKind::QualifiedName

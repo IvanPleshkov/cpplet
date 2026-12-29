@@ -69,6 +69,9 @@ bool is_undeduced_class(const Node& type, const Scope* scope);
 // are what `W<T> mk(T&&)` gives for a variable declared `auto` or `std::pair` whose initializer is waited for.
 bool has_undeduced_argument(const Node& type, const Scope* scope);
 
+// Does `n`, a type without template parameters, hold a `C<A>::name` where the class `C<A>` provably has no `name`?
+bool holds_missing_member(const Node& n, SymbolTable& st, const Scope* scope);
+
 // The object, the cast or the `new` expression `n` names a class template no class of which is
 // deduced ([dcl.type.class.deduct]/2); `why` says it. False: one is, or not all is known.
 bool class_provably_not_deduced(SymbolTable& st, const Node& n, const Scope* scope, std::string& why);

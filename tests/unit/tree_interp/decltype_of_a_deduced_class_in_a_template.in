@@ -1,0 +1,28 @@
+// #3465: `id<decltype(V(r))>` in a template, where the arguments of `V` are deduced in the instance: the return
+// type `auto` of the template named the class template itself, `id<V>`.
+template<class T> struct al {};
+template<class T, class A = al<T>> struct V { T v{}; V() {} V(T x) : v(x) {} };
+template<class T> struct id { using type = T; };
+template<class A, class B> constexpr bool same = false;
+template<class A> constexpr bool same<A, A> = true;
+template<class R> auto make(R r) { return id<decltype(V(r))>(); }
+template<class R> auto made(R r) { return id<V<R>>(); }
+template<class R> id<decltype(V(R()))> mk(R) { return {}; }
+template<class R> auto value(R r) { return V(r); }
+template<class R> auto through(R r) { id<decltype(V(r))> x; return x; }
+template<template<class...> class C, class R> auto of(R r) { return id<decltype(C(r))>(); }
+int main() {
+    static_assert(same<decltype(id<decltype(V(1))>()), id<V<int>>>);
+    static_assert(same<decltype(make(1)), id<V<int>>>);
+    static_assert(same<decltype(made(1)), id<V<int>>>);
+    static_assert(same<decltype(mk(1)), id<V<int>>>);
+    static_assert(same<decltype(through(1l)), id<V<long>>>);
+    static_assert(same<decltype(of<V>(2.5)), id<V<double>>>);
+    auto a = make(1);
+    static_assert(same<decltype(a), id<V<int>>>);
+    static_assert(same<decltype(a)::type, V<int>>);
+    decltype(a)::type b(41);
+    auto c = value(1);
+    static_assert(same<decltype(c), V<int>>);
+    return b.v + c.v;
+}

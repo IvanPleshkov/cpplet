@@ -2,6 +2,7 @@
 // specializations of members.
 // The other files of the subject: docs/maps/resolve.md.
 
+#include "semantics/apply_ctad.h"
 #include "semantics/instantiate_internal.h"
 #include "semantics/types_over_calls.h"
 
@@ -1346,6 +1347,18 @@ Instance* materialize_one(const Node& template_decl,
             if (spec_pick_wait || argument_wait->may_wait) return nullptr;
         }
     }
+    // `common_type<long, iterator_traits<It>::difference_type>`, read while the constraint that chooses another type had
+    // no answer: there is no such type, and no such class. (Its own `decay_t` of it would ask for the next one, for ever.)
+    const auto missing = [&](const Node* arg) {
+        if (!arg || (arg->kind != NodeKind::QualifiedName && arg->kind != NodeKind::TemplateId)) return false;
+        const NodePtr type = template_id_names_alias_template(*arg) && args_are_concrete(*arg) ? try_reduce_alias_template_id(*arg, st)
+                                                                                               : nullptr;
+        return semantics::holds_missing_member(type ? *type : *arg, st, &st.root());
+    };
+    if (std::any_of(mapping.begin(), mapping.end(), [&](const auto& bound) { return missing(bound.second); })
+        || std::any_of(pack_mapping.begin(), pack_mapping.end(), [&](const auto& bound) {
+               return std::any_of(bound.second.begin(), bound.second.end(), missing);
+           })) return nullptr;
     // `Kind<conditional_t<(g(1) < 0), int*, A>>` before the call has a value: read on a guess, the key would be that
     // of another class.
     const long read_on_a_guess = undecided_alias_pick_count();
@@ -2493,7 +2506,7 @@ Instance* materialize_one(const Node& template_decl,
     if (inst->decl && inst->decl->specialization_of) {
         inst->decl->is_explicit = template_specialization_is_explicit(template_decl,
             inst->decl->specialization_of->is_explicit, effective_mapping,
-            combined_pack, st, inst->decl->owning_scope);
+            combined_pack, st, inst->decl->owning_scope, nullptr, &inst->explicit_condition);
     }
 
     // [dcl.constexpr]/1, [temp.spec.general] — likewise a specialisation

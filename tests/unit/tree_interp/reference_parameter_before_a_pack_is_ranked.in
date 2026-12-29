@@ -1,0 +1,38 @@
+// #3465: `f(const S&, A&&...)` and `f(S&&, A&&...)` called with what converts to `S`: the temporary binds the rvalue
+// reference better ([over.ics.rank]/3.2.3). The first one declared was called.
+struct S { int moved = 0; S(const char*) {} S(const S&) {} S(S&&) : moved(1) {} };
+template<class... A> int f(const S&, A&&...) { return 1; }
+template<class... A> int f(S&&, A&&...) { return 2; }
+template<class... A> int g(const S&, A...) { return 1; }
+template<class... A> int g(S&&, A...) { return 2; }
+template<class A> int h(const S&, A&&) { return 1; }
+template<class A> int h(S&&, A&&) { return 2; }
+template<class A> int i(A, const S&) { return 1; }
+template<class A> int i(A, S&&) { return 2; }
+int j(const S&) { return 1; }
+int j(S&&) { return 2; }
+template<class T> struct M {
+    template<class... A> int f(const T&, A&&...) { return 1; }
+    template<class... A> int f(T&&, A&&...) { return 2; }
+    template<class A> int h(const T&, A&&) { return 1; }
+    template<class A> int h(T&&, A&&) { return 2; }
+    int j(const T&) { return 1; }
+    int j(T&&) { return 2; }
+};
+struct ToInt { operator int() const { return 1; } };
+template<class... A> int k(const int&, A...) { return 1; }
+template<class... A> int k(int&&, A...) { return 2; }
+template<class... A> int l(const long&, A...) { return 1; }
+template<class... A> int l(long&&, A...) { return 2; }
+int main() {
+    M<S> m;
+    S s("x");
+    const S c("y");
+    if (f("a") != 2 || f("a", 1) != 2 || g("a", 1) != 2 || h("a", 1) != 2 || i(1, "a") != 2 || j("a") != 2) return 50;
+    if (m.f("a") != 2 || m.f("a", 1) != 2 || m.h("a", 1) != 2 || m.j("a") != 2) return 51;
+    if (f(S("a")) != 2 || f(S("a"), 1) != 2 || g(S("a"), 1) != 2 || m.f(S("a")) != 2 || m.f(S("a"), 1) != 2) return 52;
+    if (f(s) != 1 || f(s, 1) != 1 || g(c, 1) != 1 || m.f(s) != 1 || m.f(c, 1) != 1 || m.h(s, 1) != 1) return 53;
+    int n = 0;
+    if (k(ToInt(), 1) != 2 || k(n, 1) != 1 || k(2, 1) != 2 || l(n) != 2 || l(n, 1) != 2 || k('a', 1, 2) != 2) return 54;
+    return 42;
+}

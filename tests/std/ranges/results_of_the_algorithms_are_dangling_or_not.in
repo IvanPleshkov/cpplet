@@ -1,0 +1,95 @@
+// #3464: what every algorithm of std::ranges returns for a named vector, a temporary and a range with a sentinel.
+#include <algorithm>
+#include <cstdio>
+#include <functional>
+#include <iterator>
+#include <list>
+#include <ranges>
+#include <sstream>
+#include <string>
+#include <type_traits>
+#include <vector>
+#include <random>
+namespace r = std::ranges;
+template<class A, class B> constexpr bool same = std::is_same_v<A, B>;
+std::vector<int> make() { return {3, 1, 2, 3, 5}; }
+using It = std::vector<int>::iterator;
+struct P { int k; std::string s; };
+int main() {
+    int fail = 0;
+#define T(n, ...) do { if (!(__VA_ARGS__)) { std::printf("bad %d: %s\n", n, #__VA_ARGS__); ++fail; } } while (0)
+    std::vector<int> v = make();
+    std::vector<int> out(20);
+    T(1, same<decltype(r::find(make(), 3)), r::dangling>);
+    T(2, same<decltype(r::find(v, 3)), It>);
+    T(3, same<decltype(r::find_if(make(), [](int) { return true; })), r::dangling>);
+    T(4, same<decltype(r::copy(make(), out.begin())), r::in_out_result<r::dangling, It>>);
+    T(5, same<decltype(r::copy(v, out.begin())), r::copy_result<It, It>>);
+    T(6, same<decltype(r::sort(v)), It>);
+    T(7, same<decltype(r::sort(make())), r::dangling>);
+    T(8, same<decltype(r::search(make(), v)), r::dangling>);
+    T(9, same<decltype(r::remove(v, 3)), r::subrange<It>>);
+    T(10, same<decltype(r::remove(make(), 3)), r::dangling>);
+    T(11, same<decltype(r::minmax_element(make())), r::minmax_element_result<r::dangling>>);
+    T(12, same<decltype(r::max_element(make())), r::dangling>);
+    T(13, same<decltype(r::for_each(make(), [](int) {})) , r::dangling> == false);
+    T(14, same<decltype(r::transform(make(), v, out.begin(), std::plus<>{})), r::binary_transform_result<r::dangling, It, It>>);
+    T(15, same<decltype(r::merge(v, make(), out.begin())), r::merge_result<It, r::dangling, It>>);
+    T(16, same<decltype(r::mismatch(v, v)), r::mismatch_result<It, It>>);
+    T(17, same<decltype(r::next_permutation(make())), r::next_permutation_result<r::dangling>>);
+    T(18, same<decltype(r::fold_left_with_iter(make(), 0, std::plus<>{})), r::fold_left_with_iter_result<r::dangling, int>>);
+    T(19, same<decltype(r::equal_range(make(), 3)), r::dangling>);
+    T(20, same<decltype(r::partition(v, [](int i) { return i > 2; })), r::subrange<It>>);
+    T(21, same<decltype(r::nth_element(v, v.begin() + 1)), It>);
+    T(22, same<decltype(r::partial_sort(v, v.begin() + 1)), It>);
+    T(23, same<decltype(r::stable_sort(v)), It>);
+    T(24, same<decltype(r::partition_copy(make(), out.begin(), out.begin(), [](int i) { return i > 2; })), r::partition_copy_result<r::dangling, It, It>>);
+    std::string_view sv = "hello";
+    T(25, same<decltype(r::find(std::string_view("hello"), 'l')), std::string_view::iterator>);
+    T(26, *r::find(std::string_view("hello"), 'l') == 'l');
+    T(27, r::sort(v) == v.end() && v == std::vector<int>({1, 2, 3, 3, 5}));
+    v = make();
+    auto cut = v | std::views::take_while([](int i) { return i != 5; });
+    r::sort(cut);
+    T(28, v == std::vector<int>({1, 2, 3, 3, 5}));
+    r::sort(cut, std::greater<>{});
+    T(29, v == std::vector<int>({3, 3, 2, 1, 5}));
+    T(30, r::is_sorted(cut, r::greater{}) && !r::is_sorted(cut));
+    T(31, r::adjacent_find(cut) == v.begin());
+    T(32, r::max(cut) == 3 && r::min(cut) == 1);
+    std::istringstream in("4 9 2 9 1");
+    T(33, r::max(std::views::istream<int>(in)) == 9);
+    std::istringstream in2("4 9 2 9 1");
+    T(34, r::min(std::views::istream<int>(in2), {}, [](int i) { return -i; }) == 9);
+    std::vector<P> ps{{1, "a"}, {2, "b"}, {2, "c"}, {1, "d"}};
+    T(35, r::max(ps, {}, &P::k).s == "b" && r::min(ps, {}, &P::k).s == "a");
+    T(36, r::max(ps, r::greater{}, &P::k).s == "a");
+    r::sort(ps, {}, &P::s);
+    r::stable_sort(ps, r::greater{}, &P::k);
+    T(37, ps[0].s == "b" && ps[1].s == "c" && ps[2].s == "a");
+    auto best = r::max(std::vector<std::string>{"x", "yy", "z"}, {}, &std::string::size);
+    T(38, best == "yy");
+    int raw[5] = {5, 4, 3, 2, 1};
+    T(39, r::sort(raw) == raw + 5 && raw[0] == 1);
+    T(40, r::sort(raw, raw + 5, r::greater{}) == raw + 5 && raw[0] == 5);
+    T(41, r::partial_sort(raw, raw + 2) == raw + 5 && raw[0] == 1 && raw[1] == 2);
+    T(42, r::nth_element(raw, raw + 2, raw + 5) == raw + 5 && raw[2] == 3);
+    std::list<int> l{1, 5, 3};
+    T(43, r::max(l) == 5);
+    auto sq = v | std::views::transform([](int i) { return i * i; });
+    T(44, r::max(sq) == 25);
+    std::mt19937 g(1);
+    T(45, r::shuffle(v, g) == v.end());
+    r::dangling d = r::find(make(), 3);
+    (void)d;
+    auto [i, o] = r::copy(v, out.begin());
+    T(46, i == v.end() && o == out.begin() + 5);
+    T(47, same<decltype(r::rotate(make(), It{})), r::dangling>);
+    T(48, r::swap_ranges(v, out).in1 == v.end());
+    static_assert(r::max(std::string_view("hello")) == 'o');
+    static_assert([] { int a[3] = {3, 1, 2}; return r::sort(a) == a + 3 && a[0] == 1; }());
+    T(49, same<decltype(r::fill(make(), 1)), r::dangling>);
+    T(50, same<decltype(r::reverse(v)), It>);
+    if (fail) std::printf("%d\n", fail);
+    return fail ? 1 : 42;
+}

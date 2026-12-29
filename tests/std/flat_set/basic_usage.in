@@ -76,7 +76,7 @@ int main() {
     ++it2; if (*it2 != 8) return 32;
 
     // extract takes the container out
-    std::vector<int> taken = s2.extract();
+    std::vector<int> taken = std::move(s2).extract();
     if (taken.size() != 4) return 33;
     if (s2.size() != 0) return 34;
 

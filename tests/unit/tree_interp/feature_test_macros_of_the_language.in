@@ -1,0 +1,23 @@
+// #3465: the feature-test macros of the language are predefined ([cpp.predefined]), with no header included.
+#ifndef __cpp_concepts
+#error "no __cpp_concepts"
+#endif
+#if __cpp_if_constexpr < 201606L || __cpp_constexpr < 202211L || __cpp_exceptions < 199711L || __cpp_rtti < 199711L
+#error "older than C++23"
+#endif
+#if __cpp_impl_coroutine < 201902L || __cpp_structured_bindings < 201606L || __cpp_explicit_this_parameter < 202110L
+#error "older than C++23"
+#endif
+#ifdef __cpp_lib_ranges
+#error "a macro of the library without a header"
+#endif
+#ifdef __cpp_modules
+#error "`import std;` is not known in a translation unit"
+#endif
+int main() {
+#if defined(__cpp_fold_expressions) && defined(__cpp_generic_lambdas) && defined(__cpp_consteval)
+    return 42;
+#else
+    return 50;
+#endif
+}
