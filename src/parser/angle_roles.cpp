@@ -78,6 +78,7 @@ private:
     struct Declared {
         std::size_t at, from, to;
         bool of_class = false;   // a member
+        bool local = false;      // a parameter, a variable of a block: no name behind a `::` finds it
     };
 
     Node* at(std::size_t i) const { return i < n_ ? t_[i].get() : nullptr; }
@@ -644,13 +645,13 @@ private:
     // from its scope's start to the end of the file: a class is a base, a
     // namespace is nominated by a using-directive. Too far is the safe side.
     Declared reach_of(std::size_t d) const {
-        if (template_parameters_.count(d)) return {d, d, end_of_declaration(d + 1)};
+        if (template_parameters_.count(d)) return {d, d, end_of_declaration(d + 1), false, true};
         std::size_t o = open_[d];
         while (o != kNone && is_punct(at(o), PunctuatorId::LeftBracket)) o = open_[o];  // auto [x, y]
         if (o == kNone) return {d, d, n_};
         if (is_punct(at(o), PunctuatorId::LeftBrace)) {
             if (brace_at(o).kind == BraceKind::Other) return {d, o, n_, declares_members(o)};
-            return {d, d, match_[o]};
+            return {d, d, match_[o], false, true};
         }
         // `int (*x)[2]`, `int (x)`: a declarator in parentheses, declared
         // where those stand.
@@ -663,7 +664,7 @@ private:
             outer.at = d;
             return outer;
         }
-        return {d, o, end_of_declaration(match_[o] + 1)};
+        return {d, o, end_of_declaration(match_[o] + 1), false, true};
     }
 
     // The end of the body or of the statement whose tokens go on at `k`.
@@ -789,33 +790,8 @@ private:
                        return open_[d.at] == kNone && variable(d);
                    });
         }
-        std::vector<std::string_view> names{scope->text};
-        for (std::size_t s = 0; s < names.size(); ++s) {
-            const auto named = others_.find(names[s]);
-            if (named == others_.end()) continue;
-            for (const Declared& d : named->second) {
-                if (is_kw(before(d.at), KeywordId::Namespace)) {   // `namespace g = game;`
-                    std::size_t k = d.at + 1;
-                    while (k < n_ && !is_punct(at(k), PunctuatorId::Semicolon)) ++k;
-                    if (is_id(before(k)) && std::find(names.begin(), names.end(), before(k)->text) == names.end())
-                        names.push_back(before(k)->text);
-                } else if (names_a_type(d.at) || (template_parameters_.count(d.at) && d.from <= i && i <= d.to)) {
-                    return false;                                  // of whatever that type is
-                }
-            }
-        }
-        std::vector<std::string> open;   // the scopes of these names without the variable so far
-        for (const std::string_view n : names)
-            if (const auto known = named_scopes().find(n); known != scopes_.end())
-                for (const std::size_t o : known->second) open.push_back(path_of_scope(o));
+        std::vector<std::string> open = scopes_in_front_of(i);   // those without the variable so far
         if (open.empty()) return false;
-        // The scopes that have what is declared in the braces at `o` among their members.
-        const auto each_scope = [&](std::size_t o, const auto& f) {
-            for (; o != kNone; o = open_[o]) {
-                if (!name_of_scope(o).empty()) f(path_of_scope(o));
-                if (!is_namespace_brace(o) || is_named_namespace(o)) return;
-            }
-        };
         bool has_template = false;
         if (const auto known = template_scopes_.find(name); known != template_scopes_.end())
             for (const std::size_t o : known->second)
@@ -831,8 +807,7 @@ private:
         for (const Declared& d : it->second) {
             const std::size_t o = open_[d.at];
             if (o == kNone || d.at >= i) continue;
-            const std::size_t key = class_key_of(o);
-            if (key != kNone && (is_kw(at(key), KeywordId::Enum) || is_kw(before(key), KeywordId::Enum))) {
+            if (is_enumeration(o)) {
                 declared_in(o);
                 if (declared_inside_brackets(d.at, open_[o])) declared_in(open_[o]);
             } else if (variable(d)) {
@@ -840,6 +815,71 @@ private:
             }
         }
         return open.empty();
+    }
+
+    // `n::a<I> + 1` beside an `int a` of some class: is the name at `i`, behind a `::`, a template that every
+    // scope of the name in front of it declares, and none of them anything else so called?
+    bool names_template_of_its_scope(std::size_t i) const {
+        const auto declared = nested_templates_.find(at(i)->text);
+        if (declared == nested_templates_.end() || !is_punct(before(i), PunctuatorId::ScopeResolution)
+            || !is_id(before(i, 2))) return false;
+        const std::vector<std::string> scopes = scopes_in_front_of(i);
+        if (scopes.empty()) return false;
+        std::vector<std::string> open = scopes;   // those without the template so far
+        for (const std::size_t o : declared->second)
+            each_scope(o, [&](const std::string& path) { open.erase(std::remove(open.begin(), open.end(), path), open.end()); });
+        if (!open.empty()) return false;
+        const auto it = others_.find(at(i)->text);
+        if (it == others_.end()) return true;
+        bool other = false;
+        const auto declares_other = [&](const std::string& path) {
+            other = other || std::find(scopes.begin(), scopes.end(), path) != scopes.end();
+        };
+        for (const Declared& d : it->second) {
+            if (d.local || open_[d.at] == kNone) continue;
+            each_scope(open_[d.at], declares_other);
+            if (is_enumeration(open_[d.at])) each_scope(open_[open_[d.at]], declares_other);
+            if (other) return false;
+        }
+        return true;
+    }
+
+    bool is_enumeration(std::size_t o) const {
+        const std::size_t key = class_key_of(o);
+        return key != kNone && (is_kw(at(key), KeywordId::Enum) || is_kw(before(key), KeywordId::Enum));
+    }
+
+    // The scopes that have what is declared in the braces at `o` among their members.
+    template <class F> void each_scope(std::size_t o, const F& f) const {
+        for (; o != kNone; o = open_[o]) {
+            if (!name_of_scope(o).empty()) f(path_of_scope(o));
+            if (!is_namespace_brace(o) || is_named_namespace(o)) return;
+        }
+    }
+
+    // The paths of all scopes that the name in front of the `::` at `i - 1` may mean; none where it may be a type
+    // declared with `using`, or a template parameter.
+    std::vector<std::string> scopes_in_front_of(std::size_t i) const {
+        std::vector<std::string_view> names{before(i, 2)->text};
+        for (std::size_t s = 0; s < names.size(); ++s) {
+            const auto named = others_.find(names[s]);
+            if (named == others_.end()) continue;
+            for (const Declared& d : named->second) {
+                if (is_kw(before(d.at), KeywordId::Namespace)) {   // `namespace g = game;`
+                    std::size_t k = d.at + 1;
+                    while (k < n_ && !is_punct(at(k), PunctuatorId::Semicolon)) ++k;
+                    if (is_id(before(k)) && std::find(names.begin(), names.end(), before(k)->text) == names.end())
+                        names.push_back(before(k)->text);
+                } else if (names_a_type(d.at) || (template_parameters_.count(d.at) && d.from <= i && i <= d.to)) {
+                    return {};                                     // of whatever that type is
+                }
+            }
+        }
+        std::vector<std::string> paths;
+        for (const std::string_view n : names)
+            if (const auto known = named_scopes().find(n); known != scopes_.end())
+                for (const std::size_t o : known->second) paths.push_back(path_of_scope(o));
+        return paths;
     }
 
     // The braces of every namespace, class and enumeration, by its last name.
@@ -921,8 +961,9 @@ private:
         const auto it = others_.find(at(i)->text);
         if (it == others_.end()) return false;
         bool in_class = false;
+        const bool qualified = is_punct(before(i), PunctuatorId::ScopeResolution);
         for (const Declared& d : it->second) {
-            if (i < d.from || d.to < i || in_a_namespace_apart(d, i)) continue;
+            if (i < d.from || d.to < i || (qualified && d.local) || in_a_namespace_apart(d, i)) continue;
             if (!d.of_class) return true;
             in_class = true;
         }
@@ -1163,7 +1204,8 @@ private:
             // The class of a dependent object may be declared further down.
             if (maybe_member && something_else_in_a_class(head->text)) return Role::Unknown;
             if (tmpl && !something_else_found(i - 1)) return Role::Opener;
-            if (tmpl && !maybe_member && names_template_of_own_class(i - 1)) return Role::Opener;
+            if (tmpl && !maybe_member
+                && (names_template_of_own_class(i - 1) || names_template_of_its_scope(i - 1))) return Role::Opener;
             if (tmpl && other && !maybe_member
                 && !is_punct(left, PunctuatorId::ScopeResolution)
                 && (hidden_by_local(i - 1) || names_variable_of_the_file(i - 1)))
