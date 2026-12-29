@@ -1180,13 +1180,20 @@ bool request_associated_classes(const Node& type, SymbolTable& st, const Scope* 
 namespace overload_internal {
 namespace {
 
+// A function of the compiler is declared nowhere, and of another compiler there may be some that this one does not know.
+bool may_name_builtin_function(std::string_view name) {
+    for (const std::string_view prefix : {"__builtin_", "__cpplet_", "__is_", "__has_", "__sync_", "__atomic_", "__c11_",
+                                          "__reference_", "__lambda_"})
+        if (name.substr(0, prefix.size()) == prefix) return true;
+    return false;
+}
+
 // Does no declaration at all have the unqualified name `head` of the call: ordinary lookup
 // from the definition and from here finds nothing, and no class around the definition has a
 // base that is not read? The caller answers for argument-dependent lookup.
 bool names_no_declaration(const Node& head, SymbolTable& st, const Scope* scope,
                           const Scope* definition_scope) {
-    // `__builtin_expect` is declared nowhere.
-    if (head.text.empty() || head.text.substr(0, 2) == "__" || head.resolved_decl) return false;
+    if (head.text.empty() || may_name_builtin_function(head.text) || head.resolved_decl) return false;
     for (const Scope* from : {scope, definition_scope}) {
         LookupRequest req;
         req.path = {head.text};

@@ -1,0 +1,28 @@
+// `if constexpr (requires { __make(t); })` where nothing declares `__make`, as in a header that asks for a part of
+// another one: not satisfied. The question had no answer, and the function no return type.
+struct Plain { int k = 1; };
+struct With { int k = 2; };
+namespace library {
+    struct Make {
+        template <class T> constexpr auto operator()(T&& t) const {
+            if constexpr (requires { __make(t); }) return __make(t);
+            else return &t;
+        }
+    };
+    template <class T> constexpr auto declared(T&& t) {
+        if constexpr (requires { __take(t); }) return __take(t);
+        else return 5L;
+    }
+}
+constexpr int __take(const With& w) { return w.k * 10; }
+template <class T> constexpr bool builtin = requires(T t) { __builtin_expect(t, 1); };
+
+int main() {
+    Plain p;
+    if (library::Make{}(p)->k != 1) return 50;
+    if (library::declared(p) != 5 || sizeof(library::declared(p)) != sizeof(long)) return 51;
+    With w;
+    if (library::declared(w) != 20) return 52;
+    if (!builtin<int>) return 53;
+    return 42;
+}
