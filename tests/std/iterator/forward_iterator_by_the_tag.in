@@ -1,0 +1,65 @@
+// [iterator.concept.forward]: an iterator is a forward iterator only when its tag says so and `i++` gives an iterator.
+// An input iterator with `==` counted as one, and an algorithm for forward ranges walked its range twice.
+#include <algorithm>
+#include <forward_list>
+#include <iterator>
+#include <list>
+#include <ranges>
+#include <sstream>
+#include <vector>
+
+// Everything a forward iterator has, and a tag that says it is none.
+struct Once {
+    using iterator_category = std::input_iterator_tag;
+    using value_type = int;
+    using difference_type = int;
+    using pointer = int*;
+    using reference = int&;
+    int* p = nullptr;
+    int& operator*() const { return *p; }
+    Once& operator++() { ++p; return *this; }
+    Once operator++(int) { Once t = *this; ++p; return t; }
+    bool operator==(const Once&) const = default;
+};
+// The same with a concept of its own that says more than its category.
+struct Again : Once {
+    using iterator_concept = std::forward_iterator_tag;
+    Again& operator++() { ++p; return *this; }
+    Again operator++(int) { Again t = *this; ++p; return t; }
+    bool operator==(const Again&) const = default;
+};
+// `i++` gives nothing.
+struct Silent {
+    using iterator_concept = std::forward_iterator_tag;
+    using value_type = int;
+    using difference_type = int;
+    int* p = nullptr;
+    int& operator*() const { return *p; }
+    Silent& operator++() { ++p; return *this; }
+    void operator++(int) { ++p; }
+    bool operator==(const Silent&) const = default;
+};
+static_assert(std::input_iterator<Once> && !std::forward_iterator<Once>);
+static_assert(std::forward_iterator<Again>);
+static_assert(std::input_iterator<Silent> && !std::forward_iterator<Silent>);
+static_assert(std::input_iterator<std::istream_iterator<int>> && !std::forward_iterator<std::istream_iterator<int>>);
+static_assert(!std::forward_iterator<std::istreambuf_iterator<char>>);
+static_assert(std::forward_iterator<int*> && std::forward_iterator<std::vector<int>::const_iterator>);
+static_assert(std::forward_iterator<std::forward_list<int>::iterator>);
+static_assert(std::forward_iterator<std::counted_iterator<std::list<int>::iterator>>);
+static_assert(!std::forward_iterator<std::counted_iterator<Once>>);
+static_assert(std::forward_iterator<std::reverse_iterator<std::list<int>::iterator>>);
+
+int main() {
+    std::istringstream in("3 1 2");
+    std::ranges::subrange words(std::istream_iterator<int>(in), std::istream_iterator<int>{});
+    static_assert(std::ranges::input_range<decltype(words)> && !std::ranges::forward_range<decltype(words)>);
+    std::vector<int> v;
+    std::ranges::copy(words, std::back_inserter(v));
+    if (v != std::vector<int>{3, 1, 2}) return 50;
+    std::list<int> l{4, 9, 2, 7};
+    auto t = l | std::views::take(3);
+    static_assert(std::ranges::forward_range<decltype(t)>);
+    if (*std::ranges::max_element(t) != 9) return 51;
+    return 42;
+}

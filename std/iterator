@@ -246,8 +246,23 @@ template<class I>
 concept weakly_incrementable = requires(I i) { ++i; i++; };
 
 // https://en.cppreference.com/w/cpp/iterator/incrementable
+//
+// `regular<I>` is what the standard asks, but `copyable<counted_iterator<list<int>::iterator>>` cannot be decided yet.
 template<class I>
-concept incrementable = weakly_incrementable<I> && equality_comparable<I>;
+concept incrementable = weakly_incrementable<I> && equality_comparable<I> && requires(I i) { { i++ } -> same_as<I>; };
+
+// [iterator.concepts.general]: `ITER_TRAITS(I)` and `ITER_CONCEPT(I)`.
+template<class I> struct __iter_traits { using type = iterator_traits<I>; };
+template<class I> requires same_as<typename iterator_traits<I>::__primary_template, iterator_traits<I>>
+struct __iter_traits<I> { using type = I; };
+template<class I, class Traits = typename __iter_traits<I>::type> struct __iter_concept { };
+template<class I> requires (!requires { typename I::iterator_concept; }) && (!requires { typename I::iterator_category; })
+struct __iter_concept<I, I> { using type = random_access_iterator_tag; };
+template<class I, class Traits> requires requires { typename Traits::iterator_category; } && (!requires { typename Traits::iterator_concept; })
+struct __iter_concept<I, Traits> { using type = typename Traits::iterator_category; };
+template<class I, class Traits> requires requires { typename Traits::iterator_concept; }
+struct __iter_concept<I, Traits> { using type = typename Traits::iterator_concept; };
+template<class I> using __iter_concept_t = typename __iter_concept<I>::type;
 
 // https://en.cppreference.com/w/cpp/iterator/input_iterator
 template<class I>
@@ -259,7 +274,7 @@ concept output_iterator = input_or_output_iterator<I> && indirectly_writable<I, 
 
 // https://en.cppreference.com/w/cpp/iterator/forward_iterator
 template<class I>
-concept forward_iterator = input_iterator<I> && incrementable<I>;
+concept forward_iterator = input_iterator<I> && derived_from<__iter_concept_t<I>, forward_iterator_tag> && incrementable<I>;
 // What [sequence.reqmts]/69 asks of an argument for the `InputIt` of a container:
 // `vector<long>(3, 2)` and `list<T*>{nullptr, nullptr}` have no iterators.
 template<class I>
@@ -298,19 +313,6 @@ concept sized_sentinel_for = sentinel_for<S, I> && !disable_sized_sentinel_for<r
         { s - i } -> same_as<iter_difference_t<I>>;
         { i - s } -> same_as<iter_difference_t<I>>;
     };
-
-// [iterator.concepts.general]: `ITER_TRAITS(I)` and `ITER_CONCEPT(I)`.
-template<class I> struct __iter_traits { using type = iterator_traits<I>; };
-template<class I> requires same_as<typename iterator_traits<I>::__primary_template, iterator_traits<I>>
-struct __iter_traits<I> { using type = I; };
-template<class I, class Traits = typename __iter_traits<I>::type> struct __iter_concept { };
-template<class I> requires (!requires { typename I::iterator_concept; }) && (!requires { typename I::iterator_category; })
-struct __iter_concept<I, I> { using type = random_access_iterator_tag; };
-template<class I, class Traits> requires requires { typename Traits::iterator_category; } && (!requires { typename Traits::iterator_concept; })
-struct __iter_concept<I, Traits> { using type = typename Traits::iterator_category; };
-template<class I, class Traits> requires requires { typename Traits::iterator_concept; }
-struct __iter_concept<I, Traits> { using type = typename Traits::iterator_concept; };
-template<class I> using __iter_concept_t = typename __iter_concept<I>::type;
 
 // https://en.cppreference.com/w/cpp/iterator/random_access_iterator
 template<class I>
