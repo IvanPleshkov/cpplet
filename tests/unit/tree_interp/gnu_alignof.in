@@ -1,0 +1,39 @@
+// #2595 #3466 -- GNU's `__alignof__`, of a type and of an expression, in templates and requirements. For a type of
+// eight bytes that a member aligns to four (`double` on i386) it is the alignment the target prefers.
+struct Small { char c; };
+struct Big { double d; };
+enum Wide : long long { wide };
+
+static_assert(__alignof__(int) == 4 && __alignof(char) == 1 && __alignof__(short[3]) == 2);
+static_assert(__alignof__(double) == 8 && __alignof__(long long) == 8 && __alignof__(double[2]) == 8);
+static_assert(__alignof__(Wide) == 8 && __alignof__(const double&) == 8);
+static_assert(__alignof__(Big) == alignof(Big) && __alignof__(void*) == alignof(void*));
+static_assert(__alignof__(long double) == alignof(long double));
+
+template <class T> requires (__alignof__(T) >= 4) int f(T) { return 1; }
+int f(...) { return 2; }
+
+template <class T> concept Aligned = requires(T t) { requires __alignof__(T) >= 4; };
+template <class T> concept Eight = __alignof__(T) == 8;
+
+template <class T> struct Holder {
+    static constexpr unsigned long of_type = __alignof__(T);
+    alignas(__alignof__(T)) char bytes[sizeof(T)];
+    int a[__alignof__(T)];
+};
+template <int N> struct Number { static constexpr int value = N; };
+
+int main() {
+    if (f(1) != 1 || f('c') != 2 || f(Small{}) != 2) return 50;
+    if (!Aligned<int> || Aligned<char>) return 51;
+    if (!Eight<double> || !Eight<long long> || Eight<int> || !Eight<Wide>) return 52;
+    if (Holder<double>::of_type != 8 || Holder<short>::of_type != 2 || sizeof(Holder<short>::a) != 2 * sizeof(int)) return 53;
+    if (Number<__alignof__(double)>::value != 8 || Number<__alignof(short)>::value != 2) return 54;
+    double x = 1;
+    short s = 2;
+    if (__alignof__(x) != 8 || __alignof__(s) != 2 || __alignof__ s != 2 || __alignof__(s + 1) != 4) return 55;
+    if (__alignof(double) + __alignof__(char) + sizeof(int[__alignof__(int)]) != 25) return 56;
+    unsigned long n = __alignof__(long long) * 2 + __alignof__(char);
+    if (n != 17) return 57;
+    return 42;
+}

@@ -28,6 +28,7 @@ public:
         if (k->keyword_id != KeywordId::Sizeof
             && k->keyword_id != KeywordId::Alignof) return {};
         if (!wrap) return {};
+        const bool of_expression = k->keyword_id == KeywordId::Sizeof || !k->text.empty();   // GNU's `__alignof__ x`
 
         // `sizeof...(pack)` — variadic-template pack size. Shape:
         // `[sizeof, ..., (paren-wrap NameRef)]`. The trailing wrap
@@ -57,7 +58,7 @@ public:
         // sizeof (s).field and sizeof (a)[i] measure the member/element.
         // Keep the early claim for sizeof(T) * n, where * is binary.
         const Node* after = peek(p, i, 2);
-        if (k->keyword_id == KeywordId::Sizeof
+        if (of_expression
             && (wrap->kind == NodeKind::ParenExpr
                 || wrap->kind == NodeKind::ParenGroup)
             && (is_punct(after, PunctuatorId::Dot)
@@ -69,6 +70,7 @@ public:
         if (wrap->kind == NodeKind::ParenExpr) {
             auto rep = fresh(NodeKind::SizeofExpr, *k, *wrap);
             rep->keyword_id = k->keyword_id;
+            rep->text = k->text;
             rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
             return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
         }
@@ -80,6 +82,7 @@ public:
             if (is_type_kind(inner.kind) && inner.kind != NodeKind::NameRef && !value) {
                 auto rep = fresh(NodeKind::SizeofType, *k, *wrap);
                 rep->keyword_id = k->keyword_id;
+                rep->text = k->text;
                 rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
                 return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
             }
@@ -93,6 +96,7 @@ public:
             if (inner.kind == NodeKind::NameRef || value) {
                 auto rep = fresh(NodeKind::SizeofExpr, *k, *wrap);
                 rep->keyword_id = k->keyword_id;
+                rep->text = k->text;
                 rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
                 return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
             }
@@ -104,10 +108,11 @@ public:
         // `sizeof s.g<1 | 2>(3)`, `sizeof vt<1 | 2>`: the operand waits for
         // a template-id.
         if (unary_ && operand_goes_on(after)) return {};
-        if (unary_ && k->keyword_id == KeywordId::Sizeof
+        if (unary_ && of_expression
             && is_expr_kind(wrap->kind)) {
             auto rep = fresh(NodeKind::SizeofExpr, *k, *wrap);
             rep->keyword_id = k->keyword_id;
+            rep->text = k->text;
             rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
             return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
         }

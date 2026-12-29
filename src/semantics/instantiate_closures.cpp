@@ -431,10 +431,13 @@ NodePtr this_object_type(const Node& field, bool const_operator) {
 }
 
 void rescope_decltypes(SymbolTable& st, Node& n, Scope* at) {
+    Scope* const around = at;
     if (Scope* s = st.scope_for(&n); s && s->ast_node == &n) at = s;
     if (n.kind == NodeKind::DecltypeExpr) n.decltype_definition_scope = at;
+    // `[a, v = Same<decltype((a)), const int&>]`: an initializer names the `a` around
+    // the lambda, not its copy ([expr.prim.lambda.capture]/6).
     for (const auto& c : n.children)
-        if (c) rescope_decltypes(st, *c, at);
+        if (c) rescope_decltypes(st, *c, n.kind == NodeKind::LambdaExpr && c->kind == NodeKind::CaptureList ? around : at);
 }
 
 bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,

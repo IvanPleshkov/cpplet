@@ -1122,14 +1122,34 @@ bool compound_type_cannot_be_formed(const Node& t, const SubstitutionMap& mappin
 
 // `T::m`, `T::a + T::b`: an operand of the constant expression `e` names no member that has a value.
 bool constant_operand_missing(const Node& e, const SubstitutionMap& mapping, const SubstitutionPackMap& pack_mapping,
-                              SymbolTable& st, const Scope* scope, const Node* param_list) {
+                              SymbolTable& st, const Scope* scope, const Node* param_list, MemberWanted wanted) {
     switch (e.kind) {
     case NodeKind::QualifiedName:
-        return qualified_member_provably_missing(e, mapping, pack_mapping, st, scope, param_list, MemberWanted::Constant);
-    case NodeKind::ParenExpr: case NodeKind::UnaryOp: case NodeKind::BinaryOp: case NodeKind::TernaryExpr:
+        return qualified_member_provably_missing(e, mapping, pack_mapping, st, scope, param_list, wanted);
+    case NodeKind::ParenExpr: case NodeKind::UnaryOp: case NodeKind::BinaryOp: case NodeKind::TernaryExpr: {
+        // `sizeof(T) == 1 || T::f()`: the call may not be evaluated.
+        const bool chooses = e.kind == NodeKind::TernaryExpr || e.punct_id == PunctuatorId::LogicalAnd
+            || e.punct_id == PunctuatorId::LogicalOr;
+        const std::function<bool(const Node&)> calls = [&](const Node& n) {
+            return n.kind == NodeKind::CallExpr
+                || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && calls(*c); }); };
         return !(e.kind == NodeKind::UnaryOp && e.punct_id == PunctuatorId::Amp)
             && std::any_of(e.children.begin(), e.children.end(), [&](const NodePtr& c) {
-                   return c && constant_operand_missing(*c, mapping, pack_mapping, st, scope, param_list); });
+                   return c && !(chooses && calls(*c)) && constant_operand_missing(*c, mapping, pack_mapping, st, scope, param_list, wanted); });
+    }
+    case NodeKind::CallExpr: {   // `R::size()` of a member that needs an object, or that is not constexpr
+        if (e.children.size() != 2 || !e.children[0] || e.children[0]->kind != NodeKind::QualifiedName) return false;
+        const SubstitutionResult callee = substitute(*e.children[0], mapping, pack_mapping, st.target_info());
+        if (!callee.ok || !callee.tree || callee.tree->children.size() != 2 || !callee.tree->children[0] || !callee.tree->children[1]
+            || callee.tree->children[1]->kind != NodeKind::NameRef || tree_has_dependent_name_ref(*callee.tree->children[0])) return false;
+        const Declaration* const cls = class_instance_for_type(*callee.tree->children[0], st, scope, st.instance_registry());
+        if (!cls || cls->is_template) return false;
+        const ClassMembers members = class_member_lookup(*cls, *callee.tree->children[1], st);
+        return members.found && !members.unknown && !members.found->empty()
+            && std::all_of(members.found->begin(), members.found->end(), [](const Declaration* f) {
+                   return f && f->kind == DeclKind::Function && !f->is_template
+                       && (!f->is_static_member || semantics::is_not_constexpr(*f)); });
+    }
     default:
         return false;
     }
@@ -1315,7 +1335,7 @@ static bool judge_signature_type(const Node& t,
             if (t.kind == NodeKind::ArrayType
                 && (array_bound_not_positive(t, mapping, pack_mapping, st, scope)
                     || (t.children.size() > 1 && t.children[1]
-                        && (constant_operand_missing(*t.children[1], mapping, pack_mapping, st, scope, param_list)
+                        && (constant_operand_missing(*t.children[1], mapping, pack_mapping, st, scope, param_list, MemberWanted::Constant)
                             || expression_argument_type_prunes(*t.children[1], mapping, pack_mapping, st, scope,
                                                                param_list, /*top=*/true)))))
                 return true;
@@ -1369,8 +1389,9 @@ static bool judge_signature_type(const Node& t,
                     if (a && a->kind != NodeKind::PackExpansion
                         && (signature_type_prunes(*a, mapping, pack_mapping,
                                                   st, scope, param_list, argument)
-                            || (argument == MemberWanted::Constant && a->kind != NodeKind::QualifiedName
-                                && constant_operand_missing(*a, mapping, pack_mapping, st, scope, param_list))
+                            || ((argument == MemberWanted::Constant || argument == MemberWanted::Value)
+                                && a->kind != NodeKind::QualifiedName
+                                && constant_operand_missing(*a, mapping, pack_mapping, st, scope, param_list, argument))
                             || expression_argument_type_prunes(
                                    *a, mapping, pack_mapping, st, scope,
                                    param_list, /*top=*/true))) {

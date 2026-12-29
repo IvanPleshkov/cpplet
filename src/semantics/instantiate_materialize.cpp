@@ -882,6 +882,16 @@ bool holds_type_not_known_yet(const Node& n, SymbolTable& st, int depth) {
         const NodePtr type = try_reduce_alias_template_id(n, st);
         return !type || subtree_has_decltype(*type) || holds_type_not_known_yet(*type, st, depth + 1);
     }
+    // `Mk<2>::type::cat<L>::type`, where `Mk<2>::type` is an alias of a class that has the template `cat`.
+    if (n.kind == NodeKind::QualifiedName && n.children.size() == 2 && n.children[0]->kind == NodeKind::TemplateId
+        && !n.children[0]->children.empty() && n.children[0]->children[0]->kind == NodeKind::QualifiedName
+        && n.children[0]->children[0]->children.size() > 2 && args_are_concrete(n)) {
+        const NodePtr named = deep_copy(n);
+        Node& path = *named->children[0]->children[0];
+        if (!name_the_owner(path, st)) return true;
+        if (path.children.size() < n.children[0]->children[0]->children.size())
+            return holds_type_not_known_yet(*named, st, depth + 1);
+    }
     if (n.kind == NodeKind::QualifiedName && args_are_concrete(n) && qualified_name_head_unmaterialized(n, st, nullptr)
         && !names_member_class(n)) {
         if (const NodePtr type = try_reduce_qname_member(n, st)) return holds_type_not_known_yet(*type, st, depth + 1);

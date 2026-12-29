@@ -1,0 +1,86 @@
+// Of two constructors with the same parameters the more constrained one is chosen
+// ([over.match.best.general]/2.6), a default and a copy constructor too. 42 = all checks passed.
+#include <string>
+#include <type_traits>
+#include <utility>
+template <class T> concept Big = sizeof(T) >= 4;
+template <class T> concept Huge = Big<T> && sizeof(T) >= 8;
+
+template <class T> struct Q {
+    int v = 0;
+    Q() requires Big<T> : v(1) {}
+    Q() requires Huge<T> : v(2) {}
+    Q() : v(3) {}
+    Q(int) : v(4) {}
+    Q(int) requires Big<T> : v(5) {}
+    Q(const Q& o) requires Big<T> : v(o.v + 10) {}
+    Q(const Q& o) : v(o.v + 20) {}
+};
+struct D : Q<int> { Q<char> m; Q<long long> n; };
+
+// Defined outside of the class.
+template <class T> struct O {
+    int v;
+    O() requires Big<T>;
+    O();
+};
+template <class T> O<T>::O() requires Big<T> : v(1) {}
+template <class T> O<T>::O() : v(2) {}
+
+// The way of std::optional.
+template <class T> struct Opt {
+    union { char none; T val; };
+    bool has = false;
+    int copies = 0;
+    Opt(T t) : val(std::move(t)), has(true) {}
+    Opt(const Opt&) requires std::is_trivially_copy_constructible_v<T> = default;
+    Opt(const Opt& o) : none(0), has(o.has), copies(o.copies + 1) { if (has) new (&val) T(o.val); }
+    ~Opt() requires std::is_trivially_destructible_v<T> = default;
+    ~Opt() { if (has) val.~T(); }
+};
+
+template <class T> struct Tr {
+    T v;
+    Tr() requires Big<T> = default;
+    Tr() : v(1) {}
+    Tr(const Tr&) requires Big<T> = default;
+    Tr(const Tr& o) noexcept(false) : v(o.v) {}
+    Tr(int) noexcept requires Big<T> : v() {}
+    Tr(int) : v() {}
+};
+
+int main() {
+    if (Q<int>().v != 1) return 50;
+    if (Q<long long>{}.v != 2) return 51;
+    if (Q<char>().v != 3) return 52;
+    if (Q<int>(7).v != 5) return 53;
+    if (Q<char>(7).v != 4) return 54;
+    Q<int> a;
+    Q<int> b = a;
+    Q<char> c, d(c);
+    if (b.v != 11 || d.v != 23) return 55;
+    D e;
+    if (e.v != 1 || e.m.v != 3 || e.n.v != 2) return 56;
+    Q<char> row[2];
+    Q<int>* p = new Q<int>[2];
+    if (row[1].v != 3 || p[1].v != 1) return 57;
+    delete[] p;
+    if (O<int>().v != 1 || O<char>().v != 2) return 58;
+
+    Opt<int> i(5), j = i;
+    Opt<std::string> s(std::string("abc")), t = s, u(t);
+    if (j.val != 5 || j.copies != 0) return 59;
+    if (u.val != "abc" || u.copies != 2) return 60;
+    if (!std::is_trivially_copy_constructible_v<Opt<int>>) return 61;
+    if (std::is_trivially_copy_constructible_v<Opt<std::string>>) return 62;
+
+    if (!std::is_trivially_default_constructible_v<Tr<int>>) return 63;
+    if (std::is_trivially_default_constructible_v<Tr<char>>) return 64;
+    if (!std::is_trivially_copy_constructible_v<Tr<int>>) return 65;
+    if (std::is_trivially_copy_constructible_v<Tr<char>>) return 66;
+    if (!std::is_nothrow_constructible_v<Tr<int>, int>) return 67;
+    if (std::is_nothrow_constructible_v<Tr<char>, int>) return 68;
+    if (!std::is_nothrow_copy_constructible_v<Tr<int>>) return 69;
+    if (std::is_nothrow_copy_constructible_v<Tr<char>>) return 70;
+    return 42;
+}

@@ -926,6 +926,10 @@ bool array_bound_wants_evaluation(const Node& type, const target::TargetInfo& ti
         && nttp_arg_needs_value_fold(*type.children[1], ti);
 }
 
+bool auto_argument_wants_evaluation(const Node& arg, const Node& params, std::size_t index, const target::TargetInfo& ti) {
+    return placeholder_slot_wants_member_value(arg, params, index, ti);
+}
+
 // See instantiate.h.
 bool fold_member_for_auto_parameter(Node& tid, std::size_t index, SymbolTable& st) {
     const InstanceRegistry* registry = st.instance_registry();

@@ -467,6 +467,7 @@ namespace {
 // `tree`, the function `d` as substitution copied it, ready to be evaluated.
 semantics::SelectedDefinition definition_of_copy(SymbolTable& st, const Declaration& d, NodePtr tree) {
     semantics::SelectedDefinition def;
+    def.made_from = &d;
     // A substituted body's names are unpinned. Its parameters and variables
     // get declarations of the copy, so that an argument `n - 1` of a nested
     // call has a type and a value.
@@ -479,8 +480,31 @@ semantics::SelectedDefinition definition_of_copy(SymbolTable& st, const Declarat
         def.scopes.push_back(std::move(opened));
         return def.scopes.back().get();
     };
+    // `typename V<char>::size_type n`: the declared type, which names no parameter of the template any more.
+    const auto read_type = [&](NodePtr& type) {
+        if (!type || type->kind == NodeKind::BuiltinType || tree_has_dependent_name_ref(*type)) return;
+        NodePtr read = deep_copy(*type);
+        const AliasReading reading = read_aliases(read, st);
+        if (reading == AliasReading::Read) type = std::move(read);
+        if (reading == AliasReading::Waits) note_class_request_waited_for();
+    };
+    std::vector<Declaration*> aliases;   // `using size = typename V<char>::size_type;` in the body
     const auto declare = [&](auto& self, Node& n, Scope* in) -> void {
         n.is_dependent = false;
+        if (n.kind == NodeKind::NameRef && !n.resolved_decl)
+            for (Declaration* const alias : aliases) if (alias->name == n.text) n.resolved_decl = alias;
+        if (n.kind == NodeKind::UsingAliasDecl && n.children.size() == 2 && n.children[0] && n.children[1]) {
+            read_type(n.children[1]);
+            auto decl = std::make_unique<Declaration>();
+            decl->kind = DeclKind::Type;
+            decl->name = n.children[0]->text;
+            decl->owning_scope = in;
+            decl->ast_node = &n;
+            in->by_name[decl->name].push_back(decl.get());
+            aliases.push_back(decl.get());
+            def.names.push_back(std::move(decl));
+            return;
+        }
         if (n.kind == NodeKind::Block || n.kind == NodeKind::ForStmt
             || n.kind == NodeKind::IfStmt || n.kind == NodeKind::WhileStmt) {
             Scope* own = open_scope(n, in, ScopeKind::Block);
@@ -499,6 +523,7 @@ semantics::SelectedDefinition definition_of_copy(SymbolTable& st, const Declarat
         }
         for (auto& c : n.children)
             if (c) self(self, *c, in);
+        if ((n.kind == NodeKind::ParamDecl || n.kind == NodeKind::VarDecl) && !n.children.empty()) read_type(n.children[0]);
     };
     declare(declare, *tree, open_scope(*tree, d.owning_scope, ScopeKind::Function));
     // `static constexpr auto test(int) -> decltype(declval<U>().size(), true)`: the value is a `bool`.
@@ -508,6 +533,8 @@ semantics::SelectedDefinition definition_of_copy(SymbolTable& st, const Declarat
         const Node* const plain = named
             ? peel_type_alias_chain(named.get(), st, def.scopes.front().get(), st.instance_registry()) : nullptr;
         if (plain && plain->kind == NodeKind::BuiltinType) *type = deep_copy(*plain);
+    } else if (type) {
+        read_type(*type);
     }
     def.tree = std::move(tree);
     return def;
@@ -673,12 +700,10 @@ semantics::SelectedDefinition constexpr_definition_of_call(SymbolTable& st, cons
         return {};
     if (semantics::SelectedDefinition member = static_member_of_template_id(st, *call.children[0]);
         member.tree) return member;
-    // `x.f(1)`: the function that is no template.
-    if (call.children[0]->kind == NodeKind::MemberAccess) {
-        semantics::SelectedDefinition def;
-        const Declaration* const f = pick_unevaluated_callee(st, call, scope).decl;
-        if (f && !f->is_template && !f->is_deleted) def.function = f;
-        return def;
+    if (call.children[0]->kind == NodeKind::MemberAccess) {   // `x.f(1)`
+        PickResult pick;
+        (void)pick_unevaluated_callee(st, call, scope, nullptr, &pick);
+        return definition_of_pick(st, pick);
     }
     if (!scope) {
         // Asked away from the call: from where its pinned name is declared.
@@ -726,6 +751,13 @@ semantics::SelectedDefinition constexpr_definition_of_call(SymbolTable& st, cons
     return definition_of_pick(st, pick);
 }
 
+semantics::SelectedDefinition constexpr_constructor(SymbolTable& st, const Declaration& cls, const std::vector<const Node*>& args,
+                                                    Scope* scope) {
+    if (cls.is_template || std::any_of(args.begin(), args.end(), [](const Node* a) { return !a || tree_has_dependent_name_ref(*a); })) return {};
+    UnevaluatedOperandScope unevaluated(scope);
+    return definition_of_pick(st, best_constructor(cls, args, st, scope, st.instance_registry(), /*allow_explicit=*/true));
+}
+
 static semantics::SelectedDefinition definition_of_pick(SymbolTable& st, const PickResult& pick) {
     semantics::SelectedDefinition def;
     if (pick.concrete && !pick.template_decl) {
@@ -734,8 +766,8 @@ static semantics::SelectedDefinition definition_of_pick(SymbolTable& st, const P
     }
     const Declaration* d = pick.template_decl;
     if (!d || d->kind != DeclKind::Function || d->is_deleted
-        || (!d->is_constexpr && !d->is_consteval) || !d->ast_node
-        || d->ast_node->kind != NodeKind::FuncDef)
+        || (!d->is_constexpr && !d->is_consteval && !semantics::is_call_operator_of_a_stateless_closure(*d)) || !d->ast_node
+        || (d->ast_node->kind != NodeKind::FuncDef && d->ast_node->kind != NodeKind::CtorDef))
         return {};
     for (const auto& [name, bound] : pick.template_mapping)
         if (!bound || tree_has_dependent_name_ref(*bound)) return {};
@@ -799,7 +831,22 @@ static semantics::SelectedDefinition definition_of_pick(SymbolTable& st, const P
     }
     if (Node* const body = sr.tree->children.empty() ? nullptr : sr.tree->children.back().get())
         read_constants_of_specializations(*body, st, d->owning_scope);
-    return definition_of_copy(st, *d, std::move(sr.tree));
+    def = definition_of_copy(st, *d, std::move(sr.tree));
+    if (def.tree && semantics::asks_the_backend() && st.instance_registry()) {
+        auto own = std::make_shared<PickResult>();
+        own->template_decl = d;
+        const auto keep = [&](const Node* bound) {
+            own->mapping_storage.push_back(deep_copy(*bound));
+            return own->mapping_storage.back().get();
+        };
+        for (const auto& [name, bound] : pick.template_mapping) own->template_mapping[name] = keep(bound);
+        for (const auto& [name, pack] : pick.template_pack_mapping) {
+            auto& elements = own->template_pack_mapping[name];
+            for (const Node* bound : pack) elements.push_back(keep(bound));
+        }
+        def.instance = [own, &st] { return object_call_template_winner(*own, nullptr, st, *st.instance_registry()); };
+    }
+    return def;
 }
 
 bool member_object_is_const(const Node& member_access, const Scope* scope, SymbolTable& st) {
@@ -834,7 +881,7 @@ UnevaluatedPick pick_unevaluated_among(
         const std::vector<Declaration*>& hit, const Node& member_access,
         bool recv_is_const, const Node& args, SymbolTable& st,
         const Scope* scope, std::size_t min_candidates,
-        std::optional<bool>* nothrow) {
+        std::optional<bool>* nothrow, PickResult* picked) {
     if (args.kind != NodeKind::ArgList) return {};
     std::vector<const Node*> args_v;
     args_v.reserve(args.children.size());
@@ -868,7 +915,9 @@ UnevaluatedPick pick_unevaluated_among(
     if (pick.template_decl || pick.concrete) {
         if (nothrow) *nothrow = declared_nothrow(pick.template_decl ? *pick.template_decl : *pick.concrete, st, &pick,
                                                  args_v.size());
-        return unevaluated_pick_of(pick, st, scope, args_v);
+        UnevaluatedPick out = unevaluated_pick_of(pick, st, scope, args_v);
+        if (picked) *picked = std::move(pick);
+        return out;
     }
     // No candidate is viable while the class of a parameter has no instance: a later pass selects one.
     if (nothrow && !semantics::in_final_fold()) {
@@ -880,7 +929,7 @@ UnevaluatedPick pick_unevaluated_among(
 }
 
 UnevaluatedPick pick_unevaluated_callee(SymbolTable& st, const Node& call, Scope* scope,
-                                        std::optional<bool>* nothrow) {
+                                        std::optional<bool>* nothrow, PickResult* picked) {
     if (call.kind != NodeKind::CallExpr || call.children.size() != 2 || !call.children[0]
         || !call.children[1] || call.children[1]->kind != NodeKind::ArgList) return {};
     // An argument `f<P>()` has the type of the specialization, defaulted template arguments included.
@@ -942,7 +991,7 @@ UnevaluatedPick pick_unevaluated_callee(SymbolTable& st, const Node& call, Scope
         if (ambiguous || undecided) return {};
     }
     return pick_unevaluated_among(hit, *callee, member_object_is_const(*callee, scope, st),
-                                  *call.children[1], st, scope, 1, nothrow);
+                                  *call.children[1], st, scope, 1, nothrow, picked);
 }
 
 // overload.h

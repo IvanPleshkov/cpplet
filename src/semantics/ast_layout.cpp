@@ -572,6 +572,7 @@ const Node* peel_ref_cv(const Node* t) {
 struct SizeAlign {
     std::int64_t size = -1;
     std::int64_t align = -1;
+    std::int64_t scalar_size = -1;   // of an arithmetic type or an enumeration, or of such an element
 };
 
 // sizeof / alignof of a complete object type described by `ts` (a scalar
@@ -584,13 +585,13 @@ SizeAlign object_layout(const target::TypeShape& ts, Ctx& c) {
         case K::Int: {
             const target::ScalarRep r = c.ti.int_rep(ts.int_kind);
             if (!r.size) return {};
-            e = {r.size, r.align};
+            e = {r.size, r.align, r.size};
             break;
         }
         case K::Float: {
             const target::ScalarRep r = c.ti.float_rep(ts.float_kind);
             if (!r.size) return {};
-            e = {r.size, r.align};
+            e = {r.size, r.align, r.size};
             break;
         }
         case K::Pointer: {
@@ -677,6 +678,14 @@ NodePtr sizeof_expression_type(const Node& operand, SymbolTable& st, const Scope
         const UnevaluatedOperandScope unevaluated(scope);
         type = infer_type(operand, st, scope, st.instance_registry());
     }
+    if (!type && operand.kind == NodeKind::CallExpr) {   // `twice(1)` of a lambda or an object: `auto operator()(U) const`
+        Node named;
+        named.kind = NodeKind::DecltypeExpr;
+        named.start_loc = operand.start_loc;
+        named.children.push_back(deep_copy(operand));
+        type = reduce_decltype_template_arg(named, st, scope);
+        if (type && type->kind == NodeKind::DecltypeExpr) type = nullptr;
+    }
     if (type && type->kind == NodeKind::ReferenceType && !type->children.empty())
         return std::move(type->children[0]);
     return type;
@@ -698,7 +707,7 @@ std::optional<std::int64_t> ast_sizeof_query(const Node& query, SymbolTable& st,
         operand = inferred.get();
     }
     const std::int64_t value = query.keyword_id == KeywordId::Alignof
-        ? ast_alignof(*operand, st, scope)
+        ? ast_alignof_asked(query, *operand, st, scope)
         : ast_sizeof(*operand, st, scope);
     if (value < 0) return std::nullopt;
     return value;
@@ -710,6 +719,16 @@ std::int64_t ast_sizeof(const Node& type, SymbolTable& st, const Scope* scope, A
 
 std::int64_t ast_alignof(const Node& type, SymbolTable& st, const Scope* scope, AstLayoutRefusal* refusal) {
     return layout_of(type, st, scope, refusal).align;
+}
+
+std::int64_t asked_alignment(const Node& query, std::int64_t size, std::int64_t align) {
+    return !query.text.empty() && size == 8 && align == 4 ? 8 : align;
+}
+
+std::int64_t ast_alignof_asked(const Node& query, const Node& type, SymbolTable& st, const Scope* scope,
+                               AstLayoutRefusal* refusal) {
+    const SizeAlign of_type = layout_of(type, st, scope, refusal);
+    return of_type.scalar_size > 0 ? asked_alignment(query, of_type.scalar_size, of_type.align) : of_type.align;
 }
 
 namespace {

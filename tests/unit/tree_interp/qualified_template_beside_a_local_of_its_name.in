@@ -1,0 +1,45 @@
+// A name behind a `::` finds no parameter and no variable of a block: `n::a<I>` is the template of `n`
+// beside an `int a`. 42 = all checks passed.
+#include <algorithm>
+#include <vector>
+using I = int;
+namespace n {
+template <class T> constexpr int a = 4;
+template <int N> constexpr int v = N;
+int x = 1;
+}
+namespace m {
+template <class T> int count(T t) { return t; }
+}
+struct S {
+    static const int count = 3;
+    static bool below(int size) { return S::count < size; }
+};
+
+int largest(int max, int min) {
+    std::vector<int> all{3, 1, 2};
+    const int count = std::count_if(all.begin(), all.end(), [&](int count) { return count < max; });
+    return std::max<int>(max, min) * 10 + (count);
+}
+
+template <class T> int in_template(T a) { return (a) - n::a<T> - (a) + n::v<sizeof(T)>; }
+
+int main() {
+    int a = 1, c = 2, count = 4, size = 9;
+    if ((c) + n::a<I> + (a) != 7) return 50;
+    if (((c) * n::a<I> - (a)) != 7) return 51;
+    ((c) + n::a<I> + (a));
+    auto sum = [&](int a, int c) { return ((c) + n::a<I> + (a)); };
+    if (sum(5, 6) != 15) return 52;
+    if (largest(3, 5) != 52) return 53;
+    if (in_template(3) != 0) return 54;
+    if (m::count<int>(5) + (count) != 9) return 55;
+
+    // Comparisons still.
+    if (!(S::count < size && size > (count))) return 56;
+    if (!S::below(9)) return 57;
+    const int y = 5;
+    if ((c) + n::x < y > +2) return 58;
+    if (!((c) + n::x < y > -(a))) return 59;
+    return 42;
+}

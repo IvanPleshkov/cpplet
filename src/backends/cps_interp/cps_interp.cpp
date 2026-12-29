@@ -621,6 +621,9 @@ struct Shared {
     // intrinsic addresses it, so a guest cannot forge it — see
     // execution_liveness.h and the design in #901.
     std::uint64_t transitions = 0;
+    // How many of them an evaluation at compile time may take: `while (true) {}` in a constant expression ends
+    // with an error ([implimits]/2; g++ stops after 2^25 operations, each of which is some steps here).
+    std::uint64_t transitions_allowed = std::numeric_limits<std::uint64_t>::max();
     // #2300 T7a — the CPPLET_HEAP_STATS count of heap blocks in bytes.
     std::uint64_t stat_byte_blocks = 0;
 };
@@ -801,7 +804,10 @@ public:
     // evaluation — see `const_eval_`.
     void set_constant_evaluation(bool on) { const_eval_ = on; }
     // The question is whether the expression is a constant one.
-    void judge_constant() { const_eval_ = judges_constant_ = true; }
+    void judge_constant() {
+        const_eval_ = judges_constant_ = true;
+        shared_->transitions_allowed = shared_->transitions + (std::uint64_t{1} << 28);
+    }
     // `ConstantEvaluator::evaluate_unchanging`.
     void refuse_changeable_variables() { unchanging_only_ = true; }
     // #2319 — a constant evaluation refuses the undefined behaviour a
@@ -7512,7 +7518,8 @@ private:
             // THE step of the machine: nothing the guest does advances
             // execution without passing through it, so a nonzero delta
             // across a scheduler run is proof the program ran.
-            ++shared_->transitions;
+            if (++shared_->transitions > shared_->transitions_allowed)
+                boom("the evaluation does not end within the steps allowed, in a constant expression");
             if (unwinding_) { unwind_one(); continue; }
             // The three DESCEND tags read nothing but `node`: dispatch them
             // without moving the whole entry off the stack (about half of

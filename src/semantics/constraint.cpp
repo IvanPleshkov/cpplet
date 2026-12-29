@@ -987,6 +987,19 @@ bool is_more_constrained(const AssociatedConstraints& constraint_a,
     return more;
 }
 
+// Does `x = y` call a private or protected `operator=` that `from` may name? The traits, which ask from
+// no class, refuse it.
+static bool assigns_by_a_member_open_to(const Node& e, SymbolTable& st, const Scope* scope, const Scope* from) {
+    if (!from || e.kind != NodeKind::BinaryOp || e.punct_id != PunctuatorId::Assign || e.children.size() != 2
+        || !e.children[0] || !e.children[1]) return false;
+    const Declaration* selected = nullptr;
+    PickProbe probe;
+    (void)try_member_operator(st, {e.children[0].get(), e.children[1].get()}, scope, "operator=", nullptr, nullptr, &probe,
+                              &selected, st.instance_registry());
+    return selected && !probe.undecided && !probe.ambiguous && selected->access != Declaration::Access::Public
+        && !deleted_or_inaccessible(selected, from, nullptr, st);
+}
+
 bool class_constraints_fail(const Node& tid, SymbolTable& st, const Scope* scope) {
     if (tid.kind != NodeKind::TemplateId || tid.children.size() < 2 || !tid.children[0]
         || !tid.children[1]) return false;
@@ -3032,7 +3045,8 @@ ConstraintResult eval_requires_expr(const Node& re,
                           == LogicalNotVerdict::IllFormed)
                 return false;
         }
-        if (assignment_provably_ill_formed(st, e, eval_scope)) return false;
+        if (assignment_provably_ill_formed(st, e, eval_scope)
+            && !assigns_by_a_member_open_to(e, st, eval_scope, access_scope)) return false;
         waits = false;
         if (operands_provably_refused(e, st, eval_scope, access_scope, definition_scope ? &e : nullptr, waits)) return false;
         req_undecided |= waits;
@@ -4779,6 +4793,29 @@ NodePtr static_member_constant(const Node& qn, SymbolTable& st,
             cast->children.push_back(std::move(si.tree));
             return cast;
         }
+    } else if (object && (object->kind == NodeKind::ArrayType || class_decl_for_type(*object, st, ms, st.instance_registry())
+                          || object->kind == NodeKind::TemplateId)
+               && !tree_has_dependent_name_ref(*object)) {
+        // `static constexpr P p{1, 2};` is `P{1, 2}`: the list alone says no type.
+        const NodeKind given = si.tree->kind;
+        auto made = std::make_unique<Node>();
+        made->kind = NodeKind::CallExpr;
+        made->start_loc = si.tree->start_loc;
+        made->end_loc = si.tree->end_loc;
+        made->tu_index = si.tree->tu_index;
+        made->tu_order = si.tree->tu_order;
+        made->children.push_back(deep_copy(*object));
+        if (given != NodeKind::InitList && given != NodeKind::ArgList) {
+            auto list = std::make_unique<Node>();
+            list->kind = object->kind == NodeKind::ArrayType ? NodeKind::InitList : NodeKind::ArgList;
+            list->start_loc = made->start_loc;
+            list->end_loc = made->end_loc;
+            list->children.push_back(std::move(si.tree));
+            made->children.push_back(std::move(list));
+        } else {
+            made->children.push_back(std::move(si.tree));
+        }
+        return made;
     }
     return std::move(si.tree);
 }
@@ -5148,7 +5185,7 @@ bool fold_sizeof_in_place(Node& n, SymbolTable& st, const Scope* scope,
     semantics::AstLayoutRefusal refusal;
     const std::int64_t v =
         n.keyword_id == KeywordId::Alignof
-            ? semantics::ast_alignof(*operand, st, scope, &refusal)
+            ? semantics::ast_alignof_asked(n, *operand, st, scope, &refusal)
             : semantics::ast_sizeof(*operand, st, scope, &refusal);
     if (!tree_has_dependent_name_ref(*operand)) {
         if (refusal.kind == semantics::AstLayoutRefusal::Incomplete) return false;
@@ -5729,6 +5766,8 @@ bool evaluate_concept_id_to_bool(const Node& tid,
                                   bool& out) {
     const Declaration* cd = resolve_concept_id_decl(tid, st, scope);
     if (!cd) return false;
+    // `std::reverse_iterator i(e);`: a later round gives `decltype(i)` its arguments.
+    if (semantics::mentions_pending_ctad_decltype(tid)) return false;
     const SubstitutionContext written_in(scope);
     // Pin the resolved concept on the head so the `lookup_concept`
     // call inside `eval_concept_id` takes its fast path — without the
@@ -5983,6 +6022,12 @@ void qualify_own_statics(Node& e, const Scope* in, SymbolTable& st, const Requir
     if (e.kind == NodeKind::RequiresExpr) return;
     const Node* const called = requirement && e.kind == NodeKind::CallExpr ? callee_name(e) : nullptr;
     const bool hidden = called && requirement->declare(called->text);
+    if (hidden && called->resolved_decl && called->resolved_decl->name == called->text && called->resolved_decl->owning_scope
+        && called->resolved_decl->owning_scope->kind == ScopeKind::Class) {   // so was it bound in the pattern
+        Node& name = e.children[0]->kind == NodeKind::TemplateId ? *e.children[0]->children[0] : *e.children[0];
+        name.resolved_decl = nullptr;
+        e.resolved_decl = nullptr;
+    }
     if (const Scope* const cls = hidden ? nullptr : class_of_called_static(e, in, st)) {
         // `S::fits<T>()` is the template `S::fits` with its arguments.
         NodePtr& name = e.children[0]->kind == NodeKind::TemplateId ? e.children[0]->children[0] : e.children[0];
@@ -6518,6 +6563,7 @@ ConstraintResult evaluate_constraint(const Node& expr,
                                       const SubstitutionPackMap& pack_mapping,
                                       SymbolTable& st,
                                       const Scope* scope) {
+    const semantics::AsksTheBackend asks;
     // `same<decltype(a), int>`, `Is<decltype(a)>::value`, `__is_same(decltype(a), int)`.
     if ((expr.kind == NodeKind::TemplateId || expr.kind == NodeKind::QualifiedName
          || expr.kind == NodeKind::CallExpr || expr.kind == NodeKind::BinaryOp || expr.kind == NodeKind::UnaryOp)

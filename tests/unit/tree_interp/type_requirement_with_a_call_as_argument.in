@@ -1,0 +1,27 @@
+// #3457 -- `typename X<R::size()>` names a type only where the call is a constant expression.
+template <auto> struct require_constant;
+template <class R> concept tiny = requires { typename require_constant<R::size()>; } && (R::size() <= 1);
+template <class R> concept counted = requires { typename require_constant<R::size() + 1>; };
+template <class R> concept guarded = requires { typename require_constant<sizeof(R) == 1 || R::size() == 3>; };
+
+struct A { static constexpr int size() { return 1; } };
+struct B { constexpr int size() const { return 1; } };   // needs an object
+struct D { static int size(); };                         // no constant
+struct E { static consteval int size() { return 5; } };
+struct F : A {};
+struct G { long pad; static constexpr int size() { return 3; } };
+template <class T> struct Of { static constexpr int size() { return sizeof(T); } };
+struct None {};
+
+template <class R> int f() { if constexpr (tiny<R>) return 1; else return 2; }
+template <class R> requires tiny<R> int g(R) { return 1; }
+template <class R> int g(R) { return 2; }
+
+int main() {
+    if (f<A>() != 1 || f<B>() != 2 || f<D>() != 2 || f<E>() != 2) return 50;
+    if (f<F>() != 1 || f<Of<char>>() != 1 || f<Of<int>>() != 2 || f<None>() != 2) return 51;
+    if (!counted<A> || counted<B> || counted<D> || !counted<E> || !counted<Of<int>> || counted<None>) return 52;
+    if (!guarded<A> || !guarded<D> || !guarded<G>) return 53;
+    if (g(A{}) != 1 || g(B{}) != 2 || g(D{}) != 2 || g(F{}) != 1 || g(None{}) != 2) return 54;
+    return 42;
+}
