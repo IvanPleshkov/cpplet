@@ -104,10 +104,11 @@ struct ClassAround {
 // The type `n`, written in the classes `around` (the innermost first), as it is written
 // outside: a member's name becomes `path::name`, the class's own `path`.
 void qualify_member_names(NodePtr& n, const std::vector<ClassAround>& around,
-                          const SubstitutionMap& params, const SubstitutionPackMap& packs) {
+                          const SubstitutionMap& params, const SubstitutionPackMap& packs,
+                          const std::unordered_set<std::string_view>& hidden = {}) {
     if (!n) return;
     if (n->kind == NodeKind::QualifiedName || n->kind == NodeKind::MemberAccess) {
-        if (!n->children.empty()) qualify_member_names(n->children[0], around, params, packs);
+        if (!n->children.empty()) qualify_member_names(n->children[0], around, params, packs, hidden);
         return;
     }
     if (n->kind != NodeKind::NameRef) {
@@ -117,11 +118,17 @@ void qualify_member_names(NodePtr& n, const std::vector<ClassAround>& around,
             && std::none_of(around.begin(), around.end(), [&](const ClassAround& c) {
                    return c.members->find_direct(n->children[0]->text);
                });
+        std::unordered_set<std::string_view> inner;
+        if (n->kind == NodeKind::RequiresExpr || n->kind == NodeKind::LambdaExpr) {
+            inner = hidden;
+            ast_helpers::add_parameter_names(*n, inner);
+        }
+        const auto& hidden_in = inner.empty() ? hidden : inner;
         for (std::size_t i = id ? 1 : 0; i < n->children.size(); ++i)
-            qualify_member_names(n->children[i], around, params, packs);
+            qualify_member_names(n->children[i], around, params, packs, hidden_in);
         return;
     }
-    if (params.count(n->text) || packs.count(n->text)) return;
+    if (params.count(n->text) || packs.count(n->text) || hidden.count(n->text)) return;
     for (const ClassAround& c : around) {
         if (c.members->owning_decl && n->text == c.members->owning_decl->name) {
             n = deep_copy(*c.path);

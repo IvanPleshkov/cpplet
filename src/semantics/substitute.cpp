@@ -1423,12 +1423,22 @@ NodePtr walk(const Node& subtree,
                     }
                     std::vector<NodePtr> expanded;
                     expanded.reserve(elements.size());
+                    // `(0 + ... + is_same_v<U, O>)` with `O...` for `O`, in the class that `O` is a
+                    // parameter of: a fold over that pack stays.
+                    std::vector<bool> stays_a_fold(elements.size());
                     for (std::size_t i = 0; i < elements.size(); ++i) {
                         SubstitutionMap per_iter = mapping;
+                        std::size_t packs_in_i = 0;
                         for (std::string_view pn : pack_names) {
-                            per_iter[pn] =
-                                pack_mapping.find(pn)->second[i];
+                            const Node* element = pack_mapping.find(pn)->second[i];
+                            if (element && element->kind == NodeKind::PackExpansion && !element->children.empty()) {
+                                element = element->children[0].get();
+                                ++packs_in_i;
+                            }
+                            per_iter[pn] = element;
                         }
+                        if (packs_in_i != 0 && packs_in_i != pack_names.size()) return out;
+                        stays_a_fold[i] = packs_in_i != 0;
                         expanded.push_back(
                             walk(*pack_side, per_iter, pack_mapping,
                                   injected, ti,
@@ -1451,19 +1461,41 @@ NodePtr walk(const Node& subtree,
                         bop->children.push_back(std::move(r));
                         return bop;
                     };
+                    const auto mk_inner_fold = [&](NodePtr l, NodePtr r, int inner_form) {
+                        auto fold = std::make_unique<Node>();
+                        fold->kind = NodeKind::FoldExpr;
+                        fold->punct_id = op;
+                        fold->int_value = inner_form;
+                        fold->start_loc = out->start_loc;
+                        fold->end_loc = out->end_loc;
+                        if (l) fold->children.push_back(std::move(l));
+                        if (r) fold->children.push_back(std::move(r));
+                        return fold;
+                    };
                     NodePtr acc;
                     if (init_side) acc = deep_copy(*init_side);
                     if (is_left) {
-                        for (auto& e : expanded) {
+                        for (std::size_t i = 0; i < expanded.size(); ++i) {
+                            NodePtr& e = expanded[i];
+                            if (stays_a_fold[i]) {
+                                const int inner_form = acc ? 3 : 1;
+                                acc = mk_inner_fold(std::move(acc), std::move(e), inner_form);
+                                continue;
+                            }
                             if (!acc) { acc = std::move(e); continue; }
                             acc = mk_fold(std::move(acc), std::move(e));
                         }
                     } else {
                         // Right fold — iterate elements in reverse.
-                        for (auto it = expanded.rbegin();
-                             it != expanded.rend(); ++it) {
-                            if (!acc) { acc = std::move(*it); continue; }
-                            acc = mk_fold(std::move(*it), std::move(acc));
+                        for (std::size_t i = expanded.size(); i-- > 0;) {
+                            NodePtr& e = expanded[i];
+                            if (stays_a_fold[i]) {
+                                const int inner_form = acc ? 2 : 0;
+                                acc = mk_inner_fold(std::move(e), std::move(acc), inner_form);
+                                continue;
+                            }
+                            if (!acc) { acc = std::move(e); continue; }
+                            acc = mk_fold(std::move(e), std::move(acc));
                         }
                     }
                     if (acc) return acc;

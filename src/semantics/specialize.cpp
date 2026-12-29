@@ -3624,6 +3624,12 @@ private:
             }
             return;
         }
+        if (n.kind == NodeKind::RequiresExpr || n.kind == NodeKind::LambdaExpr) {
+            std::unordered_set<std::string_view> hidden = own;
+            ast_helpers::add_parameter_names(n, hidden);
+            rewrite_children(n, 0, hidden);
+            return;
+        }
         if (n.kind == NodeKind::QualifiedName) {
             // Only the first component is looked up here; the arguments
             // of the others are.

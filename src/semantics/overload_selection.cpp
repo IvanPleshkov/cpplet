@@ -766,7 +766,7 @@ static semantics::SelectedDefinition definition_of_pick(SymbolTable& st, const P
     }
     const Declaration* d = pick.template_decl;
     if (!d || d->kind != DeclKind::Function || d->is_deleted
-        || (!d->is_constexpr && !d->is_consteval) || !d->ast_node
+        || (!d->is_constexpr && !d->is_consteval && !semantics::is_call_operator_of_a_stateless_closure(*d)) || !d->ast_node
         || (d->ast_node->kind != NodeKind::FuncDef && d->ast_node->kind != NodeKind::CtorDef))
         return {};
     for (const auto& [name, bound] : pick.template_mapping)

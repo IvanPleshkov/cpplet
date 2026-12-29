@@ -6,6 +6,7 @@
 #include <functional>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 
 // Small, shape-only AST accessors that several semantics passes had each
 // re-typed by hand (#1052, docs/design/consolidation/dups.md). Nothing
@@ -444,6 +445,17 @@ inline const Node* template_param_name_node(const Node& p) {
 inline std::string_view template_param_name(const Node& p) {
     const Node* n = template_param_name_node(p);
     return n ? std::string_view(n->text) : std::string_view();
+}
+
+// Adds the names of the parameters of `e`, a requires-expression or a lambda: they hide
+// a member of the class around it, `requires(U make) { make(); }`.
+inline void add_parameter_names(const Node& e, std::unordered_set<std::string_view>& names) {
+    for (const auto& c : e.children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::ParenGroup || c->kind == NodeKind::ParamList) add_parameter_names(*c, names);
+        if (c->kind == NodeKind::ParamDecl && c->children.size() > 1 && c->children[1]
+            && c->children[1]->kind == NodeKind::NameRef) names.insert(c->children[1]->text);
+    }
 }
 
 // The parameter of the template `template_decl` that argument `k` stands for; a pack takes the rest.

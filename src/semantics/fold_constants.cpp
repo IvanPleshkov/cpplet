@@ -48,6 +48,17 @@
 
 namespace semantics {
 
+bool is_call_operator_of_a_stateless_closure(const Declaration& d) {
+    const Scope* const s = d.owning_scope;
+    const Declaration* const cls = s && s->kind == ScopeKind::Class ? s->owning_decl : nullptr;
+    if (d.kind != DeclKind::Function || !cls || cls->name.substr(0, 9) != "__lambda_" || !cls->ast_node
+        || cls->ast_node->kind != NodeKind::ClassDecl) return false;
+    for (const auto& c : cls->ast_node->children)
+        if (c && c->kind == NodeKind::ClassBody)
+            return std::none_of(c->children.begin(), c->children.end(),
+                                [](const NodePtr& m) { return m && m->kind == NodeKind::VarDecl; });
+    return false;
+}
 
 namespace {
 
@@ -3627,20 +3638,6 @@ const Declaration* final_overrider(const Declaration& d, const Declaration* cls)
     return nullptr;
 }
 
-// The call operator of a closure without captures, which reads no object and is constexpr without
-// the word where it can be ([expr.prim.lambda.closure]/5).
-bool is_call_operator_of_a_stateless_closure(const Declaration& d) {
-    const Scope* const s = d.owning_scope;
-    const Declaration* const cls = s && s->kind == ScopeKind::Class ? s->owning_decl : nullptr;
-    if (d.kind != DeclKind::Function || !cls || cls->name.substr(0, 9) != "__lambda_" || !cls->ast_node
-        || cls->ast_node->kind != NodeKind::ClassDecl) return false;
-    for (const auto& c : cls->ast_node->children)
-        if (c && c->kind == NodeKind::ClassBody)
-            return std::none_of(c->children.begin(), c->children.end(),
-                                [](const NodePtr& m) { return m && m->kind == NodeKind::VarDecl; });
-    return false;
-}
-
 // The variable `l` of the call `l(41)`; once resolved, the name stands for the call operator.
 const Declaration* variable_of_called_closure(const Node& callee) {
     const Declaration* const d = callee.kind == NodeKind::NameRef ? callee.resolved_decl : nullptr;
@@ -4760,6 +4757,15 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                                                                   || callee->punct_id == PunctuatorId::Star)))
                        && callee->children.size() == 1 && callee->children[0])
                     callee = callee->children[0].get();
+                // A requires-clause is read before its names are bound: `l(sizeof(T))`, `plus(1)`.
+                NodePtr pinned;
+                if (const Declaration* named = nullptr; ctx.symbols && callee->kind == NodeKind::NameRef && !callee->resolved_decl
+                    && !callee->is_dependent && !too_deep(depth) && !(ctx.params && frame_value(*ctx.params, *callee))
+                    && callee_is_object(*ctx.symbols, *callee, written_in(ctx), &named) && named) {
+                    pinned = deep_copy(*callee);
+                    pinned->resolved_decl = const_cast<Declaration*>(named);
+                    callee = pinned.get();
+                }
                 // `fp(21)` with `constexpr int (*fp)(int) = twice;`
                 if (const Node* const init = constant_function_pointer(*callee)) callee = init;
                 // `l(2)` with `constexpr auto l = [](int x) { … };`
@@ -4798,6 +4804,17 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                         ret_type = fn->children.empty() ? nullptr : fn->children[0].get();
                         if (ret_type && ast_helpers::is_auto_builtin(*ret_type)) ret_type = nullptr;
                     } else {
+                        // In a requires-clause nothing has made it: `gen(T{})` with `[](auto n) { return sizeof(n); }`.
+                        if (is_generic_lambda(*callee) && ctx.selected_definition) {
+                            const SelectedDefinition def = (*ctx.selected_definition)(expr, ctx.call_scope);
+                            if (def.tree && !def.tree->children.empty() && def.tree->children[0]) {
+                                std::vector<const Node*> arg_nodes;
+                                for (const auto& a : args.children) arg_nodes.push_back(a.get());
+                                const Node* const ret = def.tree->children[0].get();
+                                return eval_function_body(def.tree.get(), ast_helpers::is_auto_builtin(*ret) ? nullptr : ret, arg_nodes,
+                                                          depth, ctx, nullptr, def.scopes.front().get());
+                            }
+                        }
                         ret_type = return_type_of_lambda(*fn);
                     }
                     if (ret_type && !nttp_param_builtin(*ret_type)) return {};
@@ -4877,16 +4894,6 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                         && (callee->kind == NodeKind::CallExpr || callee->kind == NodeKind::SubscriptExpr
                             || ((callee->kind == NodeKind::NameRef || callee->kind == NodeKind::QualifiedName)
                                 && (!d || d->kind == DeclKind::Variable)))) {
-                        // (The name of a callee that nothing has resolved.)
-                        const Declaration* named = nullptr;
-                        NodePtr pinned;
-                        if (!d && ctx.symbols && callee->kind == NodeKind::NameRef && !callee->is_dependent
-                            && !(ctx.params && frame_value(*ctx.params, *callee))
-                            && callee_is_object(*ctx.symbols, *callee, written_in(ctx), &named) && named) {
-                            pinned = deep_copy(*callee);
-                            pinned->resolved_decl = const_cast<Declaration*>(named);
-                            callee = pinned.get();
-                        }
                         const FoldedValue object = eval(*callee, depth + 1, ctx);
                         if (object.kind == FoldedValue::Object && !is_array(object.held->object)) {
                             const EvalCtx::Known known{callee, &object, ctx.known};

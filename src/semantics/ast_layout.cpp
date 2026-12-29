@@ -677,6 +677,14 @@ NodePtr sizeof_expression_type(const Node& operand, SymbolTable& st, const Scope
         const UnevaluatedOperandScope unevaluated(scope);
         type = infer_type(operand, st, scope, st.instance_registry());
     }
+    if (!type && operand.kind == NodeKind::CallExpr) {   // `twice(1)` of a lambda or an object: `auto operator()(U) const`
+        Node named;
+        named.kind = NodeKind::DecltypeExpr;
+        named.start_loc = operand.start_loc;
+        named.children.push_back(deep_copy(operand));
+        type = reduce_decltype_template_arg(named, st, scope);
+        if (type && type->kind == NodeKind::DecltypeExpr) type = nullptr;
+    }
     if (type && type->kind == NodeKind::ReferenceType && !type->children.empty())
         return std::move(type->children[0]);
     return type;

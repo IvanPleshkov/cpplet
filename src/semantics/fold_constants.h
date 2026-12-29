@@ -583,6 +583,10 @@ bool holds_type_trait(const Node& n);
 // declared with a placeholder?
 bool is_generic_lambda(const Node& lambda);
 
+// The call operator of a closure without captures, which reads no object and is constexpr without
+// the word where it can be ([expr.prim.lambda.closure]/5).
+bool is_call_operator_of_a_stateless_closure(const Declaration& d);
+
 // The NoexceptSpec child of a function-like node, or null.
 const Node* exception_spec_of(const Node& fn);
 

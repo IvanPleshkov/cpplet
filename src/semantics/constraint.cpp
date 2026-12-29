@@ -6021,6 +6021,12 @@ void qualify_own_statics(Node& e, const Scope* in, SymbolTable& st, const Requir
     if (e.kind == NodeKind::RequiresExpr) return;
     const Node* const called = requirement && e.kind == NodeKind::CallExpr ? callee_name(e) : nullptr;
     const bool hidden = called && requirement->declare(called->text);
+    if (hidden && called->resolved_decl && called->resolved_decl->name == called->text && called->resolved_decl->owning_scope
+        && called->resolved_decl->owning_scope->kind == ScopeKind::Class) {   // so was it bound in the pattern
+        Node& name = e.children[0]->kind == NodeKind::TemplateId ? *e.children[0]->children[0] : *e.children[0];
+        name.resolved_decl = nullptr;
+        e.resolved_decl = nullptr;
+    }
     if (const Scope* const cls = hidden ? nullptr : class_of_called_static(e, in, st)) {
         // `S::fits<T>()` is the template `S::fits` with its arguments.
         NodePtr& name = e.children[0]->kind == NodeKind::TemplateId ? e.children[0]->children[0] : e.children[0];
