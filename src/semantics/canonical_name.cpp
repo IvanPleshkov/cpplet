@@ -708,14 +708,16 @@ void append_member_shape(const Node& n, std::string& out) {
     out += std::to_string(static_cast<int>(n.kind));
     out += ':';
     out += n.text;
-    // An alias of a class or a block is one per instance: `iterator_traits<__iter>::reference` of
-    // `reverse_view<V>` leads to that of `reverse_view<W>`, another `__iter`, for a view of a view.
-    const ::Declaration* const alias = n.kind == NodeKind::NameRef ? n.resolved_decl : nullptr;
-    if (alias && alias->ast_node && alias->owning_scope
-        && (alias->ast_node->kind == NodeKind::UsingAliasDecl || alias->ast_node->kind == NodeKind::TypedefDecl)
-        && alias->owning_scope->kind != ScopeKind::Namespace && alias->owning_scope->kind != ScopeKind::Global) {
+    // A type of a class or a block is one per instance: `iterator_traits<__iter>::reference` of
+    // `reverse_view<V>` leads to that of `reverse_view<W>`, another `__iter`, for a view of a view,
+    // and `iterator<false>` of a `transform_view` to that of the `transform_view` below it.
+    const ::Declaration* const named = n.kind == NodeKind::NameRef ? n.resolved_decl : nullptr;
+    if (named && named->ast_node && named->owning_scope
+        && (named->ast_node->kind == NodeKind::ClassDecl || named->ast_node->kind == NodeKind::UsingAliasDecl
+            || named->ast_node->kind == NodeKind::TypedefDecl)
+        && named->owning_scope->kind != ScopeKind::Namespace && named->owning_scope->kind != ScopeKind::Global) {
         out += '@';
-        text_format::append_hex(out, static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(alias)), 1);
+        text_format::append_hex(out, static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(named)), 1);
     }
     // c6f1p3 — a literal's VALUE is its identity: the folder builds an
     // `IntegerLit` / `BoolLit` with `int_value` set and `text` EMPTY
