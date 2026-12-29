@@ -799,7 +799,22 @@ static semantics::SelectedDefinition definition_of_pick(SymbolTable& st, const P
     }
     if (Node* const body = sr.tree->children.empty() ? nullptr : sr.tree->children.back().get())
         read_constants_of_specializations(*body, st, d->owning_scope);
-    return definition_of_copy(st, *d, std::move(sr.tree));
+    def = definition_of_copy(st, *d, std::move(sr.tree));
+    if (def.tree && semantics::asks_the_backend() && st.instance_registry()) {
+        auto own = std::make_shared<PickResult>();
+        own->template_decl = d;
+        const auto keep = [&](const Node* bound) {
+            own->mapping_storage.push_back(deep_copy(*bound));
+            return own->mapping_storage.back().get();
+        };
+        for (const auto& [name, bound] : pick.template_mapping) own->template_mapping[name] = keep(bound);
+        for (const auto& [name, pack] : pick.template_pack_mapping) {
+            auto& elements = own->template_pack_mapping[name];
+            for (const Node* bound : pack) elements.push_back(keep(bound));
+        }
+        def.instance = [own, &st] { return object_call_template_winner(*own, nullptr, st, *st.instance_registry()); };
+    }
+    return def;
 }
 
 bool member_object_is_const(const Node& member_access, const Scope* scope, SymbolTable& st) {

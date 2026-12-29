@@ -3529,6 +3529,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             // fall through to the FuncAddr / placeholder path below.
             {
                 bool satisfied = false;
+                const long calls_left = semantics::calls_left_to_the_backend();
                 if (evaluate_concept_id_to_bool(n, st_, current_scope_,
                                                  satisfied)) {
                     auto out = make_node(IrKind::BoolConst, n);
@@ -3546,6 +3547,8 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                                                [&](const NodePtr& c) { return c && holds_call(*c); }));
                     };
                     if (holds_call(n)) return placeholder(n, "concept-id: an argument has no value");
+                    if (semantics::calls_left_to_the_backend() != calls_left)
+                        return placeholder(n, "concept-id: a call in the concept has no value");
                     report_lowering_error(diag_loc(n),
                         "cannot determine the value of this concept-id");
                 }

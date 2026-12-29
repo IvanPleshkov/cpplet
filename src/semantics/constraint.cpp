@@ -6477,6 +6477,7 @@ ConstraintResult evaluate_constraint(const Node& expr,
                                       const SubstitutionPackMap& pack_mapping,
                                       SymbolTable& st,
                                       const Scope* scope) {
+    const semantics::AsksTheBackend asks;
     // `same<decltype(a), int>`, `Is<decltype(a)>::value`, `__is_same(decltype(a), int)`.
     if ((expr.kind == NodeKind::TemplateId || expr.kind == NodeKind::QualifiedName
          || expr.kind == NodeKind::CallExpr || expr.kind == NodeKind::BinaryOp || expr.kind == NodeKind::UnaryOp)

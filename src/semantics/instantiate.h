@@ -455,6 +455,8 @@ bool nttp_arg_wants_evaluation(const Node& arg, const Node& params,
                                std::size_t index, const target::TargetInfo& ti);
 // The same of the bound of the array type `type`: `char[V<int>::k]`.
 bool array_bound_wants_evaluation(const Node& type, const target::TargetInfo& ti);
+// `S<Id<int>::v>` with `template <auto N> struct S`: a member, for a parameter that takes its type from it.
+bool auto_argument_wants_evaluation(const Node& arg, const Node& params, std::size_t index, const target::TargetInfo& ti);
 
 // The argument `index` of the template-id `tid`, a static data member
 // (`A<int>::v`) for a parameter `auto N`, replaced by its value with the type of
