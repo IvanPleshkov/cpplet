@@ -1,0 +1,28 @@
+// The padded layouts of C++26 ([mdspan.layout.leftpad], [mdspan.layout.rightpad]), mdspan::at and aligned_accessor.
+#include <array>
+#include <mdspan>
+#include <numeric>
+#include <stdexcept>
+#include <vector>
+using std::dynamic_extent, std::extents, std::dextents;
+int main() {
+    std::vector<int> v(60);
+    std::iota(v.begin(), v.end(), 0);
+    std::mdspan right(v.data(), extents<int, 3, 4, 5>());
+    std::layout_left_padded<4>::mapping<extents<int, 3, dynamic_extent>> four(extents<int, 3, dynamic_extent>(5));
+    static_assert(!decltype(four)::is_always_exhaustive() && std::layout_left_padded<3>::mapping<extents<int, 3, 2>>::is_always_exhaustive());
+    if (four(2, 1) != 6 || four.required_span_size() != 19 || four.is_exhaustive() || four.stride(1) != 4) return 50;
+    std::layout_right_padded<>::mapping<dextents<int, 2>> eight(dextents<int, 2>(3, 5), 8), tight(dextents<int, 2>(3, 5));
+    if (eight(1, 1) != 9 || eight.required_span_size() != 21 || !tight.is_exhaustive() || eight == tight || eight.strides() != std::array{8, 1}) return 51;
+
+    try {
+        if (right.at(2, 3, 4) != 59) return 52;
+        right.at(0, 4, 0);
+        return 53;
+    } catch (const std::out_of_range&) {}
+    alignas(16) int four_ints[4] = {1, 2, 3, 4};
+    std::mdspan aligned(static_cast<int*>(four_ints), std::layout_right::mapping<extents<int, 2, 2>>(), std::aligned_accessor<int, 16>());
+    std::mdspan<const int, dextents<int, 2>> plain = aligned;
+    if (plain[1, 1] != 4) return 54;
+    return 42;
+}
