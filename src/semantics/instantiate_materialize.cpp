@@ -905,14 +905,70 @@ static bool of_one_unit(const Declaration* d) {
 
 }  // namespace
 
+// `Row<Base*>` in a class template with `using Base = int;`: nobody outside of the template finds `Base`, neither does a
+// member of `Row<int*>`. The arguments of an instance with such names replaced by what they mean.
+class ArgumentsSpelledOut {
+public:
+    ArgumentsSpelledOut(const SubstitutionMap& mapping, const SubstitutionPackMap& packs) {
+        const auto is_open = [](const auto& m) { return std::any_of(m.begin(), m.end(), [](const auto& e) { return names_alias(e.second); }); };
+        if (!(any_ = is_open(mapping) || is_open(packs))) return;
+        for (const auto& [name, arg] : mapping) mapping_[name] = spelled(arg);
+        for (const auto& [name, args] : packs)
+            for (const Node* const arg : args) packs_[name].push_back(spelled(arg));
+        for (const auto& [name, args] : packs) packs_[name];
+    }
+    const SubstitutionMap& mapping(const SubstitutionMap& written) const { return any_ ? mapping_ : written; }
+    const SubstitutionPackMap& packs(const SubstitutionPackMap& written) const { return any_ ? packs_ : written; }
+
+private:
+    static const Node* meaning(const Node& n) {
+        const Declaration* const d = n.kind == NodeKind::NameRef ? n.resolved_decl : nullptr;
+        const Node* const target = d && !d->is_template && !d->is_dependent && d->ast_node && scope_inside_template(d->owning_scope)
+            ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
+        return target && target != &n && !tree_has_dependent_name_ref(*target) && !names_own_template(*target) ? target : nullptr;
+    }
+    // `using self = U;` in `U`: which instance that is, only the place of the alias tells.
+    static bool names_own_template(const Node& n) {
+        if (n.kind == NodeKind::TemplateId) return n.children.size() > 1 && n.children[1] && names_own_template(*n.children[1]);
+        if (n.kind == NodeKind::NameRef) return n.resolved_decl && n.resolved_decl->is_template;
+        return std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return c && names_own_template(*c); });
+    }
+    static bool names_alias(const Node* n) {
+        return n && (meaning(*n) || std::any_of(n->children.begin(), n->children.end(), [](const NodePtr& c) { return names_alias(c.get()); }));
+    }
+    static bool names_alias(const std::vector<const Node*>& args) {
+        return std::any_of(args.begin(), args.end(), [](const Node* n) { return names_alias(n); });
+    }
+    static void spell_out(NodePtr& n) {
+        for (int hop = 0; hop < kArgReductionBackstop; ++hop) {
+            const Node* const target = n ? meaning(*n) : nullptr;
+            if (!target) break;
+            n = deep_copy(*target);
+        }
+        if (n)
+            for (NodePtr& c : n->children) spell_out(c);
+    }
+    const Node* spelled(const Node* arg) {
+        if (!names_alias(arg)) return arg;
+        held_.push_back(deep_copy(*arg));
+        spell_out(held_.back());
+        return held_.back().get();
+    }
+
+    bool any_ = false;
+    SubstitutionMap mapping_;
+    SubstitutionPackMap packs_;
+    std::vector<NodePtr> held_;
+};
+
 // Single-instance materialisation: substitute, register, alias. Does
 // NOT scan the new instance body for nested instantiations — that's
 // the caller's job. Returns the materialised Instance (which the
 // caller can inspect for pruning / Declaration / tree), or nullptr
 // on depth-overflow / mapping-malformed / cache-hit-not-real-decl.
 Instance* materialize_one(const Node& template_decl,
-                          const SubstitutionMap& mapping,
-                          const SubstitutionPackMap& pack_mapping,
+                          const SubstitutionMap& written_mapping,
+                          const SubstitutionPackMap& written_packs,
                           SymbolTable& st,
                           InstanceRegistry& registry,
                           Diagnostics& diagnostics,
@@ -920,6 +976,9 @@ Instance* materialize_one(const Node& template_decl,
                           int max_depth,
                           const Declaration* outer_class_inst,
                           bool find_only) {
+    const ArgumentsSpelledOut spelled_out(written_mapping, written_packs);
+    const SubstitutionMap& mapping = spelled_out.mapping(written_mapping);
+    const SubstitutionPackMap& pack_mapping = spelled_out.packs(written_packs);
     bool* const spec_pick_wait = g_spec_pick_wait_out;   // #3002
     bool* const spec_pick_asks = g_spec_pick_asks_out;
     const bool pass_follows = g_spec_pick_pass_follows;

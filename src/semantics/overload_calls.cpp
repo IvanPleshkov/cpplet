@@ -2478,8 +2478,7 @@ void resolve_member_call(SymbolTable& st,
     // untyped. The pinned primary knows its owning class; the shared
     // type resolver reads the instance from that owner's bucket.
     if (!class_d && base_p->kind == NodeKind::TemplateId
-        && !base_p->children.empty() && base_p->children[0]
-        && base_p->children[0]->kind == NodeKind::NameRef) {
+        && !base_p->children.empty() && base_p->children[0]) {
         const Declaration* primary =
             class_template_primary(*base_p->children[0]);
         // A template of a namespace alike: `auto o = std::make_optional(1);` has the type
@@ -2492,6 +2491,8 @@ void resolve_member_call(SymbolTable& st,
             // `It` beside `TV::It`) and pin the wrong member.
             const Declaration* inst =
                 class_template_instance_decl(*base_p, primary);
+            // `subrange<int*>` with the default argument `kind K = kind_of<I, S>::value`.
+            if (!inst) inst = class_instance_with_default_values(*base_p, st, registry);
             if (inst && scope_pred::is_class(inst->introduced_scope)
                 && !inst->is_template && !inst->is_dependent) {
                 class_d = inst;

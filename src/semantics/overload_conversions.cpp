@@ -1767,9 +1767,17 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
             }
             return true;
         };
+        // `kind K = kind_of<I, S>::value`: the argument that is not written has a value to compute.
+        const auto equal_with_computed_defaults = [&] {
+            const bool a_shorter = a.children[1]->children.size() < p.children[1]->children.size();
+            if (!a_shorter && a.children[1]->children.size() == p.children[1]->children.size()) return false;
+            NodePtr full = complete_defaulted_template_args(a_shorter ? a : p, st.target_info());
+            return full && semantics::evaluate_nttp_args_for_key_in(*full, st)
+                && types_equal_with_identity(*full->children[1], *(a_shorter ? p : a).children[1], st.target_info());
+        };
         if (da && dp && da->ast_node && da->ast_node == dp->ast_node
             && a.children[1] && p.children[1]
-            && args_equal_with_defaults(*a.children[1], *p.children[1], da)) {
+            && (args_equal_with_defaults(*a.children[1], *p.children[1], da) || equal_with_computed_defaults())) {
             // Distinguish exact match from cv-adjust match: if the
             // OUTER types (before strip_const) agree on top-level
             // const-ness, this is an exact match. Otherwise charge

@@ -1,0 +1,114 @@
+// A class whose name is behind aliases, `View<int>::It<false>::value_type` over `Sub<Base*>` with
+// `using Base = cond_t<X, const V, V>;`: its operators and its members, those of its bases among them, are
+// found, also where the arguments that are not written have to be computed. `w[1]` was "base is not array
+// or pointer", `auto n = w.size();` had no type.
+namespace lib {
+template <bool B, class T, class F> struct cond { using type = T; };
+template <class T, class F> struct cond<false, T, F> { using type = F; };
+template <bool B, class T, class F> using cond_t = typename cond<B, T, F>::type;
+
+template <class D> struct Face {
+    template <class I> decltype(auto) operator[](I&& i) const { return static_cast<const D&>(*this).b[i]; }
+    int operator*() const { return static_cast<const D&>(*this).b[0]; }
+    int first() const { return static_cast<const D&>(*this).b[0]; }
+};
+
+enum class Kind { Plain, Sized };
+template <class I, class S> struct KindOf { static constexpr Kind value = Kind::Plain; };
+template <class I> struct KindOf<I, I> { static constexpr Kind value = Kind::Sized; };
+
+template <class I, class S = I, Kind K = KindOf<I, S>::value> struct Sub : Face<Sub<I, S, K>> {
+    I b;
+    S e;
+    Sub(I x, S y) : b(x), e(y) {}
+    I begin() const { return b; }
+    I end() const { return e; }
+    long size() const { return e - b; }
+    bool operator==(const Sub& o) const { return b == o.b && e == o.e; }
+    Sub& operator++() { ++b; return *this; }
+    int operator()(int a, int c) const { return b[a] * 10 + b[c]; }
+    friend int operator+(const Sub& s, int n) { return s.b[0] + n; }
+};
+template <class I> using Counted = cond_t<true, Sub<I>, int>;
+
+template <class V> struct View {
+    using plain = Sub<V*>;
+    using chosen = cond_t<true, Sub<V*>, int>;
+    template <bool X> struct It {
+        using Base = cond_t<X, const V, V>;
+        using Same = V;
+        using value_type = Sub<Base*>;
+        using simple = Sub<Same*>;
+        using counted = Counted<Base*>;
+        V* p;
+        value_type operator*() const { return value_type(p, p + 2); }
+        It& operator++() { ++p; return *this; }
+        bool operator!=(const It& o) const { return p != o.p; }
+    };
+    V* p;
+    long n;
+    It<false> begin() const { return {p}; }
+    It<false> end() const { return {p + n - 1}; }
+    It<true> cbegin() const { return {p}; }
+};
+}
+
+template <class W> int use(W w) {
+    auto n = w.size();
+    auto f = w.first();
+    return w[1] * 100 + int(n) * 10 + f;
+}
+
+// The class of a pointer to member behind an alias: one instance for `int S::*`.
+struct S { int a = 0; };
+template <class T> struct plain_of { using type = T; };
+template <class T> struct plain_of<const T> { using type = T; };
+template <class T> using plain_t = typename plain_of<T>::type;
+template <class P> int calls() { static int k = 0; return ++k; }
+template <class T> int calls_for_member() { return calls<int plain_t<T>::*>(); }
+
+int main() {
+    int a[4] = {1, 2, 3, 4};
+    lib::View<int>::plain p(a, a + 4);
+    if (p[1] != 2 || *p != 1) return 50;
+    lib::View<int>::chosen c(a, a + 3);
+    if (c[2] != 3 || c + 5 != 6) return 51;
+    lib::View<int>::It<false>::value_type v(a, a + 4);
+    if (v[1] != 2 || v(1, 2) != 23) return 52;
+    v[3] = 9;
+    if (a[3] != 9) return 53;
+    a[3] = 4;
+    lib::View<int>::It<true>::value_type k(a, a + 4);
+    if (k[2] != 3) return 54;
+    static_assert(__is_same(decltype(k.begin()), const int*));
+    static_assert(__is_same(decltype(v.begin()), int*));
+    lib::View<int>::It<false>::simple s(a, a + 4);
+    ++s;
+    if (s[1] != 3 || !(s == s) || s == v) return 55;
+    lib::View<int>::It<false>::counted t(a, a + 4);
+    if (t[1] != 2) return 56;
+    auto n = t.size();
+    auto f = t.first();
+    if (n != 4 || f != 1) return 57;
+    if (use(v) != 241 || use(k) != 241 || use(t) != 241) return 58;
+
+    const lib::View<int> view{a, 4};
+    int sum = 0;
+    for (auto w : view) sum = sum * 10 + w[0] * w[1];
+    if (sum != 272) return 59;                      // 2, 6, 12
+    sum = 0;
+    for (auto w : view) {
+        for (int x : w) sum = sum * 2 + x;
+        sum += int(w.size());
+    }
+    if (sum != 144) return 60;
+    auto it = view.begin();
+    auto w = *it;
+    auto b = w.begin();
+    if (*b != 1 || w.operator[](1) != 2 || (*it)[1] != 2) return 61;
+    auto r = *view.cbegin();
+    static_assert(__is_same(decltype(r[0]), const int&));
+    static_assert(__is_same(decltype(w[0]), int&));
+    if (calls_for_member<const S>() != 1 || calls_for_member<S>() != 2 || calls<int S::*>() != 3) return 62;
+    return 42;
+}

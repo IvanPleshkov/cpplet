@@ -1,0 +1,27 @@
+// The elements of `v | views::slide(2)` and of `v | views::chunk(2)`: `w[0]`, `w.size()`, `auto b = w.begin();`,
+// a loop over them inside of the loop. The type of a window is behind four aliases of the class of the view.
+#include <ranges>
+#include <vector>
+
+int main() {
+    std::vector<int> v{1, 2, 3, 4};
+    int s = 0;
+    for (auto w : v | std::views::slide(2)) s += w[0] * w[1];
+    if (s != 20) return 50;                          // 2 + 6 + 12
+    s = 0;
+    for (auto w : v | std::views::slide(2)) {
+        for (int x : w) s = s * 2 + x;
+        s += int(w.size());
+    }
+    if (s != 144) return 51;
+    auto windows = std::views::slide(v, 3);
+    auto it = windows.begin();
+    auto w = *it;
+    auto b = w.begin();
+    if (*b != 1 || w[2] != 3 || w.front() != 1 || w.back() != 3) return 52;
+    if (it[1][1] != 3 || w.operator[](1) != 2) return 53;
+    s = 0;
+    for (auto c : v | std::views::chunk(3)) s = s * 10 + int(c.size()) + c[0];
+    if (s != 45) return 54;                          // 3 + 1, 1 + 4
+    return 42;
+}

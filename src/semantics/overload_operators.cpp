@@ -521,7 +521,19 @@ const Declaration* try_member_operator(SymbolTable& st,
             if (!pin || !means_one_type(*probe) || !hop_alias(*pin)) return;
         }
     };
+    // The class that `type` names, where a lookup by name does not find it or finds a template.
+    const auto take_class_of = [&](const Node& type, const Scope* from) {
+        const Declaration* const cls = class_decl_for_type(type, st, from, active_registry);
+        if (cls && !cls->is_template && !cls->is_dependent && scope_pred::is_class(cls->introduced_scope))
+            class_d = concrete_receiver = cls;
+    };
+    // `View<V>::Iter<false>::value_type`, an alias over other names of `Iter`.
+    if (!class_d && probe->kind == NodeKind::QualifiedName && alias_pin(*probe)) take_class_of(*probe, scope);
     if (!class_d) follow_pinned_aliases();
+    // `using W = conditional_t<B, Row<V*>, int>;`: the class that the alias template with these arguments names.
+    const Declaration* const head = probe->kind == NodeKind::TemplateId && !probe->children.empty() && probe->children[0]
+        ? probe->children[0]->resolved_decl : nullptr;
+    if (!class_d && head && head->ast_node && ast_helpers::alias_target_of(*head->ast_node)) take_class_of(*probe, lookup_from);
     for (int hop = 0; !class_d && hop < 4; ++hop) {
         class_path.clear();
         if (probe->kind == NodeKind::NameRef) {
@@ -557,7 +569,7 @@ const Declaration* try_member_operator(SymbolTable& st,
                 }
             }
         }
-        if (class_path.empty()) return nullptr;
+        if (class_path.empty()) break;
         LookupRequest class_req;
         class_req.path = class_path;
         class_req.from_scope = lookup_from;
@@ -628,14 +640,18 @@ const Declaration* try_member_operator(SymbolTable& st,
                 && !concrete_receiver->is_dependent
                 && scope_pred::is_class(concrete_receiver->introduced_scope))
                 class_d = concrete_receiver;
+            // `ranges::subrange<int*>` as an alias of the class wrote it: the template, whose instance is found below.
+            else if (concrete_receiver && concrete_receiver->is_template)
+                class_d = std::exchange(concrete_receiver, nullptr);
         }
-        if (!class_d) return nullptr;
+        if (!class_d) break;
         class_d = template_id_identity(*probe, class_d);
         if (class_d->introduced_scope) break;
-        if (!hop_alias(*class_d)) return nullptr;
+        const Declaration* const alias = std::exchange(class_d, nullptr);
+        if (!hop_alias(*alias)) break;
         follow_pinned_aliases();
-        class_d = nullptr;
     }
+    if (!class_d) take_class_of(*lhs_type, scope);
     if (!class_d || !class_d->introduced_scope) return nullptr;
     // For class templates, `introduced_scope` is the TemplateParams
     // wrapper — the actual member scope is the Class child. Walk one
@@ -744,6 +760,13 @@ const Declaration* try_member_operator(SymbolTable& st,
     // #805 — the same instance, found through the active_registry instead of
     // the owning scope. See the note at its assignment below.
     const Declaration* registry_inst = nullptr;
+    // `using W = Row<V*>;` in a class template, `Row<class I, class S = I>`: the class is `Row<int*, int*>`.
+    const NodePtr completed = !tid_inst && probe->kind == NodeKind::TemplateId
+        ? complete_defaulted_template_args(*probe, st.target_info()) : nullptr;
+    if (completed) {
+        semantics::evaluate_nttp_args_for_key_in(*completed, st);
+        probe = completed.get();
+    }
     if (!tid_inst && probe->kind == NodeKind::TemplateId
         && !probe->children.empty()
         && probe->children[0]
@@ -794,6 +817,8 @@ const Declaration* try_member_operator(SymbolTable& st,
                     registry_inst = inst->decl;
                 }
             }
+            // `Row<Base*>` with `using Base = conditional_t<C, const V, V>;`: filed under what the arguments name.
+            if (!tid_inst && !registry_inst) registry_inst = class_template_instance_decl(*probe, class_d);
         }
     }
     // w31 — a receiver `Tmpl<args>` that an explicit / partial

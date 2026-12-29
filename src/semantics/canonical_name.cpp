@@ -8,6 +8,7 @@
 #include "semantics/builtin_kinds.h"
 #include "semantics/declaration.h"
 #include "semantics/fold_constants.h"
+#include "semantics/instantiate.h"
 #include "semantics/lookup.h"
 #include "semantics/scope.h"
 #include "semantics/scope_builder.h"
@@ -3262,6 +3263,13 @@ bool spell_function_parameter(const Node& n, std::string& out,
     return true;
 }
 
+// The type in a pointer, a reference, an array or under `const`, the class of a pointer to member:
+// `cond_t<B, const V, V>*` is a pointer to what the alias template names.
+bool spell_inner_type(const Node& n, std::string& out, const Contract& c, Pos pos) {
+    return pos == Pos::Arg && template_id_names_alias_template(n) ? spell_arg_via_hook(n, out, c, pos)
+                                                                  : spell_impl(n, out, c, pos);
+}
+
 bool spell_impl(const Node& n, std::string& out, const Contract& c,
                 Pos pos) {
     SpellEntry entry;  // mem2 — see `SpellEntry`
@@ -3800,7 +3808,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
         }
         case NodeKind::PointerType:
             if (n.children.empty()) return false;
-            if (!spell_impl(*n.children[0], out, c, pos)) return false;
+            if (!spell_inner_type(*n.children[0], out, c, pos)) return false;
             out += '*';
             return true;
         case NodeKind::ReferenceType: {
@@ -3852,7 +3860,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
             // `::*`, `>`, `)` or `]`), so a trailing `&` in `inner` can
             // only be a reference this arm produced.
             std::string inner;
-            if (!spell_impl(*n.children[0], inner, c, pos)) return false;
+            if (!spell_inner_type(*n.children[0], inner, c, pos)) return false;
             bool inner_lv = false;
             bool inner_is_ref = false;
             if (inner.size() >= 2 && inner.compare(inner.size() - 2, 2,
@@ -3886,7 +3894,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
             if (n.children.size() < 2 || !n.children[0] || !n.children[1]) {
                 return false;
             }
-            if (!spell_impl(*n.children[0], out, c, pos)) return false;
+            if (!spell_inner_type(*n.children[0], out, c, pos)) return false;
             // #1983 — a qualified member function type ends in a
             // keyword or `&`: `int() const M::*`, not `int() constM::*`.
             // Only then: every other spelling is unchanged.
@@ -3894,7 +3902,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                 && !out.empty() && out.back() != ')') {
                 out += ' ';
             }
-            if (!spell_impl(*n.children[1], out, c, pos)) return false;
+            if (!spell_inner_type(*n.children[1], out, c, pos)) return false;
             out += "::*";
             return true;
         }
@@ -3906,7 +3914,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
             // can't be keyed on the user's `unique_ptr<int[]>`.
             // CB-130.
             if (n.children.empty()) return false;
-            if (!spell_impl(*n.children[0], out, c, pos)) return false;
+            if (!spell_inner_type(*n.children[0], out, c, pos)) return false;
             out += '[';
             if (n.children.size() >= 2 && n.children[1]) {
                 if (!spell_impl(*n.children[1], out, c, pos)) return false;
@@ -4102,13 +4110,13 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                 && n.keyword_id != KeywordId::Volatile) {
                 out += keyword_spelling(n.keyword_id);
                 out += ' ';
-                return spell_impl(*n.children[0], out, c, pos);
+                return spell_inner_type(*n.children[0], out, c, pos);
             }
             // H4 — where the cv goes depends on what the operand
             // spells (`apply_cv_to_spelling`): `const P` with P = int*
             // is `int* const`, never `const int*`.
             std::string inner;
-            if (!spell_impl(*n.children[0], inner, c, pos)) return false;
+            if (!spell_inner_type(*n.children[0], inner, c, pos)) return false;
             CvSet add;
             add.c = n.keyword_id == KeywordId::Const;
             add.v = n.keyword_id == KeywordId::Volatile;

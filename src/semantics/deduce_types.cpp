@@ -801,6 +801,9 @@ const Declaration* resolve_class_decl_for_type(
         // `N::It` with `using N = Range<int>;`: its pin, where it has one, is the member of the template.
         const Declaration* const own = member_in_instance(*t, st, scope);
         if (own && own->kind == DeclKind::Type && own->introduced_scope && !own->is_template) return own;
+        // `View<int>::It<false>::value_type`, the alias of an alias template's class.
+        if (own && !own->introduced_scope && !own->is_template)
+            if (const Declaration* const cls = peel_alias_decl_to_class(own, st, registry)) return cls;
     }
     if (t->kind == NodeKind::NameRef || t->kind == NodeKind::QualifiedName) {
         if (t->resolved_decl && t->resolved_decl->kind == DeclKind::Type

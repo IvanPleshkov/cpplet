@@ -1034,6 +1034,14 @@ const Declaration* class_instance_for_layout(const Node& template_id, SymbolTabl
                                  *g_layout_diagnostics, g_layout_instances_deep);
 }
 
+static const Instance* find_instance(const Node& template_decl, const SubstitutionMap& mapping,
+                                     const SubstitutionPackMap& pack_mapping, const Declaration* outer_class_inst,
+                                     SymbolTable& st, const InstanceRegistry& registry);
+
+static const Declaration* declared_as(const Instance& inst) {
+    return inst.bare_name_alias ? inst.bare_name_alias : inst.decl;
+}
+
 const Declaration* class_instance_with_default_values(const Node& template_id, SymbolTable& st,
                                                       const InstanceRegistry& registry) {
     // The value of a default can ask for the class whose argument it is.
@@ -1057,7 +1065,11 @@ const Declaration* class_instance_with_default_values(const Node& template_id, S
     } deeper;
     RequestedClass asked;
     read_requested_class(template_id, st, registry, asked);
-    return asked.decl ? find_existing_instance(*asked.decl, asked.mapping, asked.packs, nullptr, st, registry) : nullptr;
+    const Instance* const found = asked.decl
+        ? find_instance(*asked.decl, asked.mapping, asked.packs, nullptr, st, registry) : nullptr;
+    if (!found) return nullptr;
+    // The members are with the declaration of the instance, not with the one that has the plain name of the template.
+    return found->decl && found->decl->introduced_scope ? found->decl : declared_as(*found);
 }
 
 Declaration* instantiate_on_demand(const Node& template_decl,
@@ -1111,13 +1123,9 @@ Declaration* instantiate_on_demand(const Node& template_decl,
     return inst->decl;
 }
 
-const Declaration* find_existing_instance(
-        const Node& template_decl,
-        const SubstitutionMap& mapping,
-        const SubstitutionPackMap& pack_mapping,
-        const Declaration* outer_class_inst,
-        SymbolTable& st,
-        const InstanceRegistry& registry) {
+static const Instance* find_instance(const Node& template_decl, const SubstitutionMap& mapping,
+                                     const SubstitutionPackMap& pack_mapping, const Declaration* outer_class_inst,
+                                     SymbolTable& st, const InstanceRegistry& registry) {
     // A still-dependent mapping has no key to look up (#1201: the
     // question every request site asks first).
     if (request_key_is_dependent(mapping, pack_mapping)) return nullptr;
@@ -1130,9 +1138,18 @@ const Declaration* find_existing_instance(
         const_cast<InstanceRegistry&>(registry), quiet,
         /*depth=*/1, /*max_depth=*/1024, outer_class_inst,
         /*find_only=*/true);
-    if (!inst || inst->pruned) return nullptr;
-    if (inst->bare_name_alias) return inst->bare_name_alias;
-    return inst->decl;
+    return inst && !inst->pruned ? inst : nullptr;
+}
+
+const Declaration* find_existing_instance(
+        const Node& template_decl,
+        const SubstitutionMap& mapping,
+        const SubstitutionPackMap& pack_mapping,
+        const Declaration* outer_class_inst,
+        SymbolTable& st,
+        const InstanceRegistry& registry) {
+    const Instance* const inst = find_instance(template_decl, mapping, pack_mapping, outer_class_inst, st, registry);
+    return inst ? declared_as(*inst) : nullptr;
 }
 
 void print_instances(const InstanceRegistry& registry, std::ostream& out) {

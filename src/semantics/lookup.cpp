@@ -206,16 +206,32 @@ bool spell_type_canonical_with_defaults(const Node& n, std::string& out,
                             canonical::Pos::Arg);
 }
 
-// The arguments of the template-id `id` that an alias template writes, as the types they name:
+// The type `n` with the aliases and the alias templates in it replaced by what they name, `Base*` with
+// `using Base = conditional_t<C, const V, V>;`. False: there are none.
+static bool reduce_aliases_in(NodePtr& n, int depth = 0) {
+    if (!n || depth > 16) return false;
+    if (NodePtr named = canonical::reduce_arg_in_environment(*n)) {
+        n = std::move(named);
+        reduce_aliases_in(n, depth + 1);
+        return true;
+    }
+    const Declaration* const d = n->kind == NodeKind::NameRef ? n->resolved_decl : nullptr;
+    const Node* const target = d && !d->is_template && !d->is_dependent && d->ast_node ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
+    if (target && !tree_has_dependent_name_ref(*target)) {
+        n = deep_copy(*target);
+        reduce_aliases_in(n, depth + 1);
+        return true;
+    }
+    if (n->kind != NodeKind::PointerType && n->kind != NodeKind::ReferenceType && n->kind != NodeKind::QualifiedType) return false;
+    return !n->children.empty() && reduce_aliases_in(n->children[0], depth + 1);
+}
+
+// The arguments of the template-id `id` that an alias writes, as the types they name:
 // an instance is filed under those.
 bool reduce_alias_arguments(Node& id) {
     bool any = false;
     if (id.children.size() >= 2 && id.children[1])
-        for (NodePtr& arg : id.children[1]->children)
-            if (NodePtr named = arg ? canonical::reduce_arg_in_environment(*arg) : nullptr) {
-                arg = std::move(named);
-                any = true;
-            }
+        for (NodePtr& arg : id.children[1]->children) any = reduce_aliases_in(arg) || any;
     return any;
 }
 
