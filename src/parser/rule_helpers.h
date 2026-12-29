@@ -2322,12 +2322,14 @@ inline bool paren_group_shows_call_argument_proof(const Node& p) {
     return false;
 }
 
+inline bool block_proves_no_declaration(const Node& p);
+
 // `X * name{…}` with `X` at `i`: a product where an operand begins (`V q = a * V{1, 2};`,
-// `f(a * V{1, 2})`, `for (int y : a * V{1, 2})`), a pointer where a declaration may
+// `f(a * V{1, 2})`, `for (int y : a * V{1, 2})`, `int q[]{a * V{1, 2}, 5};`), a pointer where a declaration may
 // (`T* p{};`, `if (T* p{f()})`).
 inline bool multiplies_after_an_operand(const Node& p, std::size_t i) {
     const Node* const before = peek(p, i, -1);
-    if (!before) return p.kind == NodeKind::ArgList || p.call_arguments;
+    if (!before) return p.kind == NodeKind::ArgList || p.call_arguments || block_proves_no_declaration(p);
     if (before->kind == NodeKind::TokenKw) {
         return before->keyword_id == KeywordId::Return || before->keyword_id == KeywordId::Throw
             || before->keyword_id == KeywordId::CoReturn || before->keyword_id == KeywordId::CoYield;

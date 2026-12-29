@@ -1121,9 +1121,13 @@ bool multiplies_a_braced_value(const std::vector<NodePtr>& before, const Node& g
             open += rules::is_punct(live[named], PunctuatorId::Less) ? -1 : closed(named);
         }
         if (with_arguments && named > 0) --named;
-        if (named < 2 || !rules::is_punct(live[named - 1], PunctuatorId::Star)) continue;
         const Node& name = *live[named];
-        if (name.kind == NodeKind::TokenKw ? rules::is_type_kw(name.keyword_id) : with_arguments && name.kind == NodeKind::TokenId) return true;
+        bool qualified = false;   // `ns::V{1, 2}`: no name that a declaration in parentheses gives
+        for (; named >= 2 && rules::is_punct(live[named - 1], PunctuatorId::ScopeResolution) && live[named - 2]->kind == NodeKind::TokenId; named -= 2)
+            qualified = true;
+        if (named < 2 || !rules::is_punct(live[named - 1], PunctuatorId::Star)) continue;
+        if (name.kind == NodeKind::TokenKw ? rules::is_type_kw(name.keyword_id) : (with_arguments || qualified) && name.kind == NodeKind::TokenId)
+            return true;
         if (name.kind != NodeKind::TokenId || with_arguments) continue;
         const Node* const after = at + 1 < live.size() ? live[at + 1] : nullptr;
         if (!condition || (after && !rules::is_punct(after, PunctuatorId::Semicolon) && !rules::is_punct(after, PunctuatorId::Comma))) return true;
