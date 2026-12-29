@@ -11255,6 +11255,10 @@ public:
         if (n.kind == NodeKind::CaseLabel) { constant(n, 0, "a case label"); constant(n, 1, "a case label"); }
         if (n.kind == NodeKind::BitFieldDecl) constant(n, 2, "the width of a bit-field");
         if (n.kind == NodeKind::Enumerator) constant(n, 1, "the value of an enumerator");
+        if (n.kind == NodeKind::EnumDecl)
+            for (std::size_t i = 0; i < n.children.size(); ++i)
+                if (const Node* const e = n.children[i].get(); e && e->kind == NodeKind::Enumerator && e->children.size() > 1)
+                    names_declared_before(*e->children[1], n, i);
         if (n.kind == NodeKind::NoexceptSpec) constant(n, 0, "the condition of a noexcept-specifier");
         if (n.kind == NodeKind::DeclModifierList)
             for (std::size_t i = 1; i < n.children.size(); ++i)
@@ -11277,6 +11281,16 @@ private:
     ir::ConstantEvaluator& backend_;
     Diagnostics& diag_;
     ir::Doubtful doubtful_;
+
+    // An enumerator is declared behind its value ([basic.scope.pdecl]/4): `e`, in the value of the enumerator `at` of
+    // `list`, names none of the later ones.
+    void names_declared_before(const Node& e, const Node& list, std::size_t at) {
+        for (std::size_t i = at; e.kind == NodeKind::NameRef && e.resolved_decl && i < list.children.size(); ++i)
+            if (list.children[i] && list.children[i].get() == e.resolved_decl->ast_node && !diag_.has_error_at(loc_of_node(e)))
+                diag_.error(loc_of_node(e), "'" + std::string(e.text) + "' is not declared yet: its enumerator comes later");
+        for (const auto& c : e.children)
+            if (c) names_declared_before(*c, list, at);
+    }
 
     void constant(const Node& n, std::size_t i, const char* what) {
         const Node* const e = ast_helpers::child_at(n, i);

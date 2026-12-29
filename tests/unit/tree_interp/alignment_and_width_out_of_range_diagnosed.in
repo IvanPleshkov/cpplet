@@ -1,0 +1,14 @@
+// An alignment that is no power of two ([dcl.align]/2), a bit-field with a name and the width 0 or with a negative one
+// ([class.bit]/2, /1): #3452. Each of these lines is an error for g++ and for clang++.
+struct alignas(3) A { int a; };
+struct B { int a; alignas(6) int b; };
+template <int N> struct alignas(N) C { char c[8]; };
+struct __attribute__((aligned(12))) D { int d; };
+struct E { int a : 3; int b : 0; };
+struct F { int a : 2 - 3; };
+template <int N> struct G { int a : 3; int b : N; };
+alignas(24) int global = 1;
+int main() {
+    alignas(5) int local = 2;
+    return sizeof(A) + sizeof(B) + sizeof(C<7>) + sizeof(D) + sizeof(E) + sizeof(F) + sizeof(G<0>) + global + local;
+}

@@ -1,0 +1,9 @@
+<unknown>:3:16: error: the requested alignment is not a power of two
+<unknown>:4:27: error: the requested alignment is not a power of two
+<unknown>:6:31: error: the requested alignment is not a power of two
+<unknown>:7:31: error: a bit-field with a name has the width 0
+<unknown>:8:20: error: the width of a bit-field is negative
+<unknown>:13:45: error: the requested alignment is not a power of two
+<unknown>:13:96: error: a bit-field with a name has the width 0
+<unknown>:10:9: error: the requested alignment is not a power of two
+<unknown>:12:13: error: the requested alignment is not a power of two
