@@ -1,0 +1,22 @@
+// #3453: a literal operator that is defined as a friend in the class and declared again outside.
+class K {
+    int k;
+    constexpr K(int k) : k(k) {}
+    friend constexpr K operator""_t(unsigned long long s) { return K(int(s)); }
+    friend K operator""_c(char c) { return K(c); }
+    friend K operator""_s(const char*, decltype(sizeof 0) n) { return K(int(n)); }
+    friend K operator""_d(long double d) { return K(int(d * 2)); }
+public:
+    constexpr int v() const { return k; }
+};
+constexpr K operator""_t(unsigned long long s);
+K operator""_c(char c);
+K operator""_s(const char* p, decltype(sizeof 0) n);
+K operator""_d(long double d);
+
+int main() {
+    static_assert((4_t).v() == 4);
+    if ((4_t).v() != 4) return 50;
+    if (('a'_c).v() != 'a' || ("abc"_s).v() != 3 || (1.5_d).v() != 3) return 51;
+    return 42;
+}

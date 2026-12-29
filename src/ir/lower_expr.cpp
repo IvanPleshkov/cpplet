@@ -205,7 +205,7 @@ IrNodePtr Lowerer::try_lower_udl(const Node& n) {
     if (!n.resolved_decl || !n.resolved_decl->ast_node) return nullptr;
     auto it = fn_ast_to_ir_.find(NodeKey{n.resolved_decl->ast_node});
     if (it == fn_ast_to_ir_.end() || !it->second) return nullptr;
-    Function* target = it->second;
+    Function* target = prefer_definition_over_declaration(it->second);
     const bool string_form = (n.kind == NodeKind::StringLit
                               && target->params.size() == 2
                               && target->params[0] && target->params[1]);
