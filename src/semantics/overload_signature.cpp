@@ -1028,7 +1028,7 @@ bool expression_argument_type_prunes(const Node& e,
 }
 
 // [temp.deduct.general]/11: `int[sizeof(T) == 4 ? 1 : -1]`, an array of a negative or zero
-// number of elements.
+// number of elements, or of more than an object can have.
 bool array_bound_not_positive(const Node& array, const SubstitutionMap& mapping,
                               const SubstitutionPackMap& pack_mapping, SymbolTable& st,
                               const Scope* scope) {
@@ -1039,9 +1039,10 @@ bool array_bound_not_positive(const Node& array, const SubstitutionMap& mapping,
     const NodePtr bound = semantics::try_fold_constant(*sub.tree, st, scope);
     if (!bound) return false;
     if (bound->kind == NodeKind::BoolLit) return bound->keyword_id == KeywordId::False;
-    return bound->kind == NodeKind::IntegerLit
-        && (bound->int_value == 0
-            || (bound->int_value < 0 && !(bound->type_modifiers & kTypeModUnsigned)));
+    // `sizeof(T) - 5` is an enormous number where it is less than zero.
+    const target::TargetInfo& ti = st.target_info();
+    const std::int64_t most = ti.int_rep(ti.ptrdiff_type).width_bits < 64 ? 0x7fffffff : INT64_MAX;
+    return bound->kind == NodeKind::IntegerLit && (bound->int_value <= 0 || bound->int_value > most);
 }
 
 // The compound type `t` cannot be formed from the types its parts are substituted by
