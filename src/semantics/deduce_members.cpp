@@ -816,7 +816,7 @@ NodePtr synth_function_type(const Declaration& d, const Node& expr, SymbolTable*
     if (spec && spec->keyword_id == KeywordId::Invalid && spec->children.size() == 1 && spec->children[0]) {
         const Scope* const scope = d.introduced_scope ? d.introduced_scope : d.owning_scope;
         const ExceptionSpecsNotAsked within;
-        if (const auto value = semantics::evaluate_exception_condition(*spec->children[0], *st, scope))
+        if (const auto value = semantics::evaluate_instance_exception_condition(*spec->children[0], *st, scope))
             fnt->is_noexcept = *value;
     }
     fnt->children.push_back(deep_copy(*d.ast_node->children[0]));

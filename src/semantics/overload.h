@@ -892,6 +892,7 @@ struct OperatorChoice {
     const Declaration* function = nullptr;
     bool member = false;      // called for the first operand
     bool rewritten = false;   // `operator==` for `a != b`, or with the operands exchanged
+    bool reversed = false;    // with the operands exchanged
 };
 OperatorChoice choose_operator(const Node& expr, SymbolTable& st, const Scope* scope,
                                const Node* definition_point = nullptr);

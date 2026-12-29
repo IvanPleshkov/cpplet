@@ -1,0 +1,76 @@
+// `noexcept(a @ b)` counts the conversions and the copies that make the parameters of the operator, also of a rewritten
+// one; `-*this` calls a friend; and the condition `noexcept(T())` of a member has its value in the type of the function.
+struct Th {
+    Th() {}
+    Th(const Th&) noexcept(false) {}
+    friend bool operator<(Th, int) noexcept { return true; }
+    bool operator+(Th) const noexcept { return true; }
+};
+struct Q {
+    Q() noexcept {}
+    Q(const Q&) noexcept {}
+};
+struct C {
+    C(int) {}
+};
+struct D {
+    D(int) noexcept {}
+};
+bool operator>(int, const Th&) noexcept { return true; }
+int operator-(Th) noexcept { return 1; }
+int operator~(const Th&) noexcept { return 1; }
+int operator!(Q) noexcept { return 1; }
+template <class T> int operator*(T, int) noexcept { return 1; }
+bool operator==(Th, int) noexcept { return true; }
+bool operator==(Q, int) noexcept { return true; }
+int operator%(C, Q) noexcept { return 1; }
+int operator%(D, Th&) noexcept { return 1; }
+struct Num {
+    bool h() const { return noexcept(-*this); }
+    bool k() const { return noexcept((*this) + 1); }
+    friend int operator-(const Num&) noexcept(false) { return 1; }
+    friend int operator+(const Num&, int) { return 1; }
+};
+template <class T> struct Sig {
+    static constexpr int v = 0;
+};
+template <class K, bool N> struct Sig<void (K::*)() const noexcept(N)> {
+    static constexpr int v = N ? 1 : 2;
+};
+template <class T> struct S {
+    void a() const noexcept(noexcept(T())) {}
+    void b() const noexcept(noexcept(T(1))) {}
+};
+struct Way {
+    Way() noexcept(false) {}
+    Way(int) noexcept {}
+};
+// What an operator returns by value is the parameter itself, no copy of it.
+struct Cur {
+    Th operator*() const noexcept { return Th(); }
+    Th operator[](int) const noexcept { return Th(); }
+    Th& operator()(int) const noexcept;
+};
+struct Ref {
+    Th& t;
+    Th& operator*() const noexcept { return t; }
+};
+int main() {
+    Th t;
+    Q q;
+    if (noexcept(t < 1) || noexcept(t + t)) return 50;
+    if (!noexcept(1 > t)) return 51;
+    if (noexcept(-t) || !noexcept(~t) || !noexcept(!q)) return 52;
+    if (noexcept(t * 1) || !noexcept(q * 1)) return 53;
+    if (noexcept(t == 1) || noexcept(1 == t) || noexcept(t != 1)) return 54;
+    if (!noexcept(q == 1) || !noexcept(1 != q)) return 55;
+    if (noexcept(1 % q) || !noexcept(1 % t)) return 56;
+    if (Num{}.h() || Num{}.k()) return 57;
+    if (Sig<decltype(&S<int>::a)>::v != 1 || Sig<decltype(&S<int>::b)>::v != 1) return 58;
+    if (Sig<decltype(&S<Way>::a)>::v != 2 || Sig<decltype(&S<Way>::b)>::v != 1) return 59;
+    Cur c;
+    Ref r{t};
+    if (!noexcept(-*c) || !noexcept(-c[0]) || !noexcept(*c == 1)) return 60;
+    if (noexcept(-c(0)) || noexcept(-*r) || noexcept(-*&t)) return 61;
+    return 42;
+}

@@ -6795,10 +6795,12 @@ bool calls_by_type(const Node& n, const NoexceptIndex& index) {
             if (to && (to->kind == NodeKind::NameRef || to->kind == NodeKind::QualifiedName
                        || to->kind == NodeKind::TemplateId)) return true;
         }
-        if (std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) {
+        if (std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& child) {
+                const Node* const c = child ? ast_helpers::peel_parens(child.get()) : nullptr;
                 return c && (c->kind == NodeKind::NameRef || c->kind == NodeKind::QualifiedName
                              || c->kind == NodeKind::CallExpr || c->kind == NodeKind::MemberAccess
-                             || c->kind == NodeKind::TemplateId); })) return true;
+                             || c->kind == NodeKind::TemplateId
+                             || (c->kind == NodeKind::UnaryOp && c->punct_id == PunctuatorId::Star)); })) return true;
         break;
     case NodeKind::CallExpr:
         if (n.children.size() != 2 || !n.children[0] || !n.children[1]

@@ -1545,6 +1545,7 @@ OperatorChoice choose_operator(const Node& e, SymbolTable& st, const Scope* scop
     out.function = chosen;
     out.member = ranked.viable[ranked.best].of_object;
     out.rewritten = ranked.viable[ranked.best].rewritten;
+    out.reversed = ranked.viable[ranked.best].reversed;
     return out;
 }
 
