@@ -309,7 +309,7 @@ behaves as before; src/driver/run.cpp `append_implicit_std_dir`) ·
 run_pipeline pass — e.g. `build_scopes`, `instantiate_all` — in any mode,
 then stop) · `--max-instantiation-depth=N` ·
 `--max-overload-hops=N` / `--max-resolve-rounds=N` (runaway backstops for
-run_pipeline's two resolve fixpoints, default 32 / 8; reaching one is a hard
+run_pipeline's two resolve fixpoints, default 32 / 24; reaching one is a hard
 error, and lowering the flag is how a test reaches that path — #446) ·
 `--max-parse-passes=N` (same idea one phase earlier: the parser's outer rule
 fixpoint, default 100 — real input converges in 2–4 — and non-convergence is

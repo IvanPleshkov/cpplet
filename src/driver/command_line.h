@@ -52,7 +52,7 @@ struct CommandLine {
 
     int max_instantiation_depth = 1024;
     int max_overload_hops = 32;
-    int max_resolve_rounds = 8;
+    int max_resolve_rounds = 24;
     int max_parse_passes = 0;  // 0 = kDefaultMaxParsePasses
 
     CppStandard cpp_standard = CppStandard::Cpp26;

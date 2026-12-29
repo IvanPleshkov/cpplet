@@ -3900,8 +3900,7 @@ Function* Lowerer::instantiate_member_template_late(
     // real input settles in two rounds (the second files nothing),
     // so exhausting the cap means the loop is not
     // converging, and per #446 that is a HARD ERROR rather than a
-    // silent hand-off of a half-resolved tree to the lowerer. The
-    // cap mirrors `--max-resolve-rounds`' default of 8; it is no
+    // silent hand-off of a half-resolved tree to the lowerer. It is no
     // flag because nothing can reach it without a compiler bug.
     // A round that deduced a type does not count: `f<N>` returning
     // `f<N - 1>() + 1` has its type a round later than `f<N - 1>`.

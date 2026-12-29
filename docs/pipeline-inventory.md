@@ -122,7 +122,7 @@ diagnostics are unaffected: all twelve validators run before the PRE gate.
    without convergence; the only signal was a warning gated behind
    `CPPLET_DBG_CHAIN=1`. Both are now real fixpoints with a runaway backstop
    (`--max-overload-hops=N`, default 32 / `--max-resolve-rounds=N`, default
-   8) and reaching a backstop with work still outstanding is a hard
+   24) and reaching a backstop with work still outstanding is a hard
    `Diagnostics` error — `run_pipeline` stops there rather than handing an
    unresolved AST to lowering.
 

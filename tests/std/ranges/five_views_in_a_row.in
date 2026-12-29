@@ -1,0 +1,15 @@
+// Each view asks for the instances of the next, a round of the resolver for each step: "did not converge after 23
+// rounds" was said of the second pipeline, which needs 25.
+#include <ranges>
+#include <vector>
+namespace views = std::views;
+template <class R> int read(R&& r) { int n = 0; for (int x : r) n = n * 10 + x; return n; }
+int main() {
+    std::vector<int> v{1, 2, 3, 4, 5};
+    auto last = v | views::filter([](int x) { return x > 1; }) | views::reverse | views::transform([](int x) { return x + 1; })
+        | views::reverse | views::take(2);
+    if (read(last) != 34) return 50;
+    auto both = v | views::transform([](int x) { return x; }) | views::reverse | views::take(2) | views::reverse;
+    if (read(both) != 45 || both.size() != 2 || both[0] != 4) return 51;
+    return 42;
+}

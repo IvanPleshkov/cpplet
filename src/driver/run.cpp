@@ -236,7 +236,7 @@ int run(CommandLine cmd, RunReport* report) {
             "                                TU-level contract semantic (default enforce)\n"
             "  --max-instantiation-depth=N   template instantiation depth cap (default 1024)\n"
             "  --max-overload-hops=N         auto/overload fixpoint backstop (default 32)\n"
-            "  --max-resolve-rounds=N        residual instantiation fixpoint backstop (default 8)\n"
+            "  --max-resolve-rounds=N        residual instantiation fixpoint backstop (default 24)\n"
             "  --dump-after=<pass>           dump the AST after the named pipeline pass and stop\n"
             "  -- <guest args>               end of cpplet options; the rest is the executed\n"
             "                                program's argv[1..] (argv[0] = the input path)\n",

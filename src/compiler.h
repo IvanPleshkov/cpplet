@@ -211,7 +211,7 @@ private:
     Diagnostics diagnostics_;
     int max_instantiation_depth_ = 1024;
     int max_overload_hops_ = 32;
-    int max_resolve_rounds_ = 8;
+    int max_resolve_rounds_ = 24;
     int max_parse_passes_ = 0;
     CppStandard cpp_standard_ = CppStandard::Cpp26;
     ContractsSemantic contracts_semantic_ = ContractsSemantic::Enforce;

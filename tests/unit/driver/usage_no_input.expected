@@ -44,7 +44,7 @@ options:
                                 TU-level contract semantic (default enforce)
   --max-instantiation-depth=N   template instantiation depth cap (default 1024)
   --max-overload-hops=N         auto/overload fixpoint backstop (default 32)
-  --max-resolve-rounds=N        residual instantiation fixpoint backstop (default 8)
+  --max-resolve-rounds=N        residual instantiation fixpoint backstop (default 24)
   --dump-after=<pass>           dump the AST after the named pipeline pass and stop
   -- <guest args>               end of cpplet options; the rest is the executed
                                 program's argv[1..] (argv[0] = the input path)
