@@ -3100,6 +3100,11 @@ void record_base_classes(SymbolTable& st, const Node& sd, Declaration* decl, Sco
                     break;
                 }
             }
+            // `face<item>` inside a class derived from `face<view>`: the word alone finds the name that this base
+            // brings along, one specialization; before `<` it names the template ([temp.local]/1).
+            if (base_decl && !base_decl->is_template && name.kind == NodeKind::TemplateId) {
+                if (const Declaration* named = class_template_primary(*name.children[0])) base_decl = const_cast<Declaration*>(named);
+            }
             // #1283 gap 4i — a base written through a type alias
             // resolves to the alias, which no base walk can step
             // through; record the class it names instead.

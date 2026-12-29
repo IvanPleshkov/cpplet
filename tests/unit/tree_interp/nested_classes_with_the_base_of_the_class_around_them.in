@@ -1,0 +1,62 @@
+// A class derived from `face<view>` brings the name `face` along, one specialization. In what is declared inside that
+// class `face<item>` still names the template ([temp.local]/1): `item` has its own base, not `face<view>`.
+template <class D, class T = int> struct face {
+    T front() const { return static_cast<const D&>(*this).begin(); }
+    static constexpr int size = sizeof(T);
+};
+template <class D> struct face<D, char> {
+    int front() const { return 77; }
+};
+
+struct view : face<view> {
+    template <bool C> struct outer {
+        struct item : face<item> {
+            int k = C ? 7 : 8;
+            int begin() const { return k; }
+            int twice() const { return 2 * this->front(); }
+        };
+        item make() const { return {}; }
+    };
+    template <class T> struct cell : face<cell<T>, T> {
+        T begin() const { return T(9); }
+    };
+    struct plain : face<plain, long long> {
+        long long begin() const { return 10; }
+    };
+    int begin() const { return 5; }
+};
+
+template <class V> struct views : face<views<V>> {
+    template <bool C> struct outer {
+        struct item : face<item, V> {
+            V begin() const { return C ? V(11) : V(12); }
+        };
+    };
+    int begin() const { return 6; }
+};
+
+template <class D, class T> T read(const face<D, T>& x) { return x.front(); }
+
+int main() {
+    view v;
+    if (v.front() != 5) return 50;
+    view::outer<true>::item w;
+    if (w.front() != 7) return 51;
+    if (view::outer<false>::item{}.front() != 8) return 52;
+    if (w.twice() != 14) return 53;
+    auto made = view::outer<false>{}.make();
+    if (made.front() != 8) return 54;
+    if (view::cell<int>{}.front() != 9 || view::cell<double>{}.front() != 9.0) return 55;
+    // The partial specialization is its base, not the primary that `view` has.
+    if (view::cell<char>{}.front() != 77) return 56;
+    if (view::plain{}.front() != 10 || view::plain::size != 8) return 57;
+    views<int> n;
+    if (n.front() != 6) return 58;
+    if (views<int>::outer<true>::item{}.front() != 11) return 59;
+    if (views<short>::outer<false>::item{}.front() != 12) return 60;
+    if (read(w) != 7 || read(v) != 5 || read(view::plain{}) != 10) return 61;
+    // The base subobject is that of the class itself.
+    const face<view::outer<true>::item>* base = &w;
+    if (base->front() != 7) return 62;
+    return 42;
+}
