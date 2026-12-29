@@ -3359,6 +3359,12 @@ const Node* pick_var_template(const Node& tid, std::string_view nm,
         cls = c && c->kind == NodeKind::TemplateId ? pinned_template_decl(*c) : nullptr;
         if (!cls && (!c || c->kind != NodeKind::NameRef)) break;
     }
+    // `In<char>::c<char>()`: the `c` of `In` is a function, whatever another class calls so.
+    if (cls && at + 1 == head->children.size()) {
+        const Scope* const members = class_scope_of(*cls);
+        const auto* const named = members ? members->find_direct(nm) : nullptr;
+        if (named && !named->empty() && named->front()->kind != DeclKind::Variable) return nullptr;
+    }
     if (auto ait = maps.collected->var_templates_all.find(nm);
         cls && ait != maps.collected->var_templates_all.end() && ait->second.size() > 1) {
         for (const Node* td : ait->second) {
