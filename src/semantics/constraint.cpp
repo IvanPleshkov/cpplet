@@ -2028,6 +2028,14 @@ void name_constructed_types(Node& e, SymbolTable& st, const Scope* scope) {
     }
 }
 
+// False: `base` is provably no base class of `cls`.
+bool may_have_the_base(const Declaration& cls, const Declaration* base, SymbolTable& st, int depth = 0) {
+    const auto bases = concrete_member_bases(&cls, st, st.instance_registry());
+    if (!base || depth > 16 || bases.size() != semantics::base_specifier_facts(&cls).size()) return true;
+    return std::any_of(bases.begin(), bases.end(), [&](const Declaration* b) {
+        return !b || b == base || !b->introduced_scope || may_have_the_base(*b, base, st, depth + 1); });
+}
+
 // Where `C::m` or `object.m` stands in an expression.
 enum class MemberUse { Value, Callee, Address };
 
@@ -2077,7 +2085,8 @@ bool member_provably_misused(const Node& e, MemberUse use, SymbolTable& st, cons
         const Scope* const of = members.holder ? members_scope(members.holder) : nullptr;
         for (const Scope* s : {scope, from})
             for (; s; s = s->parent)
-                if (s->kind == ScopeKind::Class && (s == of || bases_may_hide_member(s))) return false;
+                if (s->kind == ScopeKind::Class && (s == of || !s->owning_decl
+                                                    || may_have_the_base(*s->owning_decl, members.holder, st))) return false;
         return true;
     }
     if (!all_are([](const Declaration& d) { return d.kind == DeclKind::Variable; })) return false;
@@ -2134,6 +2143,14 @@ bool names_misused_member(const Node& e, MemberUse use, SymbolTable& st, const S
     for (std::size_t k = first; k < e.children.size(); ++k)
         if (child(k, as)) return true;
     return false;
+}
+
+// Does the expression `n` call a `C::f`?
+bool calls_qualified_name(const Node& n) {
+    if (n.kind == NodeKind::RequiresExpr || n.kind == NodeKind::LambdaExpr) return false;
+    if (n.kind == NodeKind::CallExpr && !n.children.empty() && n.children[0]
+        && ast_helpers::peel_parens(n.children[0].get())->kind == NodeKind::QualifiedName) return true;
+    return std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return c && calls_qualified_name(*c); });
 }
 
 // Does `n` name a member of a template parameter whose argument is no class
@@ -6375,6 +6392,17 @@ ConstraintResult evaluate_constraint(const Node& expr,
         && !(expr.kind == NodeKind::TemplateId && is_concept_id_node(expr, scope))
         && expression_names_ill_formed_type(expr, mapping, pack_mapping, st, scope))
         return {false, &expr, false, true};
+    // `R::size() <= 1` with a `size` that needs an object is no expression.
+    if (expr.kind == NodeKind::BinaryOp || expr.kind == NodeKind::CallExpr || expr.kind == NodeKind::UnaryOp
+        || expr.kind == NodeKind::CastExpr || expr.kind == NodeKind::NamedCast) {
+        if (calls_qualified_name(expr)) {
+            const SubstitutionResult sub = substitute(expr, mapping, pack_mapping, st.target_info());
+            if (sub.ok && sub.tree && !tree_has_dependent_name_ref(*sub.tree)
+                && names_misused_member(*sub.tree, MemberUse::Value, st, parameter_scope_of_atom(expr, mapping, pack_mapping, st, scope),
+                                        current_substitution_scope()))
+                return {false, &expr, false, true};
+        }
+    }
     if (expr.kind == NodeKind::UnaryOp
         && expr.punct_id == PunctuatorId::LogicalNot
         && expr.children.size() == 1) {

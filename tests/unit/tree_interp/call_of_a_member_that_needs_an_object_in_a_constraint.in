@@ -1,0 +1,49 @@
+// `(R::size() <= 1)` is no expression where `size` needs an object ([expr.prim.id.general]/3): the constraint is not
+// satisfied (#3457). The body of the member was evaluated without the object, and the answer was the value.
+#include <limits>
+
+struct Fixed { static constexpr int size() { return 1; } static constexpr bool fits(int n) { return n > 2; } };
+struct Sized { constexpr int size() const { return 1; } constexpr bool fits(int n) const { return n > 2; } };
+
+template <class R> concept Tiny = (R::size() <= 1);
+template <class R> concept One = requires { requires R::size() == 1; };
+template <class R> concept Not = !(R::size() == 2);
+static_assert(Tiny<Fixed> && One<Fixed> && Not<Fixed>);
+static_assert(!Tiny<Sized> && !One<Sized> && !Not<Sized>);
+
+template <class R> int constrained() requires (R::size() == 1) { return 1; }
+template <class R> int constrained() { return 2; }
+template <class T> requires (T::fits(sizeof(T) + 2)) int fits(T) { return 1; }
+int fits(...) { return 2; }
+
+template <class T> concept Wide = std::numeric_limits<T>::max() > 1000;
+template <class T> concept Signed = std::numeric_limits<T>::lowest() < T(0);
+static_assert(Wide<int> && !Wide<signed char> && Signed<int> && !Signed<unsigned>);
+
+// In a member function `this` may be the object.
+struct Derived : Sized {
+    template <class T> int f() { if constexpr (requires { Sized::size(); }) return Sized::size(); else return 5; }
+};
+
+// `X<R::size()>` names no type then: a failure of substitution in a requirement, a parameter, a default argument.
+template <int N> struct Constant { static constexpr int v = N; };
+template <class R> concept Names = requires { typename Constant<R::size()>; };
+static_assert(Names<Fixed> && !Names<Sized>);
+template <class R> int by_parameter(R*, Constant<R::size()>*) { return 1; }
+template <class R> int by_parameter(...) { return 2; }
+template <class R, class = Constant<R::size()>> int by_default(R) { return 1; }
+int by_default(...) { return 2; }
+template <class R> auto by_return(R) -> Constant<R::size() + 6> { return {}; }
+int by_return(...) { return 2; }
+
+int main() {
+    if (constrained<Fixed>() != 1 || constrained<Sized>() != 2) return 50;
+    if (fits(Fixed()) != 1 || fits(Sized()) != 2) return 51;
+    if (Derived().f<int>() != 1) return 52;
+    Fixed fixed;
+    Sized sized;
+    if (by_parameter<Fixed>(&fixed, nullptr) != 1 || by_parameter<Sized>(&sized, nullptr) != 2) return 53;
+    if (by_default(fixed) != 1 || by_default(sized) != 2) return 54;
+    if (decltype(by_return(fixed))::v != 7 || by_return(sized) != 2) return 55;
+    return 42;
+}

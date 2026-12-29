@@ -1007,6 +1007,10 @@ bool expression_argument_type_prunes(const Node& e,
         case NodeKind::NoexceptExpr:
             if (operands) return operand_ill_formed(e, mapping, pack_mapping, st, scope, param_list);
             break;
+        case NodeKind::CallExpr:   // `X<R::size()>` where `size` needs an object
+            if (operands && !e.children.empty() && e.children[0] && e.children[0]->kind == NodeKind::QualifiedName
+                && operand_ill_formed(e, mapping, pack_mapping, st, scope, param_list)) return true;
+            break;
         case NodeKind::RequiresExpr:
         case NodeKind::LambdaExpr:
         case NodeKind::PackExpansion:
