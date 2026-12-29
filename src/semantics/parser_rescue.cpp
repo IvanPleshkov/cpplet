@@ -629,6 +629,14 @@ bool holds_statements(NodeKind k) {
         || k == NodeKind::DoStmt || k == NodeKind::SwitchStmt || k == NodeKind::LabelStmt;
 }
 
+// Is the first child of `n` a condition, as in `if (a * K{2}) …`, and not the init-statement in front of one?
+bool is_condition_slot(const Node& n) {
+    if (n.kind == NodeKind::WhileStmt) return true;
+    if (n.kind != NodeKind::IfStmt && n.kind != NodeKind::SwitchStmt) return false;
+    const Node* const next = n.children.size() > 1 ? n.children[1].get() : nullptr;
+    return !next || !(rules::is_expr_kind(next->kind) || next->kind == NodeKind::VarDecl);
+}
+
 // #3275 — the last operand when no declarator starts it. In `a * b, fn(2) +
 // 1;` multi-decl replays the head and leaves `NameRef a, NameRef fn,
 // ExprStmt((2) + 1)`; a template-id or a qualified name behind the comma,
@@ -1373,6 +1381,11 @@ void walk_decl_stmts(Node& node, NodeKind parent, ValueScopes& scopes,
             holder->refresh_kind(at);
             absorb_comma_continuations(*slot, children, i, continues, head, scopes);
             if (node.kind == NodeKind::Block) absorb_split_operands(*slot, children, i, head, scopes, types);
+            if (i == 0 && is_condition_slot(node)) {
+                NodePtr condition = std::move(children[0]->children[0]);
+                children[0] = std::move(condition);
+                children.refresh_kind(0);
+            }
         } else if (node.kind == NodeKind::Block
                    && rescue_loose_head(children, i, scopes, types)) {
         } else if (node.kind == NodeKind::Block && holder == &children) {

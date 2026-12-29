@@ -9,6 +9,7 @@ struct Int { int operator()() const { return 1; } };
 struct Both { int operator()() { return 1; } char operator()() const { return 'c'; } };
 template <class T> struct Box { T value; T operator()() const { return value; } };
 struct Visit { void operator()(int&) const {} };
+template <class T> struct Small { int operator()(int) requires (sizeof(T) == 4) { return 1; } };
 
 template <class F> int plain(F v) {
     if constexpr (requires { { v() } -> Same<int>; }) return 1;
@@ -36,6 +37,10 @@ template <class T> struct Walk {
         else { visit(*n); return 7; }
     }
 };
+template <class T> int constrained(T) {
+    Small<T> s;
+    return requires { s(1); } + requires { { s(1) } -> Same<int>; } * 2 + requires { { s(1) } -> Same<char>; } * 4;
+}
 
 int main() {
     if (plain(Char()) != 7) return 50;
@@ -56,5 +61,6 @@ int main() {
     int n = 5;
     if (Walk<int>().go(&n, [](int& x) { ++x; }) != 7 || n != 6) return 65;
     if (Walk<int>().go(&n, [](int& x) { return x + 2; }) != 8) return 66;
+    if (constrained(1) != 3 || constrained('c') != 0) return 67;
     return 42;
 }

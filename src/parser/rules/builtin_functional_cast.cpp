@@ -120,9 +120,12 @@ bool never_a_parameter(const Node* e) {
             && never_a_parameter(e->children[1].get());
     }
     if (e->kind == NodeKind::BinaryOp) {
-        return e->punct_id != PunctuatorId::Star
-            && e->punct_id != PunctuatorId::Amp
-            && e->punct_id != PunctuatorId::LogicalAnd;
+        // `h<int(k * 4)>()`, `h<int(ff() * k)>()`: no type is left of the operator, or no declarator right of it.
+        return (e->punct_id != PunctuatorId::Star
+                && e->punct_id != PunctuatorId::Amp
+                && e->punct_id != PunctuatorId::LogicalAnd)
+            || (e->children.size() == 2 && e->children[0] && e->children[1]
+                && (!is_type_kind(e->children[0]->kind) || never_a_declarator(e->children[1].get())));
     }
     if (e->kind == NodeKind::CallExpr && e->children.size() == 2
         && e->children[0] && e->children[1]

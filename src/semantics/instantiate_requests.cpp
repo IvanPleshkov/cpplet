@@ -1238,6 +1238,29 @@ bool template_args_grow(const Node* grown, const Node* own) {
     return grown_size > own_size;
 }
 
+// Does the argument list `next` count from `own`: `Mat<T, N - 1, M - 1>` in `Mat<T, N, M>`, every other argument the same
+// and the numbers all less or all greater?
+bool template_args_count(const Node* next, const Node* own, const target::TargetInfo& ti) {
+    if (!next || !own || next->kind != NodeKind::TemplateArgList || own->kind != NodeKind::TemplateArgList
+        || next->children.size() != own->children.size()) return false;
+    int direction = 0;
+    for (std::size_t k = 0; k < own->children.size(); ++k) {
+        const Node* const a = next->children[k].get();
+        const Node* const b = own->children[k].get();
+        if (!a || !b) return false;
+        if (types_equal(*a, *b)) continue;
+        const NodePtr to = semantics::try_fold_constant(*a, ti), from = semantics::try_fold_constant(*b, ti);
+        if (!to || !from || to->kind != NodeKind::IntegerLit || from->kind != NodeKind::IntegerLit) return false;
+        if (to->int_value == from->int_value) continue;
+        const int step = to->int_value < from->int_value ? -1 : 1;
+        if (direction != 0 && step != direction) return false;
+        direction = step;
+    }
+    return direction != 0;
+}
+
+thread_local bool g_some_classes_are_deferred = false;
+
 }  // namespace
 
 // A growing chain can still END, at an explicit or partial
@@ -1254,14 +1277,14 @@ bool template_has_no_specialization(const SymbolTable& st,
 }
 
 void collect_deferred_pointee_ids(const Node& tree, std::string_view self,
-                                  const Node* own_args, int depth,
+                                  const Node* own_args, int depth, const target::TargetInfo& ti,
                                   std::unordered_set<const Node*>& out) {
     if (tree.kind != NodeKind::ClassDecl || self.empty() || !own_args) return;
     const bool pointees = depth >= kPointeeDeferDepth;
     const auto collect_growing = [&](const auto& again, const Node& n) -> void {
         if (n.kind == NodeKind::TemplateId && n.children.size() >= 2
             && template_name_of(n) == self
-            && template_args_grow(n.children[1].get(), own_args)) {
+            && (template_args_grow(n.children[1].get(), own_args) || template_args_count(n.children[1].get(), own_args, ti))) {
             out.insert(&n);
             return;
         }
@@ -1294,6 +1317,12 @@ void collect_deferred_pointee_ids(const Node& tree, std::string_view self,
                                 *m->children[1]->children[0]);
                 continue;
             }
+            // `template <class U> int go(U u) const { return G<N - 1>{}.go(u); }`: its instance asks for what it names.
+            if (m->kind == NodeKind::TemplateDecl && depth >= kMemberFunctionDeferDepth && m->children.size() >= 2
+                && m->children[1] && (m->children[1]->kind == NodeKind::FuncDef || m->children[1]->kind == NodeKind::FuncDecl)) {
+                collect_growing(collect_growing, *m->children[1]);
+                continue;
+            }
             const Node* const f = m->kind == NodeKind::DeclModifierList && !m->children.empty() ? m->children.back().get() : m.get();
             if (f && (f->kind == NodeKind::FuncDef || f->kind == NodeKind::FuncDecl)) {
                 const std::size_t before = out.size();
@@ -1317,11 +1346,13 @@ void collect_deferred_pointee_ids(const Node& tree, std::string_view self,
             if (under_pointer && t && t->kind == NodeKind::TemplateId
                 && t->children.size() >= 2
                 && template_name_of(*t) == self
-                && template_args_grow(t->children[1].get(), own_args)) {
+                && (template_args_grow(t->children[1].get(), own_args)
+                    || template_args_count(t->children[1].get(), own_args, ti))) {
                 out.insert(t);
             }
         }
     }
+    g_some_classes_are_deferred = g_some_classes_are_deferred || !out.empty();
 }
 
 namespace {
@@ -2422,6 +2453,7 @@ bool request_constraint_decltype_classes(const Node& tree, SymbolTable& st,
 }
 
 static std::unordered_set<std::uint64_t> g_deferred_member_functions;   // by `Node::serial`
+bool some_classes_are_deferred() { return g_some_classes_are_deferred; }
 
 void set_member_function_deferred(const Node& function, bool deferred) {
     if (deferred) g_deferred_member_functions.insert(function.serial);
