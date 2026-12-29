@@ -1,0 +1,29 @@
+// `view<int>::outer<false>::item::size`, where `item` has the member from its base (#3455).
+template <class D, class T> struct Face {
+    static constexpr int size = sizeof(T);
+    static int count;
+    static int twice(int x) { return x * 2; }
+    enum { limit = 6 };
+};
+template <class D, class T> int Face<D, T>::count = 7;
+
+template <class V> struct View {
+    template <bool C> struct Outer {
+        struct Item : Face<Item, V> {};
+        struct Own : Face<Own, V> { static constexpr int size = 9; };
+        struct Deep { struct Leaf : Item {}; };
+    };
+};
+
+int main() {
+    if (View<char>::Outer<false>::Item::size != 1) return 50;
+    if (View<short>::Outer<true>::Item::size != 2) return 51;
+    if (View<char>::Outer<false>::Own::size != 9) return 52;
+    if (View<char>::Outer<false>::Item::twice(4) != 8) return 53;
+    View<char>::Outer<false>::Item::count = 3;
+    if (View<char>::Outer<false>::Item::count != 3 || View<char>::Outer<true>::Item::count != 7) return 54;
+    if (*&View<short>::Outer<false>::Item::count != 7) return 55;
+    if (View<short>::Outer<false>::Deep::Leaf::size != 2) return 56;
+    if (View<short>::Outer<false>::Item::limit != 6) return 57;
+    return 42;
+}

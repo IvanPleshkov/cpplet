@@ -5568,7 +5568,8 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
                     // Nested class — step into its scope
                     // directly.
                     if (dd->introduced_scope) {
-                        cur_cls = nullptr;
+                        const auto made = class_ast_to_ir_.find(NodeKey{dd->ast_node});
+                        cur_cls = made == class_ast_to_ir_.end() ? nullptr : made->second;
                         cur_scope = dd->introduced_scope;
                         if (cur_scope->kind != ScopeKind::Class) {
                             for (const Scope* c : cur_scope->children) {
