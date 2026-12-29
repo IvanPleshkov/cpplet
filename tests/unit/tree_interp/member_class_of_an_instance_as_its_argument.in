@@ -1,0 +1,61 @@
+// #3468 -- a class template of which an argument is a member class of its own instance, `Mat<Mat<int>::Row>`, and
+// member types that lead to a new instance each: only as many are made as the program names.
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+
+template <class T> struct Mat {
+    template <class U> struct rebind { using other = Mat<U>; };
+    using value = T;
+    struct Row {
+        using mat = Mat<T>;
+        using value = typename mat::value;
+        using next = typename mat::template rebind<Row>::other;
+        using direct = Mat<Row>;
+        T t;
+    };
+    Row r;
+    T m;
+};
+
+template <class T> struct Star { using next = Star<T*>; static constexpr int size = sizeof(T); };
+
+template <class T> struct Up {
+    struct N { using up = Up<N>; using type = T; };
+    using n = N;
+    using t = T;
+};
+
+template <class T> struct Node;
+template <class T> struct Tree { using node = Node<Tree>; T t; };
+template <class T> struct Node { using tree = T; using wrapped = Tree<Node>; T* p; int k = 7; };
+
+// The argument is a member class of ANOTHER template, and the template has a member of the same name.
+template <class T> struct Wrap { struct Row { T t; char d[9]; }; T m; };
+template <class T> struct Holder { struct Row { using next = Wrap<Row>; T t; }; };
+struct Row { char c; };
+
+int main() {
+    if (sizeof(Mat<int>::Row::next::Row::value) != sizeof(int)) return 50;
+    if (sizeof(Mat<char>::Row::next::Row::mat::value::value) != 1) return 51;
+    Mat<int> a{};
+    Mat<int>::Row::next b{};
+    Mat<int>::Row::next::Row::next c{};
+    a.m = 3; b.m.t = 4; c.m.t.t = 5;
+    if (a.m != 3 || b.m.t != 4 || c.m.t.t != 5) return 52;
+    Mat<Mat<int>::Row> d{};
+    d.m.t = 6; d.r.t.t = 7;
+    if (d.m.t != 6 || d.r.t.t != 7) return 53;
+    if (!same<Mat<int>::Row::next, Mat<Mat<int>::Row>> || !same<Mat<int>::Row::direct, Mat<Mat<int>::Row>>) return 54;
+    if (Star<char>::next::next::size != sizeof(char**) || Star<char>::size != 1) return 55;
+    if (!same<Up<int>::n::up::n::up::t, Up<Up<int>::N>::N> || !same<Up<int>::n::up::t::type, int>) return 56;
+    Tree<int>::node n{};
+    Tree<int>::node::wrapped w{};
+    if (n.k != 7 || w.t.k != 7) return 57;
+    Holder<int>::Row::next h{};
+    h.m.t = 8;
+    if (h.m.t != 8 || sizeof(h.m) != sizeof(int)) return 58;
+    Wrap<Row> g{};
+    g.m.c = 9;
+    if (g.m.c != 9 || sizeof(g.m) != 1) return 59;
+    return 42;
+}

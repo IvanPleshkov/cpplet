@@ -752,6 +752,10 @@ int instantiate_all(SymbolTable& st,
                                          req.template_id->children[1].get(),
                                          may_end ? 0 : req.depth, st.target_info(), deferred_pointees);
         }
+        if (req.depth >= kPointeeDeferDepth && req.template_id && req.template_id->kind == NodeKind::TemplateId
+            && req.template_id->children.size() >= 2 && inst->tree->kind == NodeKind::ClassDecl)
+            collect_deferred_alias_ids(*inst->tree, template_name_of(*req.template_id), req.template_id->children[1].get(), st,
+                                       deferred_pointees);
         inst->scan_again_below = deferred_pointees.empty() ? 0
             : req.depth >= kPointeeDeferDepth ? kPointeeDeferDepth : kMemberFunctionDeferDepth;
         const std::unordered_set<const Node*>* saved_deferred =
