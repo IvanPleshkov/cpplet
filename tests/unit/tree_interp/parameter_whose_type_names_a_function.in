@@ -1,0 +1,64 @@
+// [dcl.fct]/5: `int f(F e)` for `using F = int(int);` takes a pointer to a function, and `int(F)` is the type `int(F*)`.
+using F = int(int);
+using A3 = int[3];
+typedef int compare_fn(const void*, const void*);
+typedef void handler(int);
+struct R { using fn = int(int); using arr = int[3]; };
+template <class T> struct Of { using fn = T(T); };
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <class T> struct Which { static constexpr int v = 1; };
+template <> struct Which<int(F*)> { static constexpr int v = 2; };
+template <> struct Which<int(int*)> { static constexpr int v = 3; };
+int next(int k) { return k + 1; }
+int plain(F e) { static_assert(same<decltype(e), int (*)(int)>); return e(4); }
+int member(R::fn e) { return e(5); }
+int instance(Of<int>::fn e) { return e(6); }
+template <class T> int dependent(typename T::fn e) { return e(7); }
+template <class T> int deduced(const T&, typename T::fn e, typename T::arr a) { return e(a[1]); }
+template <class T> int given(T e) { return e(8); }
+int is_next(const F e, F* q = next) { return e == q; }
+int elements(A3 x, const A3 y, int z[]) { return x[0] + y[1] + z[2]; }
+int compare(const void* a, const void* b) { return *static_cast<const int*>(a) - *static_cast<const int*>(b); }
+void sort3(int* a, compare_fn c);
+void sort3(int* a, compare_fn* c) {
+    for (int i = 0; i < 3; ++i)
+        for (int j = i + 1; j < 3; ++j)
+            if (c(a + i, a + j) > 0) { int t = a[i]; a[i] = a[j]; a[j] = t; }
+}
+int seen = 0;
+void on(int k) { seen = k; }
+struct Bus {
+    handler* h = nullptr;
+    void set(handler f) { h = f; }
+    void fire(int k) { if (h) h(k); }
+    virtual int go(handler f) { f(2); return 1; }
+};
+struct Sub : Bus { int go(handler* f) override { f(5); return 2; } };
+struct Holds {
+    int k;
+    Holds(F e) : k(e(4)) {}
+    template <class Q> Holds(const Q&, typename Q::fn e, int) : k(e(9)) {}
+};
+int main() {
+    if (plain(next) != 5 || plain(&next) != 5 || member(next) != 6 || instance(next) != 7) return 50;
+    if (plain([](int k) { return k * 2; }) != 8) return 51;
+    int a[] = {3, 1, 2};
+    if (dependent<R>(next) != 8 || deduced(R(), next, a) != 2 || given<int(int)>(next) != 9 || given(next) != 9) return 52;
+    if (deduced(R(), [](int k) { return k * 3; }, a) != 3) return 61;
+    sort3(a, compare);
+    if (a[0] != 1 || a[1] != 2 || a[2] != 3 || elements(a, a, a) != 6) return 53;
+    Bus b;
+    b.set(on);
+    b.fire(7);
+    if (seen != 7) return 54;
+    Sub s;
+    Bus& q = s;
+    if (q.go(on) != 2 || seen != 5) return 55;
+    if (Holds(next).k != 5 || Holds(R(), next, 1).k != 10 || !is_next(next)) return 56;
+    if (!same<int(F), int(F*)> || !same<int(A3), int(int*)> || !same<int(const F), int(F* const)>) return 57;
+    if (!same<decltype(is_next), int(F*, F*)> || !same<decltype(elements), int(int*, const int*, int*)>) return 58;
+    if (same<int(const A3), int(int*)> || same<int(F), int(int*)>) return 59;
+    if (Which<int(F)>::v != 2 || Which<decltype(plain)>::v != 2 || Which<int(A3)>::v != 3 || Which<int(int)>::v != 1) return 60;
+    return 42;
+}

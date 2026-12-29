@@ -2646,6 +2646,7 @@ int rank_template_candidate(const Declaration& cand,
                 reduce_inferred_alias_ids(sub.tree, st);
             }
         }
+        adjust_parameter_type(sub.tree, st, param_scope);   // `f(const Q&, typename Q::fn)` for `using fn = int(int);`
         // /5.4.1: an lvalue of another type is converted, and the reference binds the temporary.
         if (lvalue_at_rvalue_reference) {
             const NodePtr type = infer_operand_type(*args[arg_i], st, scope);

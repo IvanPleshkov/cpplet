@@ -337,6 +337,10 @@ bool adjust_array_parameter_type(NodePtr& ty, const Declaration& d,
 // reference to an array keeps its array; an alias is not peeled).
 NodePtr adjusted_parameter_pattern(const Node& written);
 
+// The same of a type after the substitution, seen through its aliases: `R::fn` for `using fn = int(int);`
+// becomes `int (*)(int)`, any other type stays.
+void adjust_parameter_type(NodePtr& type, SymbolTable& st, const Scope* scope);
+
 // The alias TEMPLATE a TemplateId head names, or null — the head
 // resolution `deduce_pattern`'s alias-template arm reads.
 const Declaration* alias_template_head_decl(const Node& tid);

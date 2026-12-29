@@ -351,10 +351,12 @@ const Node* template_decl_for_head(const Node& tid, const Scope* scope) {
     return d ? d->template_decl_node : nullptr;
 }
 
+}  // namespace
+
 // [dcl.fct]/5 — a parameter whose type is an array or a function type after the substitution is a
 // pointer: `T x` with `T = int[3]` declares `int* x` (`const T x`: `const int* x`, the cv of an
 // array type being its elements', [basic.type.qualifier]/3), and with `T = void()` declares
-// `void (*x)()`.
+// `void (*x)()`. Declared in deduce.h.
 void adjust_parameter_type(NodePtr& type, SymbolTable& st, const Scope* scope) {
     std::vector<const Node*> cv;   // outermost first
     const Node* core = type.get();
@@ -383,6 +385,8 @@ void adjust_parameter_type(NodePtr& type, SymbolTable& st, const Scope* scope) {
         pointee = wrap(NodeKind::QualifiedType, (*it)->keyword_id, std::move(pointee));
     type = wrap(NodeKind::PointerType, KeywordId::Invalid, std::move(pointee));
 }
+
+namespace {
 
 // `mapping` / `packs` are the arguments the constraint is checked with.
 // A `decltype(x)` whose `x` is a PARAMETER declared with a dependent

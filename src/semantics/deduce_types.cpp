@@ -1181,6 +1181,39 @@ static const Node* parameter_type_in_function_type(const Node* t) {
     return t;
 }
 
+// The pointer that a parameter of type `t` is, where `t` is a name for an array or a function: `int(F)` for
+// `using F = int(int);` is the type `int(F*)`. Null for any other.
+static NodePtr pointer_named_as_parameter(const Node& t) {
+    std::vector<KeywordId> cv;   // of the array's elements
+    const Node* named = &t;
+    bool aliased = false;
+    for (int hop = 0; hop < 32; ++hop) {
+        if (named->kind == NodeKind::QualifiedType && named->children.size() == 1 && named->children[0]) {
+            cv.push_back(named->keyword_id);
+            named = named->children[0].get();
+        } else if (const Node* const target = value_category::alias_hop_through_pin(named)) {
+            named = target;
+            aliased = true;
+        } else {
+            break;
+        }
+    }
+    const bool array = named->kind == NodeKind::ArrayType && !named->children.empty() && named->children[0];
+    if (!aliased || (!array && named->kind != NodeKind::FunctionType)) return nullptr;
+    const auto wrap = [&](NodeKind kind, KeywordId keyword, NodePtr inner) {
+        NodePtr out = std::make_unique<Node>();
+        out->kind = kind;
+        out->keyword_id = keyword;
+        out->start_loc = t.start_loc;
+        out->end_loc = t.end_loc;
+        out->children.push_back(std::move(inner));
+        return out;
+    };
+    NodePtr pointee = deep_copy(array ? *named->children[0] : *named);
+    for (auto q = cv.rbegin(); array && q != cv.rend(); ++q) pointee = wrap(NodeKind::QualifiedType, *q, std::move(pointee));
+    return wrap(NodeKind::PointerType, KeywordId::Invalid, std::move(pointee));
+}
+
 // [dcl.fct]/5 — do `a` and `b`, two parameters of function types, give one
 // type? Top-level cv is no part of it, an array and a function are pointers.
 static bool parameter_types_equal(const Node& a, const Node& b) {
@@ -1200,12 +1233,30 @@ static bool parameter_types_equal(const Node& a, const Node& b) {
                 && !t.children.empty() ? t.children[0].get()
             : t.kind == NodeKind::FunctionType ? &t : nullptr;
     };
-    if (x->kind != y->kind || x->kind == NodeKind::ArrayType) {
-        const Node* px = pointee(*x);
-        const Node* py = pointee(*y);
-        return px && py && types_equal(*px, *py);
-    }
-    return types_equal(*x, *y);
+    const auto same = [&](const Node& l, const Node& r) {
+        if (l.kind == r.kind && l.kind != NodeKind::ArrayType) return types_equal(l, r);
+        const Node* const pl = pointee(l);
+        const Node* const pr = pointee(r);
+        return pl && pr && types_equal(*pl, *pr);
+    };
+    if (same(*x, *y)) return true;
+    const auto written = [](const Node& p) -> const Node& { return p.kind == NodeKind::ParamDecl ? *p.children[0] : p; };
+    const NodePtr l = pointer_named_as_parameter(written(a));
+    const NodePtr r = pointer_named_as_parameter(written(b));
+    if (!l && !r) return false;
+    // `F*` points to what `F` names.
+    const auto referent = [&](const Node& t) {
+        const Node* p = pointee(t);
+        for (int hop = 0; p && hop < 32; ++hop) {
+            const Node* const target = value_category::alias_hop_through_pin(p);
+            if (!target) break;
+            p = target;
+        }
+        return p;
+    };
+    const Node* const pl = referent(l ? *l : *x);
+    const Node* const pr = referent(r ? *r : *y);
+    return pl && pr && types_equal(*pl, *pr);
 }
 
 bool types_equal(const Node& a, const Node& b) {

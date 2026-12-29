@@ -2183,6 +2183,8 @@ private:
             && lowered->array.elem) {
             return module_->types.pointer_to(lowered->array.elem);
         }
+        // `int f(F e)` for `using F = int(int);`: a pointer to the function. The `int e(int)` of a list is one already.
+        if (lowered && lowered->kind == TypeKind::Function) return module_->types.pointer_to(lowered);
         return lowered;
     }
     // Mark every node reachable from `n` as eligible for the
