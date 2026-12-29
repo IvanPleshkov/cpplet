@@ -2811,6 +2811,11 @@ ConstraintResult eval_requires_expr(const Node& re,
                             if (no_base_has_member(member_scope, method_ref)) {
                                 return false;
                             }
+                            // The clause of a member of `B<D>` is known when that base is made.
+                            if (request_associated_classes(*base, st, eval_scope)) {
+                                req_undecided = true;
+                                return true;
+                            }
                         } else {
                         const int written_args =
                             static_cast<int>(e.children[1]->children.size());
@@ -3495,6 +3500,11 @@ ConstraintResult eval_requires_expr(const Node& re,
                 // comparisons are not modelled here (pointer / enum /
                 // mixed-sign rules) — two builtin operands of one stay
                 // permissive.
+                // The template `operator()` of an object, `f(t) - f(t)`, is found by its instances.
+                const auto operand_type = [&](const Node& operand) {
+                    NodePtr type = infer_operand_type(operand, st, eval_scope);
+                    return type ? std::move(type) : infer_operand_type(operand, st, eval_scope, st.instance_registry());
+                };
                 if (!is_cmp) {
                     enum Cat { kUnknown, kIntegral, kFloating, kObjPtr };
                     auto cat_of = [&](const Node* t) -> Cat {
@@ -3531,9 +3541,8 @@ ConstraintResult eval_requires_expr(const Node& re,
                         }
                         return semantics::sizeof_of_type_ast(*b, st.target_info()) > 0 ? kIntegral : kUnknown;
                     };
-                    NodePtr lt = infer_operand_type(*e.children[0], st, eval_scope);
-                    NodePtr rt = lt ? infer_operand_type(*e.children[1], st, eval_scope)
-                                    : nullptr;
+                    NodePtr lt = operand_type(*e.children[0]);
+                    NodePtr rt = lt ? operand_type(*e.children[1]) : nullptr;
                     const Cat lc = lt ? cat_of(lt.get()) : kUnknown;
                     const Cat rc = rt ? cat_of(rt.get()) : kUnknown;
                     if (lc != kUnknown && rc != kUnknown) {
@@ -3573,7 +3582,7 @@ ConstraintResult eval_requires_expr(const Node& re,
                 const Node* op_base[2] = {nullptr, nullptr};
                 const Declaration* op_cls[2] = {nullptr, nullptr};
                 for (int side = 0; side < 2; ++side) {
-                    op_ty[side] = infer_operand_type(*e.children[side], st, eval_scope);
+                    op_ty[side] = operand_type(*e.children[side]);
                     if (!op_ty[side]) continue;
                     const Node* b = peel_ref_cv(op_ty[side].get());
                     if (b && (b->kind == NodeKind::NameRef

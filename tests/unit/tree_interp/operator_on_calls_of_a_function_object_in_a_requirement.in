@@ -1,0 +1,43 @@
+// `requires(R& r) { begin(r) - begin(r); }` where `begin` is an object with a template `operator()`, as std::ranges::begin
+// is: "cannot determine the value of this concept-id" -- the types of the operands were not found.
+struct Begin { template <class T> constexpr auto operator()(T&& t) const { return t.begin(); } };
+inline constexpr Begin begin_of{};
+struct Twice { template <class T> constexpr T operator()(T t) const { return t + t; } };
+inline constexpr Twice twice{};
+
+struct Array { int a[3]{1, 2, 3}; const int* begin() const { return a; } };
+struct Forward { struct It { int i = 0; }; It begin() const { return {}; } };
+struct Random {
+    struct It { int i = 0; int operator-(It o) const { return i - o.i; } bool operator==(const It&) const = default; };
+    It begin() const { return {}; }
+};
+
+template <class R> concept Difference = requires(R& r) { begin_of(r) - begin_of(r); };
+template <class R> concept Equal = requires(R& r) { begin_of(r) == begin_of(r); };
+template <class R> concept Less = requires(R& r) { begin_of(r) < begin_of(r); };
+template <class R> concept Product = requires(R& r) { begin_of(r) * begin_of(r); };
+template <class R> concept Element = requires(R& r) { *begin_of(r) + 1; };
+template <class T> concept Rest = requires(T t) { twice(t) % 3; };
+
+static_assert(Difference<Array> && !Difference<Forward> && Difference<Random>);
+static_assert(Equal<Array> && !Equal<Forward> && Equal<Random>);
+static_assert(Less<Array> && !Less<Forward> && !Less<Random>);
+static_assert(!Product<Array> && !Product<Forward> && !Product<Random>);
+static_assert(Element<Array> && !Element<Forward>);
+static_assert(Rest<int> && Rest<long> && !Rest<double>);
+
+// The clause of a member that a base takes from the class derived from it.
+template <class D> struct Sized {
+    constexpr int size() const requires requires(const D& d) { begin_of(d) - begin_of(d); } { return D::length; }
+};
+struct Three : Sized<Three>, Array { static constexpr int length = 3; };
+struct Unknown : Sized<Unknown>, Forward { static constexpr int length = 4; };
+template <class T> concept HasSize = requires(T& t) { t.size(); };
+template <bool B> struct Constant { static constexpr int value = B ? 1 : 2; };
+
+int main() {
+    if (!HasSize<Three> || HasSize<Unknown>) return 50;
+    if (Constant<HasSize<Three>>::value != 1 || Constant<HasSize<Unknown>>::value != 2) return 51;
+    if (Three().size() != 3) return 52;
+    return 42;
+}
