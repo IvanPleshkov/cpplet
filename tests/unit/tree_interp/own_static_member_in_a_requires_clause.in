@@ -1,0 +1,59 @@
+// `template <class T> requires (sizeof(T) <= limit()) void f(T)` with `limit`, a static member of the class. The clause
+// was evaluated at the call of `f`, where `limit` names nothing, and was met by every `T`, silently.
+struct Limits {
+    static constexpr bool never() { return false; }
+    static constexpr unsigned long limit() { return 4; }
+    template <class T> static constexpr bool fits() { return sizeof(T) <= limit(); }
+    static constexpr bool big(int n) { return n > 2; }
+
+    template <class T> requires (never()) int a(T) { return 1; }
+    template <class T> int a(T) { return 2; }
+    template <class T> requires (sizeof(T) <= limit()) int b(T) { return 1; }
+    template <class T> int b(T) { return 2; }
+    template <class T> int c(T) requires (fits<T>()) { return 1; }
+    template <class T> int c(T) requires (!fits<T>()) { return 2; }
+    template <int N> requires (big(N)) int d() { return 1; }
+    template <int N> requires (!big(N)) int d() { return 2; }
+};
+struct Derived : Limits {
+    template <class T> requires (sizeof(T) <= limit()) int e(T) { return 1; }
+    template <class T> int e(T) { return 2; }
+};
+
+template <class U> struct Row {
+    int k;
+    static constexpr int columns() { return sizeof(U); }
+    template <class T> requires (sizeof(T) == columns()) Row(T) : k(1) {}
+    Row(...) : k(2) {}
+    template <class V> struct Cell {
+        static constexpr int columns() { return sizeof(V); }
+        template <class T> requires (columns() == sizeof(T)) static int ask(T) { return 1; }
+        template <class T> static int ask(T) { return 2; }
+    };
+};
+
+// A function of the namespace with the name of a member, for others and for a concept.
+constexpr unsigned long limit() { return 8; }
+template <class T> requires (sizeof(T) <= limit()) int g(T) { return 1; }
+template <class T> int g(T) { return 2; }
+constexpr bool open() { return true; }
+template <class T> concept Open = open() && sizeof(T) > 0;
+struct Closed {
+    static constexpr bool open() { return false; }
+    template <class T> requires Open<T> int f(T) { return 1; }
+    template <class T> int f(T) { return 2; }
+};
+
+int main() {
+    Limits l;
+    if (l.a(1) != 2) return 50;
+    if (l.b(1) != 1 || l.b(1.0) != 2) return 51;
+    if (l.c(1) != 1 || l.c(1.0) != 2) return 52;
+    if (l.d<3>() != 1 || l.d<1>() != 2) return 53;
+    Derived d;
+    if (d.e(1) != 1 || d.e(1.0) != 2) return 54;
+    if (Row<int>(1).k != 1 || Row<int>(1.0).k != 2 || Row<double>(1.0).k != 1) return 55;
+    if (Row<int>::Cell<char>::ask('c') != 1 || Row<int>::Cell<char>::ask(1) != 2) return 56;
+    if (g(1.0) != 1 || Closed().f(1) != 1) return 57;
+    return 42;
+}

@@ -5833,8 +5833,62 @@ void note_cut_evaluation() {
 long cut_evaluation_count() { return g_cut_evaluations; }
 
 namespace {
+// The class whose static member functions alone the bare name in the call `e` finds from `in`, null when there is none:
+// `limit()` in `struct S { static constexpr int limit(); template <class T> requires (sizeof(T) <= limit()) void f(T); }`.
+const Scope* class_of_called_static(const Node& e, const Scope* in, SymbolTable& st) {
+    const Node* name = e.kind == NodeKind::CallExpr && !e.children.empty() ? e.children[0].get() : nullptr;
+    if (name && name->kind == NodeKind::TemplateId && !name->children.empty()) name = name->children[0].get();
+    if (!name || name->kind != NodeKind::NameRef || name->text.rfind("__", 0) == 0) return nullptr;
+    for (const Scope* s = in; s; s = s->parent) {
+        const auto* found = s->find_direct(name->text);
+        if (s->kind == ScopeKind::Class) {
+            if (!s->owning_decl || s->owning_decl->is_template) return nullptr;
+            const ClassMembers members = class_member_lookup(*s->owning_decl, *name, st);
+            if (members.unknown) return nullptr;
+            found = members.found;
+        }
+        if (!found || found->empty()) continue;
+        return s->kind == ScopeKind::Class
+            && std::all_of(found->begin(), found->end(), [](const Declaration* d) {
+                   return d && d->kind == DeclKind::Function && d->is_static_member; }) ? s : nullptr;
+    }
+    return nullptr;
+}
+bool calls_own_static(const Node& e, const Scope* in, SymbolTable& st) {
+    return e.kind != NodeKind::RequiresExpr
+        && (class_of_called_static(e, in, st) || std::any_of(e.children.begin(), e.children.end(),
+                                                         [&](const NodePtr& c) { return c && calls_own_static(*c, in, st); }));
+}
+// `S::limit()` for each such call: an expression is evaluated where the member is asked for, and there `limit` is no name.
+void qualify_own_statics(Node& e, const Scope* in, SymbolTable& st) {
+    if (e.kind == NodeKind::RequiresExpr) return;
+    if (const Scope* const cls = class_of_called_static(e, in, st)) {
+        // `S::fits<T>()` is the template `S::fits` with its arguments.
+        NodePtr& name = e.children[0]->kind == NodeKind::TemplateId ? e.children[0]->children[0] : e.children[0];
+        NodePtr path = std::make_unique<Node>();
+        path->kind = NodeKind::QualifiedName;
+        path->start_loc = name->start_loc;
+        path->end_loc = name->end_loc;
+        path->tu_index = name->tu_index;
+        path->children.push_back(named_class(*cls->owning_decl, *name));
+        path->children.push_back(std::move(name));
+        name = std::move(path);
+    }
+    for (const auto& c : e.children)
+        if (c) qualify_own_statics(*c, in, st);
+}
+
 ConstraintResult judge_associated_constraints(const AssociatedConstraints& c, const SubstitutionMap& mapping,
                                               const SubstitutionPackMap& pack_mapping, SymbolTable& st, const Scope* scope) {
+    if (const Scope* const in = current_substitution_scope();
+        in && ((c.head && calls_own_static(*c.head, in, st)) || (c.trailing && calls_own_static(*c.trailing, in, st)))) {
+        const NodePtr head = c.head ? deep_copy(*c.head) : nullptr, trailing = c.trailing ? deep_copy(*c.trailing) : nullptr;
+        if (head) qualify_own_statics(*head, in, st);
+        if (trailing) qualify_own_statics(*trailing, in, st);
+        ConstraintResult r = judge_associated_constraints({head.get(), trailing.get()}, mapping, pack_mapping, st, scope);
+        if (r.failed_at) r.failed_at = c.first();
+        return r;
+    }
     if (c.head && c.trailing)
         return kleene_logical(*c.head, *c.trailing, /*is_and=*/true,
                               mapping, pack_mapping, st, scope);
