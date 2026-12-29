@@ -1427,38 +1427,6 @@ Scope* synthesise_req_param_scope(const Node& re,
     return synth;
 }
 
-// `v(t)` that is resolved names the `operator()`, and a copy of it only the name `v`, which is found where the template is
-// written: a variable of the type `F`. So the object is declared beside the parameters.
-void declare_called_objects(const Node& n, const Node& re, const Scope* outer, SymbolTable& st, Scope*& synth) {
-    const Node* const callee = n.kind == NodeKind::CallExpr && !n.children.empty() ? n.children[0].get() : nullptr;
-    const Declaration* const op = callee && callee->kind == NodeKind::NameRef ? callee->resolved_decl : nullptr;
-    const Scope* const members = op && op->kind == DeclKind::Function && op->name == "operator()" && callee->text != op->name
-        ? op->owning_scope : nullptr;
-    if (members && members->kind == ScopeKind::Class && members->owning_decl
-        && !(synth && synth->find_direct(callee->text))) {
-        if (!synth) synth = st.make_scope(ScopeKind::Function, const_cast<Scope*>(outer), &re);
-        auto type = std::make_unique<Node>();
-        type->kind = NodeKind::NameRef;
-        type->text = members->owning_decl->name;
-        type->start_loc = callee->start_loc;
-        type->end_loc = callee->end_loc;
-        type->resolved_decl = members->owning_decl;
-        if (op->is_const_method) {
-            auto constant = std::make_unique<Node>();
-            constant->kind = NodeKind::QualifiedType;
-            constant->keyword_id = KeywordId::Const;
-            constant->start_loc = callee->start_loc;
-            constant->end_loc = callee->end_loc;
-            constant->children.push_back(std::move(type));
-            type = std::move(constant);
-        }
-        Declaration* const object = st.make_declaration(callee->text, DeclKind::Variable, synth, callee);
-        object->synthesized_type = std::move(type);
-    }
-    for (const NodePtr& c : n.children)
-        if (c) declare_called_objects(*c, re, outer, st, synth);
-}
-
 bool requires_parameter_provably_ill_formed(const Node& re, const SubstitutionMap& mapping,
                                             const SubstitutionPackMap& pack_mapping,
                                             SymbolTable& st, const Scope* scope) {
@@ -1513,6 +1481,23 @@ void name_own_statics_of_instance(Node& e, const Scope* written, const Scope* sc
     if (in != written) qualify_own_statics(e, in, st, &requirement);
 }
 
+// `v(t)` that is resolved names the `operator()`, and a copy of it only the name `v`. The type of such a call is asked
+// through the object, so the copy names the variable again.
+void name_called_objects(Node& e, const Scope* scope, SymbolTable& st) {
+    Node* const callee = e.kind == NodeKind::CallExpr && !e.children.empty() ? e.children[0].get() : nullptr;
+    if (callee && callee->kind == NodeKind::NameRef && !callee->resolved_decl && !callee->is_dependent && scope) {
+        LookupRequest req;
+        req.path = {callee->text};
+        req.from_scope = const_cast<Scope*>(scope);
+        req.kind = LookupKind::Ordinary;
+        const LookupResult found = lookup(st, req);
+        Declaration* const object = const_cast<Declaration*>(found.candidates.size() == 1 ? found.candidates[0] : nullptr);
+        if (object && object->kind == DeclKind::Variable && !object->is_template) callee->resolved_decl = object;
+    }
+    for (const NodePtr& c : e.children)
+        if (c) name_called_objects(*c, scope, st);
+}
+
 // `{ expr } -> Concept[<args...>];` — verify the expression's
 // inferred type satisfies the trailing concept. The expression is
 // substituted against the outer mapping, then inferred against the
@@ -1529,6 +1514,7 @@ ConstraintResult check_compound_result_type(const Node& expr,
     SubstitutionResult sub_expr = substitute(expr, mapping, pack_mapping, st.target_info());
     if (!sub_expr.ok || !sub_expr.tree) return {true, nullptr, true};
     name_own_statics_of_instance(*sub_expr.tree, definition_scope, scope, st);
+    name_called_objects(*sub_expr.tree, scope, st);
     // [expr.prim.req.compound]: the implicit concept argument is
     // decltype((expression)), with the expression's cv and category.
     Node decltype_expr;
@@ -2303,9 +2289,7 @@ ConstraintResult eval_requires_expr(const Node& re,
     // their substituted types. `infer_type` runs against this scope
     // when evaluating compound-requirement result-type checks. Null
     // when the requires-expr has no parameter list.
-    Scope* parameters = synthesise_req_param_scope(re, mapping, pack_mapping, st, scope);
-    declare_called_objects(body, re, scope, st, parameters);
-    Scope* inner_scope = one_parameter_scope(parameters, st);
+    Scope* inner_scope = one_parameter_scope(synthesise_req_param_scope(re, mapping, pack_mapping, st, scope), st);
     const Scope* eval_scope = inner_scope ? inner_scope : scope;
     // [expr.prim.req.general]/2: what the requirements name are unevaluated operands.
     const UnevaluatedOperandScope unevaluated(eval_scope);
