@@ -1004,7 +1004,7 @@ bool function_type_refuses(const Node& type, std::vector<const Node*> args, cons
 // reference, `template <class U> M(U&&)`, it is better than `M(const M&)`
 // ([over.ics.rank]/3.2.3), so the implicit move of a class with an `M` in it calls it
 // ([class.copy.ctor]/14, [class.copy.assign]/12) unless `M` has a move of its own.
-// Null: none, or not known. The arguments point into `storage`.
+// Null: none (`*none`), or not known. The arguments point into `storage`.
 struct MovingTemplate {
     const Declaration* function = nullptr;
     SubstitutionMap mapping;
@@ -1017,7 +1017,7 @@ struct MovingTemplate {
     bool unusable_from(const Scope* from) const;
 };
 std::optional<MovingTemplate> template_taking_own_xvalue(const Declaration& cls, bool assign,
-                                                         bool is_const, SymbolTable& st);
+                                                         bool is_const, SymbolTable& st, bool* none = nullptr);
 namespace semantics {
 // The same, or null where a function that is no template is chosen.
 std::optional<MovingTemplate> moving_template(const Declaration* cls, bool assign, bool is_const,

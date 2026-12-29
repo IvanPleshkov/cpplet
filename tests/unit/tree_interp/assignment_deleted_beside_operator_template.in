@@ -1,0 +1,32 @@
+// #3469: `l = r` is not valid for a class with a member whose assignment is deleted, though the class of the
+// member has a template of `operator=` too.
+template <class L, class R> concept Assigns = requires(L l, R&& r) { l = static_cast<R&&>(r); };
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+
+struct Pointer { Pointer& operator=(const Pointer&) = delete; template <class U> Pointer& operator=(const U*) { return *this; } };
+struct WithPointer { Pointer o; };
+struct Any { Any& operator=(const Any&) = delete; template <class U> Any& operator=(U&&) { return *this; } };
+struct WithAny { Any o; };
+struct Hidden { template <class U> Hidden& operator=(const U*) { return *this; } private: Hidden& operator=(const Hidden&); };
+struct WithHidden { Hidden o; };
+struct Moves { Moves& operator=(Moves&&) { return *this; } template <class U> Moves& operator=(const U*) { return *this; } };
+struct WithMoves { Moves o; };
+
+struct P { int k; };
+template <class I> struct Reverse {
+    I at;
+    template <class U> requires (!same<U, I>) Reverse& operator=(const Reverse<U>& o) { at.k = o.at.k + 1; return *this; }
+};
+struct Fixed { const Reverse<P> r; };
+struct Free { Reverse<P> r; };
+
+int main() {
+    if (Assigns<WithPointer&, WithPointer> || Assigns<WithPointer&, const WithPointer&>) return 50;
+    if (Assigns<WithAny&, const WithAny&>) return 51;   // the template takes an object that is not constant
+    if (!Assigns<WithAny&, WithAny>) return 52;
+    if (Assigns<WithHidden&, WithHidden>) return 53;
+    if (!Assigns<WithMoves&, WithMoves> || Assigns<WithMoves&, const WithMoves&>) return 54;
+    if (Assigns<Fixed&, Fixed> || !Assigns<Free&, Free> || !Assigns<Free&, const Free&>) return 55;
+    return 42;
+}

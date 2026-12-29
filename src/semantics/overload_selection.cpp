@@ -3384,7 +3384,7 @@ bool MovingTemplate::unusable_from(const Scope* from) const {
 }
 
 std::optional<MovingTemplate> template_taking_own_xvalue(const Declaration& cls, bool assign,
-                                                         bool is_const, SymbolTable& st) {
+                                                         bool is_const, SymbolTable& st, bool* none) {
     const Scope* const body = class_scope_of(cls);
     if (!body || cls.is_template || cls.template_decl_node || !cls.ast_node) return std::nullopt;
     std::vector<const Declaration*> all;
@@ -3421,7 +3421,10 @@ std::optional<MovingTemplate> template_taking_own_xvalue(const Declaration& cls,
                        || fn.is_volatile_method)) return std::nullopt;
         templates.push_back(d);
     }
-    if (templates.empty()) return std::nullopt;
+    if (templates.empty()) {
+        if (none) *none = true;
+        return std::nullopt;
+    }
     const NodePtr type = add_cv_wrappers(named_class(cls, *cls.ast_node), is_const ? kCvConst : 0u);
     const NodePtr arg = declval_expression(*type);
     PickProbe probe;
@@ -3442,6 +3445,7 @@ std::optional<MovingTemplate> template_taking_own_xvalue(const Declaration& cls,
         tied.parameter_cv = is_const ? 1u : 0u;
         return tied;
     }
+    if (none && !probe.undecided && probe.viable == 0 && probe.constraint_undecided == 0) *none = true;
     if (probe.undecided || !pick.template_decl) return std::nullopt;
     NodePtr signature;
     const Node* const param = chosen_param_type(pick, 0, st, signature);
