@@ -2989,6 +2989,15 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
         return std::any_of(req.begin(), req.end(), [&](const Node* r) {
             return r && !any_dependent_name_ref(*r) && nested_nttp_arg_wants_evaluation(*r, *maps.ti, 0); });
     };
+    auto a_member_type_is_not_known = [&](const std::vector<const Node*>& req) {
+        const Node* const params = primary_tdecl.children.empty() ? nullptr : primary_tdecl.children[0].get();
+        for (std::size_t i = 0; params && !params->children.empty() && i < req.size(); ++i) {
+            const Node* const param = params->children[std::min(i, params->children.size() - 1)].get();
+            if (param && param->kind == NodeKind::TemplateTypeParam && req[i]
+                && holds_member_type_of_class_to_be_made(*req[i], *maps.st)) return true;
+        }
+        return false;
+    };
     auto primary_answer = [&](const std::vector<const Node*>& req) {
         if (some_nttp_arg_wants_evaluation(primary_tdecl, req, *maps.ti)) {
             ++maps.guessed_primary_picks;
@@ -3022,10 +3031,16 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
             if (decided) *decided = false;
             return FoldSpecPick::Undecided;
         }
+        const InstanceRegistry* const reg = maps.st->instance_registry();
+        const bool before_the_instances = reg && !reg->root_ast();
         if (type_wants_a_value(requested)) {
             if (decided) *decided = false;
-            const InstanceRegistry* const reg = maps.st->instance_registry();
-            if (reg && !reg->root_ast()) return FoldSpecPick::Undecided;
+            if (before_the_instances) return FoldSpecPick::Undecided;
+        }
+        // `same<F<int>::Pre<List<char>>::type, List<char>>`.
+        if (before_the_instances && a_member_type_is_not_known(requested)) {
+            if (decided) *decided = false;
+            return FoldSpecPick::Undecided;
         }
         return primary_answer(requested);
     }

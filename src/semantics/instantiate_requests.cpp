@@ -2219,6 +2219,9 @@ bool request_class_instance(const Node& tid, SymbolTable& st) {
     if (!hd && head.kind == NodeKind::QualifiedName
         && !head.children.empty() && head.children.back()) {
         hd = head.children.back()->resolved_decl;
+        // `G<int>::Pre<U>`, once `G<int>` is made: which specialization of `Pre` it is, the text of `G` does not say.
+        if (!hd && holds_template_id(head)) hd = qualified_member_type_decl(head, st, nullptr);
+        if (hd && !head.children.back()->resolved_decl && st.specializations_of(hd).empty()) hd = nullptr;
     }
     const Node* td = hd ? hd->template_decl_node : nullptr;
     const Node* wrapped = td ? template_wrapped_decl(*td) : nullptr;

@@ -1,0 +1,65 @@
+// A member template of a class template that has a partial specialization, asked for with a member type of another
+// instance: `F<List<int, char>>` names `Pre<typename F<List<char>>::type>`, and that type is known only when
+// `F<List<char>>::Pre<List<>>` is made. The class was made for the name of the type instead, and had no `type`.
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+
+template <class T> struct Id { using type = T; };
+template <bool, class A, class B> struct If { using type = A; };
+template <class A, class B> struct If<false, A, B> { using type = B; };
+template <class... T> struct List { static constexpr int size = sizeof...(T); };
+
+// Keeps the types of four bytes.
+template <class L> struct Filter;
+template <> struct Filter<List<>> { using type = List<>; };
+template <class H, class... T> struct Filter<List<H, T...>> {
+    template <class L> struct Prepend;
+    template <class... U> struct Prepend<List<U...>> { using type = List<H, U...>; };
+    using rest = typename Filter<List<T...>>::type;
+    using type = typename If<sizeof(H) == 4, Prepend<rest>, Id<rest>>::type::type;
+};
+
+template <class L> struct Copy;
+template <> struct Copy<List<>> { using type = List<>; };
+template <class H, class... T> struct Copy<List<H, T...>> {
+    template <class L> struct Prepend;
+    template <class... U> struct Prepend<List<U...>> { using type = List<H, U...>; };
+    using type = typename Prepend<typename Copy<List<T...>>::type>::type;
+};
+
+template <class L> struct Reverse;
+template <> struct Reverse<List<>> { using type = List<>; };
+template <class H, class... T> struct Reverse<List<H, T...>> {
+    template <class L> struct Append;
+    template <class... U> struct Append<List<U...>> { using type = List<U..., H>; static constexpr int before = sizeof...(U); };
+    using rest = typename Reverse<List<T...>>::type;
+    using type = typename Append<rest>::type;
+    static constexpr int before = Append<rest>::before;
+};
+
+template <class T> struct Inner {
+    template <class L> struct Pre;
+    template <class U> struct Pre<List<U>> { using type = List<char>; };
+    using type = typename Pre<List<int>>::type;
+};
+template <class T> struct Outer {
+    template <class L> struct Pre;
+    template <class U> struct Pre<List<U>> { using type = List<U, T>; };
+    using type = typename Pre<typename Inner<T>::type>::type;
+};
+
+int main() {
+    using F = Filter<List<long long, int, char, float, unsigned>>::type;
+    if (F::size != 3) return 50;
+    if (!same<F, List<int, float, unsigned>>) return 51;
+    if (Filter<List<char, short>>::type::size != 0) return 52;
+    using C = Copy<List<int, char, int>>::type;
+    if (C::size != 3 || !same<C, List<int, char, int>>) return 53;
+    using R = Reverse<List<int, char, long>>::type;
+    if (R::size != 3 || !same<R, List<long, char, int>>) return 54;
+    if (Reverse<List<int, char, long>>::before != 2) return 55;
+    using O = Outer<int>::type;
+    if (O::size != 2 || !same<O, List<char, int>>) return 56;
+    if (same<O, Outer<long>::type>) return 57;
+    return 42;
+}

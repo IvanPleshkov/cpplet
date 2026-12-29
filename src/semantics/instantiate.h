@@ -761,6 +761,9 @@ bool request_class_instance(const Node& tid, SymbolTable& st);
 bool names_member_of_base_to_be_made(const Node& n, SymbolTable& st);
 // Is `n` `iterator_traits<It>::pointer` where the class is made and its base, which may have the member, is not?
 bool member_of_base_not_made_yet(const Node& n, SymbolTable& st);
+// Does the type `n` have a member type of a class template's instance in it that no reading of the templates gives:
+// `F<int>::Pre<List<char>>::type`, that a partial specialization of `Pre` has? Known when that class is made.
+bool holds_member_type_of_class_to_be_made(const Node& n, SymbolTable& st, int depth = 0);
 
 // Ask for each class whose size the value `n` waits for: `sizeof(Bx<int>)`.
 void request_measured_classes(const Node& n, SymbolTable& st);

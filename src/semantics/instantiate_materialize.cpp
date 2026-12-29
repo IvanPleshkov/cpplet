@@ -844,6 +844,25 @@ bool member_of_base_not_made_yet(const Node& n, SymbolTable& st) {
     return cls && !cls->is_template && instantiate_internal::has_base_not_made_yet(*cls, st);
 }
 
+bool holds_member_type_of_class_to_be_made(const Node& n, SymbolTable& st, int depth) {
+    if (depth > 8) return false;
+    if (n.kind == NodeKind::NameRef) {
+        const Declaration* const d = n.resolved_decl;
+        const Node* const target = d && d->ast_node && !d->is_template && !n.is_dependent ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
+        return target && holds_member_type_of_class_to_be_made(*target, st, depth + 1);
+    }
+    if (n.kind == NodeKind::QualifiedName && n.children.size() > 1 && !n.resolved_decl && !n.children.back()->resolved_decl
+        && n.children.back()->kind == NodeKind::NameRef
+        && std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return c && c->kind == NodeKind::TemplateId; })
+        && args_are_concrete(n) && !instantiate_internal::names_member_class(n)) {
+        if (const NodePtr type = instantiate_internal::try_reduce_qname_member(n, st))
+            return holds_member_type_of_class_to_be_made(*type, st, depth + 1);
+        return !instantiate_internal::names_type_of_instance(n, st);
+    }
+    return std::any_of(n.children.begin(), n.children.end(),
+                       [&](const NodePtr& c) { return c && holds_member_type_of_class_to_be_made(*c, st, depth); });
+}
+
 namespace instantiate_internal {
 
 // Does `n` name a type that a later round knows? An id of an alias template that cannot be replaced by its

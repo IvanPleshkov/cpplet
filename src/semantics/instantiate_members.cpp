@@ -447,8 +447,30 @@ void append_decltype_contexts(const Node& n, std::string& out) {
 
 namespace {
 
+// What `type` stands for in `G<int>::Pre<List<char>>::type`, read in the class once that is made: where a partial
+// specialization of the member template has it, the text of the templates does not say it.
+NodePtr member_of_made_class(const Node& qname, SymbolTable& st) {
+    const Node* const owner = qname.kind == NodeKind::QualifiedName && qname.children.size() == 2 ? qname.children[0].get() : nullptr;
+    const Node* const leaf = owner ? qname.children[1].get() : nullptr;
+    if (!owner || owner->kind != NodeKind::TemplateId || !leaf || leaf->kind != NodeKind::NameRef || !st.instance_registry()
+        || !args_are_concrete(*owner)) return nullptr;
+    const Declaration* const cls = class_decl_for_type(*owner, st, &st.root(), st.instance_registry());
+    const auto* const found = cls && !cls->is_template && cls->introduced_scope ? cls->introduced_scope->find_direct(leaf->text) : nullptr;
+    const Declaration* const alias = found && found->size() == 1 ? found->front() : nullptr;
+    const Node* const target = alias && alias->ast_node && !alias->is_template ? ast_helpers::alias_target_of(*alias->ast_node) : nullptr;
+    if (!target || !args_are_concrete(*target)) return nullptr;
+    canonical::MemberExpansionGuard cycle_guard(qname);   // `using q = typename W<T>::q;` in `W<T>`
+    if (cycle_guard.cycle()) return nullptr;
+    NodePtr type = target->kind == NodeKind::QualifiedName ? try_reduce_qname_member(*target, st) : deep_copy(*target);
+    // `Tr<int>::pointer`: the specialization that names a member may be chosen before it is known whether there is one.
+    const bool named_only = type && type->kind == NodeKind::QualifiedName && holds_template_id(*type);
+    return type && !named_only && tree_is_fully_reduced(*type, &st) ? std::move(type) : nullptr;
+}
+
 NodePtr read_qname_member(const Node& qname, SymbolTable& st) {
     NodePtr named = reduce_qname_member_as_written(qname, st);
+    if (!named || (named->kind == NodeKind::QualifiedName && holds_template_id(*named)))
+        if (NodePtr type = member_of_made_class(qname, st)) return type;
     expand_member_alias_templates(named, st);
     if (NodePtr collapsed = named ? collapsed_reference_argument(*named, st) : nullptr) return collapsed;
     return named;
