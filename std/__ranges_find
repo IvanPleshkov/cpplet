@@ -269,6 +269,20 @@ struct __adjacent_find_fn {
         return std::adjacent_find(std::ranges::begin(r), std::ranges::end(r), pred);
     }
 };
+// The leftmost element that no other one beats, `beats(best, next)`, in one pass: the range may be readable only once.
+template<class T, class It, class S, class Beats>
+constexpr T __cpo_best(It first, S last, Beats beats) {
+    T best(*first);
+    while (++first != last) {
+        if constexpr (is_reference_v<iter_reference_t<It>>) {
+            if (beats(best, *first)) best = *first;
+        } else {
+            auto&& next = *first;
+            if (beats(best, next)) best = static_cast<decltype(next)>(next);
+        }
+    }
+    return best;
+}
 struct __min_fn {
     template<class T>
     constexpr const T& operator()(const T& a, const T& b) const {
@@ -295,14 +309,18 @@ struct __min_fn {
     template<class R>
         requires __cpo_rangeish<R>
     constexpr range_value_t<R> operator()(R&& r) const {
-        return *std::min_element(std::ranges::begin(r), std::ranges::end(r));
+        ranges::less comp;
+        return __cpo_best<range_value_t<R>>(std::ranges::begin(r), std::ranges::end(r), [&](auto&& best, auto&& next) -> bool {
+            return comp(next, best);
+        });
     }
     template<class R, class Compare = ranges::less, class Proj = identity>
         requires (__cpo_rangeish<R> && !__cpo_rangeish<Compare>
                   && !is_pointer_v<Compare>)
     constexpr range_value_t<R> operator()(R&& r, Compare comp, Proj proj = {}) const {
-        return *std::min_element(std::ranges::begin(r), std::ranges::end(r),
-                                  __cpo_comp(comp, proj));
+        return __cpo_best<range_value_t<R>>(std::ranges::begin(r), std::ranges::end(r), [&](auto&& best, auto&& next) -> bool {
+            return std::invoke(comp, std::invoke(proj, next), std::invoke(proj, best));
+        });
     }
 };
 struct __mismatch_fn {

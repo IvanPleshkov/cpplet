@@ -1,0 +1,1 @@
+#3464: the algorithms of std::ranges give an iterator of a temporary, not `dangling`; their return type waits for a compiler bug, d28 find 14

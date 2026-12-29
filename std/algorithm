@@ -1938,14 +1938,18 @@ struct __max_fn {
     template<class R>
         requires __cpo_rangeish<R>
     constexpr range_value_t<R> operator()(R&& r) const {
-        return *std::max_element(std::ranges::begin(r), std::ranges::end(r));
+        ranges::less comp;
+        return __cpo_best<range_value_t<R>>(std::ranges::begin(r), std::ranges::end(r), [&](auto&& best, auto&& next) -> bool {
+            return comp(best, next);
+        });
     }
     template<class R, class Compare = ranges::less, class Proj = identity>
         requires (__cpo_rangeish<R> && !__cpo_rangeish<Compare>
                   && !is_pointer_v<Compare>)
     constexpr range_value_t<R> operator()(R&& r, Compare comp, Proj proj = {}) const {
-        return *std::max_element(std::ranges::begin(r), std::ranges::end(r),
-                                  __cpo_comp(comp, proj));
+        return __cpo_best<range_value_t<R>>(std::ranges::begin(r), std::ranges::end(r), [&](auto&& best, auto&& next) -> bool {
+            return std::invoke(comp, std::invoke(proj, best), std::invoke(proj, next));
+        });
     }
 };
 struct __minmax_fn {

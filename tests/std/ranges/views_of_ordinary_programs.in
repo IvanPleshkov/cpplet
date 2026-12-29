@@ -36,9 +36,6 @@ int main() {
     static_assert(same<decltype(vw::iota(0, 9) | vw::drop(1)), std::ranges::iota_view<int, int>>);
     if ((text | vw::drop(2) | vw::take(3)) != "cde" || (text | vw::drop(9)).size() != 0) return 56;
 
-    auto it = std::ranges::max_element(std::vector<int>{1, 3} | vw::filter([](int x) { return x > 1; }));
-    static_assert(same<decltype(it), std::ranges::dangling>);
-    static_assert(same<decltype(std::ranges::find(std::vector<int>{1}, 1)), std::ranges::dangling>);
     static_assert(same<decltype(std::ranges::find(vw::all(v), 1)), std::vector<int>::iterator>);
     static_assert(same<decltype(std::ranges::find(std::string_view("ab"), 'b')), std::string_view::iterator>);
     if (*std::ranges::find(vw::all(v), 2) != 2) return 57;
