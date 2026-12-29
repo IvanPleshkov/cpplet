@@ -505,7 +505,9 @@ semantics::SelectedDefinition definition_of_copy(SymbolTable& st, const Declarat
     if (NodePtr* const type = tree->children.empty() ? nullptr : &tree->children[0];
         type && *type && (*type)->kind == NodeKind::DecltypeExpr) {
         NodePtr named = infer_decltype_type(**type, st, def.scopes.front().get(), st.instance_registry());
-        if (named && named->kind == NodeKind::BuiltinType) *type = std::move(named);
+        const Node* const plain = named
+            ? peel_type_alias_chain(named.get(), st, def.scopes.front().get(), st.instance_registry()) : nullptr;
+        if (plain && plain->kind == NodeKind::BuiltinType) *type = deep_copy(*plain);
     }
     def.tree = std::move(tree);
     return def;
@@ -688,10 +690,40 @@ semantics::SelectedDefinition constexpr_definition_of_call(SymbolTable& st, cons
             name = name->children[0].get();
         const Declaration* pinned = name ? name->resolved_decl : nullptr;
         if (pinned) scope = pinned->owning_scope;
-        else if (!name || !name->ordinary_lookup_scope) return {};
+        else if (!name || !name->ordinary_lookup_scope) {
+            // `lim()` in the declaration that is judged: a member of the class it is in.
+            scope = const_cast<Scope*>(current_substitution_scope());
+            if (!scope) return {};
+        }
     }
+    // An argument may be a call that nothing has resolved: `A::limit(two(4))` in a requires-clause.
+    UnevaluatedOperandScope unevaluated(scope);
     CallCandidates cc;
-    return definition_of_pick(st, select_unevaluated_call(st, *call.children[0], scope, *call.children[1], cc));
+    const PickResult pick = select_unevaluated_call(st, *call.children[0], scope, *call.children[1], cc);
+    if (cc.functions.empty()) {
+        // `Box<int>::fits<T>()` in the declaration of `n::f`, asked in `main`: the template `Box` is a name in `n`.
+        const Node* const path = call.children[0]->kind == NodeKind::TemplateId && !call.children[0]->children.empty()
+            ? call.children[0]->children[0].get() : call.children[0].get();
+        const Node* const head = path && path->kind == NodeKind::QualifiedName && !path->is_global_qualified
+            && !path->children.empty() ? path->children[0].get() : nullptr;
+        const Declaration* const box = head && head->kind == NodeKind::TemplateId && !head->children.empty() && head->children[0]
+            ? head->children[0]->resolved_decl : nullptr;
+        if (box && box->kind == DeclKind::Type && box->owning_scope && box->owning_scope != scope
+            && box->owning_scope->kind == ScopeKind::Namespace) {
+            CallCandidates there;
+            return definition_of_pick(st, select_unevaluated_call(st, *call.children[0], box->owning_scope,
+                                                                  *call.children[1], there));
+        }
+    }
+    // `sz(T{})` over `inline constexpr Sz sz;`: the call operator of the object.
+    if (cc.went_callable_object && !cc.res.is_ambiguous && !cc.functions.empty()) {
+        PickProbe probe;
+        ObjectArg object;
+        const bool object_known = object_of_the_call(cc, scope, object, st);
+        return definition_of_pick(st, pick_best(cc.functions, cc.args_v, st, scope, nullptr, nullptr, &probe,
+                                                object_known ? &object : nullptr));
+    }
+    return definition_of_pick(st, pick);
 }
 
 static semantics::SelectedDefinition definition_of_pick(SymbolTable& st, const PickResult& pick) {

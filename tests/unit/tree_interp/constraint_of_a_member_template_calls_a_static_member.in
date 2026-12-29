@@ -1,0 +1,32 @@
+// The constraint of a variable, class or alias template in a class calls a static member of that class. In
+// `requires { A::v<T>; }` it was met by every `T`, silently: `limit` was looked up where the concept is asked.
+struct A {
+    static constexpr unsigned limit() { return 4; }
+    template <class T> requires (sizeof(T) <= limit()) static constexpr int v = 1;
+    template <class T> requires (sizeof(T) <= limit()) struct C {};
+    template <class T> requires (sizeof(T) <= limit()) using U = T;
+};
+template <class X> struct B {
+    static constexpr unsigned limit() { return sizeof(X); }
+    template <class T> requires (sizeof(T) <= limit()) static constexpr int v = 1;
+};
+namespace n {
+constexpr unsigned limit() { return 1; }
+struct D { template <class T> requires (sizeof(T) <= limit()) static constexpr int v = 1; };
+}
+constexpr unsigned limit() { return 100; }
+
+template <class T> concept Variable = requires { A::v<T>; };
+template <class T> concept Class = requires { typename A::C<T>; };
+template <class T> concept Alias = requires { typename A::U<T>; };
+template <class T, class X> concept InInstance = requires { B<X>::template v<T>; };
+template <class T> concept InNamespace = requires { n::D::v<T>; };
+
+int main() {
+    if (!Variable<int> || Variable<double>) return 50;
+    if (!Class<int> || Class<double>) return 51;
+    if (!Alias<int> || Alias<double>) return 52;
+    if (!InInstance<int, int> || InInstance<double, int> || !InInstance<double, double> || InInstance<int, char>) return 53;
+    if (!InNamespace<char> || InNamespace<int>) return 54;
+    return 42;
+}

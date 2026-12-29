@@ -1,0 +1,40 @@
+// `enable_if_t<(sizeof(T) <= limit()), int> f(T)` where `limit` is a static member function of the class: both overloads
+// stayed in, and the call was refused as ambiguous. A copy of the declaration had lost what `limit` names.
+template <bool B, class T = void> struct enable_if {};
+template <class T> struct enable_if<true, T> { using type = T; };
+template <bool B, class T = void> using enable_if_t = typename enable_if<B, T>::type;
+
+struct Plain {
+private:
+    static constexpr unsigned long limit() { return 4; }
+    static constexpr bool small(unsigned long n) { return n <= limit(); }
+public:
+    template <class T> enable_if_t<(sizeof(T) <= limit()), int> f(T) { return 1; }
+    template <class T> enable_if_t<(sizeof(T) > limit()), int> f(T) { return 2; }
+    template <class T, enable_if_t<small(sizeof(T)), int> = 0> static int g(T) { return 1; }
+    template <class T, enable_if_t<!small(sizeof(T)), int> = 0> static int g(T) { return 2; }
+    template <class T, class = enable_if_t<small(sizeof(T))>> Plain(T) : k(1) {}
+    template <class T, enable_if_t<!small(sizeof(T))>* = nullptr> Plain(T) : k(2) {}
+    template <class T> typename enable_if<(sizeof(T) == limit() + 4), T>::type only(T t) { return t; }
+    int only(...) { return 7; }
+    int k;
+};
+template <class U> struct Of {
+    static constexpr unsigned long limit() { return sizeof(U); }
+    template <class T> enable_if_t<(sizeof(T) <= limit()), int> f(T) { return 1; }
+    template <class T> enable_if_t<(sizeof(T) > limit()), int> f(T) { return 2; }
+};
+// Another function of the name for everyone else.
+constexpr unsigned long limit() { return 100; }
+
+int main() {
+    Plain p(1), q(1.0);
+    if (p.k != 1 || q.k != 2) return 50;
+    if (p.f(1) != 1 || p.f(1.0) != 2) return 51;
+    if (Plain::g('a') != 1 || Plain::g(1.0) != 2) return 52;
+    if (p.only(2.5) != 2.5 || p.only(1) != 7) return 53;
+    Of<int> i;
+    Of<double> d;
+    if (i.f(1) != 1 || i.f(1.0) != 2 || d.f(1.0) != 1 || limit() != 100) return 54;
+    return 42;
+}

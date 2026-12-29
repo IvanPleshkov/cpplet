@@ -864,6 +864,13 @@ NodePtr walk(const Node& subtree,
                         || rd->owning_scope->kind == ScopeKind::Global)) {
                     out->resolved_decl = rd;
                 }
+                // `limit()`, a static member of a class that is no template, in the declaration of a member template: where
+                // that is judged, the name finds nothing. No argument selects another function.
+                if (subtree.kind == NodeKind::NameRef && rd->is_static_member && !rd->is_template
+                    && rd->owning_scope && rd->owning_scope->kind == ScopeKind::Class) {
+                    const auto* const named = rd->owning_scope->find_direct(rd->name);
+                    if (named && named->size() == 1) out->resolved_decl = rd;
+                }
                 // c6f4b r2 — an ARGUMENT-LESS non-member call inside a
                 // `decltype` operand: `declval<T&>()` in `decltype(
                 // ranges::begin(declval<T&>()))`. Its callee is fixed at

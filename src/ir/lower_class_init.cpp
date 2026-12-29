@@ -5820,7 +5820,10 @@ Function* Lowerer::try_instantiate_own_ctor_template(
             && constraint_reaches_requires_expr(*ce, enclosing_scope)) {
             return false;   // see the enum: no proof available
         }
-        const auto result = evaluate_constraint(*ce, mapping, packs, st_, enclosing_scope);
+        // `requires (number<T>())` calls the static member of the class that the constructor is in.
+        const Scope* const written = st_.scope_for(&member);
+        const SubstitutionContext written_in(written ? written : enclosing_scope);
+        const auto result = evaluate_associated_constraints({ce, nullptr}, mapping, packs, st_, enclosing_scope);
         return result.satisfied
             && (constraints == CtorTemplateConstraints::Decide || !result.undecided);
     };

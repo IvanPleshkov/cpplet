@@ -1,0 +1,13 @@
+// `std::ranges::size(R{})` and `std::size(R{})` in a requires-clause.
+#include <array>
+#include <iterator>
+#include <ranges>
+template <class R> requires (std::ranges::size(R{}) <= 3) int f(R) { return 1; }
+template <class R> requires (std::ranges::size(R{}) > 3) int f(R) { return 2; }
+template <class R> requires (std::size(R{}) == 3) int g(R) { return 1; }
+template <class R> int g(R) { return 2; }
+int main() {
+    if (f(std::array<int, 2>{}) != 1 || f(std::array<int, 5>{}) != 2) return 50;
+    if (g(std::array<int, 3>{}) != 1 || g(std::array<int, 2>{}) != 2) return 51;
+    return 42;
+}

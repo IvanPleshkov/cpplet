@@ -1,0 +1,72 @@
+// `{ make() } -> C<T>` in a member template: `make`, a static member of the class template, has the type of the instance.
+// The requirement was met by every `T`, silently; so was one that calls a static member of the class around the class.
+template <class T, class U> concept Same = __is_same(T, U);
+template <class T, class U> concept To = __is_convertible(T, U);
+template <class R> struct View {
+    static R make();
+    static R& place();
+    template <class U> static U other(U);
+    static R twice(R, R);
+    template <class T> requires requires { { make() } -> To<T>; } int conv(T) { return 1; }
+    template <class T> int conv(T) { return 2; }
+    template <class T> requires requires { { place() } -> Same<T&>; } int same(T) { return 1; }
+    template <class T> int same(T) { return 2; }
+    template <class T> requires requires(T t) { { other(t) } -> Same<R>; } int arg(T) { return 1; }
+    template <class T> int arg(T) { return 2; }
+    template <class T> requires requires(T t) { { twice(make(), t) } -> Same<R>; } int two(T) { return 1; }
+    template <class T> int two(T) { return 2; }
+    struct Inner {
+        template <class T> requires requires(T t) { twice(t, t); } int in(T) { return 1; }
+        template <class T> int in(T) { return 2; }
+        template <class T> requires requires(T t) { { make() } -> Same<T>; } int made(T) { return 1; }
+        template <class T> int made(T) { return 2; }
+        struct Deep { template <class T> requires requires(T t) { twice(t, t); } int in(T) { return 1; }
+                      template <class T> int in(T) { return 2; } };
+    };
+};
+namespace n { template <class R> struct W { static R make(); template <class T> requires requires { { make() } -> To<T>; } int conv(T) { return 1; } template <class T> int conv(T) { return 2; } }; struct A {}; }
+struct Q {};
+template <class U> struct Row {
+    static U make();
+    template <class V> struct Cell {
+        static V make();
+        static int only(V);
+        template <class T> requires requires { { make() } -> Same<T>; } static int ask(T) { return 1; }
+        template <class T> static int ask(T) { return 2; }
+        template <class T> requires requires(T t) { { only(t) } -> Same<int>; } static int one(T) { return 1; }
+        template <class T> static int one(T) { return 2; }
+    };
+};
+namespace n { namespace { template <class U> struct Hid { static U make();
+        template <class T> requires requires { { make() } -> Same<T>; } static int ask(T) { return 1; }
+        template <class T> static int ask(T) { return 2; } }; }
+  template <class U> struct Row { template <class V> struct Cell { static V make();
+        template <class T> requires requires { { make() } -> Same<T>; } static int ask(T) { return 1; }
+        template <class T> static int ask(T) { return 2; } }; }; 
+  inline namespace v { template <class U> struct In { static U make();
+        template <class T> requires requires { { make() } -> Same<T>; } static int ask(T) { return 1; }
+        template <class T> static int ask(T) { return 2; } }; } }
+
+int main() {
+    View<int> b; Q q;
+    if (b.conv(1) != 1 || b.conv(q) != 2 || b.conv(1.5) != 1) return 50;
+    if (b.same(1) != 1 || b.same(1L) != 2) return 51;
+    if (b.arg(1) != 1 || b.arg('a') != 2) return 52;
+    if (b.two(1) != 1 || b.two(q) != 2) return 53;
+    View<int>::Inner i;
+    if (i.in(1) != 1 || i.in(q) != 2) return 54;
+    if (i.made(1) != 1 || i.made('a') != 2) return 55;
+    View<int>::Inner::Deep d;
+    if (d.in(1) != 1 || d.in(q) != 2) return 56;
+    View<Q>::Inner j;
+    if (j.in(1) != 2 || j.in(q) != 1) return 57;
+    if (j.made(1) != 2 || j.made(q) != 1) return 58;
+    n::W<n::A> w;
+    if (w.conv(1) != 2 || w.conv(n::A{}) != 1) return 59;
+    if (Row<int>::Cell<char>::ask('c') != 1 || Row<int>::Cell<char>::ask(1) != 2) return 60;
+    if (Row<int>::Cell<Q>::one(Q{}) != 1 || Row<int>::Cell<Q>::one(1) != 2) return 61;
+    if (n::Hid<int>::ask(1) != 1 || n::Hid<int>::ask('c') != 2) return 62;
+    if (n::Row<int>::Cell<char>::ask('c') != 1 || n::Row<int>::Cell<char>::ask(1) != 2) return 63;
+    if (n::In<int>::ask(1) != 1 || n::In<int>::ask('c') != 2) return 64;
+    return 42;
+}

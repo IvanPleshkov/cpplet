@@ -1,0 +1,33 @@
+// `beg(r)` in a requirement, where `beg` is an object with `operator()(R& r) -> decltype(r.begin())`. It was taken as
+// impossible, silently: such an object counted as one over the member of its own name, as `ranges::begin` is.
+struct Range { int a[3]; int* begin() { return a; } int* end() { return a + 3; } };
+struct Named { int first() const { return 1; } };
+
+struct Beg { template <class R> constexpr auto operator()(R& r) const -> decltype(r.begin()) { return r.begin(); } };
+struct Fin { template <class R> constexpr int* operator()(R& r) const requires requires { r.end(); } { return r.end(); } };
+struct First { template <class R> constexpr auto operator()(R& r) const -> decltype(r.first()) { return r.first(); } };
+inline constexpr Beg beg{};
+namespace n { inline constexpr Fin fin{}; }
+inline constexpr First first{};   // over the member of its own name
+
+template <class R> concept Begins = requires(R& r) { beg(r); };
+template <class R> concept Ends = requires(R& r) { n::fin(r); };
+template <class R> concept HasFirst = requires(R& r) { first(r); };
+
+template <class R> int which(R& r) {
+    if constexpr (requires { beg(r); }) return 1;
+    else if constexpr (requires { first(r); }) return 2;
+    else return 3;
+}
+
+int main() {
+    Range r{};
+    Named m;
+    int i = 0;
+    if (!Begins<Range> || Begins<int> || Begins<Named>) return 50;
+    if (!Ends<Range> || Ends<int> || Ends<Named>) return 51;
+    if (HasFirst<Range> || HasFirst<int> || !HasFirst<Named>) return 52;
+    if (which(r) != 1 || which(m) != 2 || which(i) != 3) return 53;
+    if (beg(r) != r.a || n::fin(r) != r.a + 3 || first(m) != 1) return 54;
+    return 42;
+}

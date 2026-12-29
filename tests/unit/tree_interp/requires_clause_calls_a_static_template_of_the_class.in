@@ -1,0 +1,51 @@
+// `requires (number<T>())` calls a static member template of the class that the declaration is in: a method, a
+// constructor, a class inside a class template, all in a namespace too.
+struct Json {
+    template <class T> static constexpr bool number() { return sizeof(T) == 4; }
+    template <class T> static constexpr bool small(T t) { return sizeof(t) <= 4; }
+    int kind = 0;
+    template <class T> requires (number<T>()) Json(T) : kind(1) {}
+    template <class T> requires (!number<T>()) Json(T) : kind(2) {}
+    template <class T> requires (small(T{})) int put(T) { return 1; }
+    template <class T> requires (!small(T{})) int put(T) { return 2; }
+};
+namespace n {
+    template <class V> struct Box {
+        template <class T> static constexpr bool same() { return sizeof(T) == sizeof(V); }
+        static constexpr int columns() { return sizeof(V); }
+        int kind = 0;
+        template <class T> requires (same<T>()) Box(T) : kind(1) {}
+        template <class T> requires (!same<T>()) Box(T) : kind(2) {}
+        template <class T> requires (columns() == sizeof(T)) static int ask(T) { return 1; }
+        template <class T> static int ask(T) { return 2; }
+        struct Row {
+            static constexpr int width() { return sizeof(V); }
+            template <class T> static constexpr bool wide() { return sizeof(T) > sizeof(V); }
+            int kind = 0;
+            template <class T> requires (wide<T>()) Row(T) : kind(1) {}
+            template <class T> requires (!wide<T>()) Row(T) : kind(2) {}
+            template <class T> requires (width() == sizeof(T)) static int ask(T) { return 1; }
+            template <class T> static int ask(T) { return 2; }
+            template <class T> requires (wide<T>()) static int put(T) { return 1; }
+            template <class T> requires (!wide<T>()) static int put(T) { return 2; }
+        };
+    };
+    template <class T> requires (Box<int>::same<T>()) int free_one(T) { return 1; }
+    template <class T> int free_one(T) { return 2; }
+}
+int main() {
+    Json a(1), b(2.5), c = 2.5, d{1};
+    if (a.kind != 1 || b.kind != 2 || c.kind != 2 || d.kind != 1) return 50;
+    if (a.put(1) != 1 || a.put(2.5) != 2) return 51;
+    n::Box<int> i(1), j(2.5);
+    n::Box<double> k(1), l(2.5);
+    if (i.kind != 1 || j.kind != 2 || k.kind != 2 || l.kind != 1) return 52;
+    if (n::Box<int>::ask(1) != 1 || n::Box<int>::ask('c') != 2 || n::Box<char>::ask('c') != 1) return 53;
+    if (n::Box<int>::Row::ask(1) != 1 || n::Box<int>::Row::ask('c') != 2 || n::Box<char>::Row::ask('c') != 1) return 54;
+    if (n::Box<int>::Row::put(2.5) != 1 || n::Box<int>::Row::put(1) != 2 || n::Box<char>::Row::put(1) != 1) return 55;
+    n::Box<int>::Row r(2.5), s(1);
+    n::Box<char>::Row t(1), u('c');
+    if (r.kind != 1 || s.kind != 2 || t.kind != 1 || u.kind != 2) return 56;
+    if (n::free_one(1) != 1 || n::free_one(2.5) != 2) return 57;
+    return 42;
+}

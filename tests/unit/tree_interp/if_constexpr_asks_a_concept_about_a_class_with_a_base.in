@@ -1,0 +1,65 @@
+// `if constexpr (Sized<W<T>>)` in a function template, where `W<T>` has the base `B<T>` and neither has a `size`: the
+// condition was true, silently. The class had just been made, and what its base names was not known yet.
+template <class T> concept Sized = requires(T& t) { t.size(); };
+template <class T> concept Valued = requires(T& t) { t.value; };
+template <class T> concept Typed = requires { typename T::type; };
+template <class T> concept Constant = requires { T::constant; };
+template <class T> concept Reached = requires(T* t) { t->size(); };
+
+template <class T> struct Plain { T x; };
+template <class T> struct Full {
+    T value;
+    using type = T;
+    static constexpr int constant = 3;
+    int size() const { return 2; }
+};
+template <bool B, class X, class Y> struct Choice { using type = X; };
+template <class X, class Y> struct Choice<false, X, Y> { using type = Y; };
+template <bool B, class X, class Y> using Choose = typename Choice<B, X, Y>::type;
+
+template <class T> struct A : Plain<T> {};
+template <class T> struct B : A<T> {};
+template <class T> struct C : Full<T> {};
+template <class T> struct D : C<T> {};
+template <class T> struct E : Choose<(sizeof(T) > 1), Full<T>, Plain<T>> {};
+template <class T> struct F : Choice<(sizeof(T) > 1), D<T>, B<T>>::type {};
+template <class T> struct G : Plain<T>, A<Full<T>> {};
+template <class T> struct Outer { template <class U> struct In : Plain<U> {}; template <class U> struct Has : D<U> {}; };
+
+template <class X> int ask() {
+    int r = 0;
+    if constexpr (Sized<X>) r += 1;
+    if constexpr (Valued<X>) r += 2;
+    if constexpr (Typed<X>) r += 4;
+    if constexpr (Constant<X>) r += 8;
+    if constexpr (Reached<X>) r += 16;
+    if constexpr (!Sized<X>) r += 32;
+    return r;
+}
+template <template <class> class W, class T> int alone() {
+    if constexpr (Sized<W<T>>) return W<T>{}.size(); else return 1;
+}
+template <class T> int local(const T&) {
+    E<T> w;
+    if constexpr (Sized<decltype(w)>) return w.size(); else return 1;
+}
+template <class T> int value(T) {
+    if constexpr (Valued<A<T>>) return 1;
+    else if constexpr (Valued<B<T>> || Sized<E<T>>) return 2;
+    else return 3;
+}
+
+int main() {
+    if (ask<A<int>>() != 32) return 50;
+    if (ask<B<int>>() != 32) return 51;
+    if (ask<C<int>>() != 31) return 52;
+    if (ask<D<int>>() != 31) return 53;
+    if (ask<E<int>>() != 31 || ask<E<char>>() != 32) return 54;
+    if (ask<F<int>>() != 31 || ask<F<char>>() != 32) return 55;
+    if (ask<G<int>>() != 32) return 56;
+    if (ask<Outer<int>::In<long>>() != 32 || ask<Outer<int>::Has<long>>() != 31) return 57;
+    if (alone<A, short>() != 1 || alone<B, short>() != 1 || alone<C, short>() != 2 || alone<D, short>() != 2) return 58;
+    if (local(1L) != 2 || local('a') != 1) return 59;
+    if (value(1.0f) != 2 || value('a') != 3) return 60;
+    return 42;
+}

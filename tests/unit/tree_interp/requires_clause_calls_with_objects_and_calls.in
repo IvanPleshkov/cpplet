@@ -1,0 +1,51 @@
+// A requires-clause that calls a constexpr function with an object or with the value of another call.
+struct Limits {
+    static constexpr int of(int x) { return x; }
+    static constexpr bool four(int x) { return x == 4; }
+};
+constexpr int same(int x) { return x; }
+template <class T> constexpr bool wide(T t) { return sizeof(t) > 4; }
+template <class T> constexpr bool wide_ref(const T& t) { return sizeof t > 4; }
+template <class T> constexpr bool wide_local(T) { T made{}; return sizeof(made) > 4; }
+template <class T> constexpr bool strict(T t) { return alignof(decltype(t)) == 1; }
+using Row = const int[5];
+constexpr bool pointers(int a[12], Row b) { return sizeof(a) == sizeof(int*) && sizeof(b) == sizeof(int*); }
+constexpr bool twelve(const char (&a)[12]) { return sizeof(a) == 12; }
+constexpr int slots() { long n; n = 4; int m{3}; double d{}; return n + m + sizeof d; }
+
+struct Big { char data[24]; };
+struct Small { char data[2]; };
+
+template <class T> requires (wide(T{})) int by_value(T) { return 1; }
+int by_value(...) { return 2; }
+template <class T> requires (wide_ref(T{})) int by_reference(T) { return 1; }
+int by_reference(...) { return 2; }
+template <class T> requires (wide_local(T{})) int by_local(T) { return 1; }
+int by_local(...) { return 2; }
+template <class T> requires (strict(T{})) int aligned(T) { return 1; }
+int aligned(...) { return 2; }
+
+template <class T> requires (Limits::of(Limits::of(sizeof(T))) == 4) int nested(T) { return 1; }
+int nested(...) { return 2; }
+template <class T> requires (Limits::of(same(sizeof(T)) + 1) == 5) int mixed(T) { return 1; }
+int mixed(...) { return 2; }
+template <class T> requires (Limits::four(Limits::of(sizeof(T)))) int whole(T) { return 1; }
+int whole(...) { return 2; }
+template <class T> requires (pointers(nullptr, nullptr) && sizeof(T) == 4) int arrays(T) { return 1; }
+int arrays(...) { return 2; }
+template <class T> requires (twelve("12345678901") && slots() == 7 + sizeof(T)) int locals(T) { return 1; }
+int locals(...) { return 2; }
+
+int main() {
+    if (by_value(1) != 2 || by_value(1.0) != 1) return 50;
+    if (by_value(Big{}) != 1 || by_value(Small{}) != 2) return 51;
+    if (by_reference('a') != 2 || by_reference(Big{}) != 1) return 52;
+    if (by_local(1) != 2 || by_local(1.0) != 1 || by_local(Small{}) != 2) return 53;
+    if (aligned('a') != 1 || aligned(1) != 2) return 54;
+    if (nested(1) != 1 || nested(1.0) != 2) return 55;
+    if (mixed(1) != 1 || mixed('a') != 2) return 56;
+    if (whole(1) != 1 || whole(1.0) != 2) return 57;
+    if (arrays(1) != 1 || arrays('a') != 2) return 58;
+    if (locals(1.0) != 1 || locals(1) != 2) return 59;
+    return 42;
+}

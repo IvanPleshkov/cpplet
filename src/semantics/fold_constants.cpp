@@ -2285,14 +2285,30 @@ StmtResult exec_constexpr_stmt(const Node& s, ConstexprFrame& frame, int depth,
                        : StmtResult::Unknown;
         }
         case NodeKind::VarDecl: {
-            if (s.children.size() != 3 || !s.children[0] || !s.children[1] || !s.children[2]
+            if (s.children.size() < 2 || s.children.size() > 3 || !s.children[0] || !s.children[1]
                 || s.children[1]->kind != NodeKind::NameRef) return StmtResult::Unknown;
+            const Node* const builtin = nttp_param_builtin(*s.children[0]);
+            const Node* const list = s.children.size() == 3 && s.children[2] && s.children[2]->kind == NodeKind::InitList
+                ? s.children[2].get() : nullptr;
+            // `int n;` and `double d{};`: a slot without a value, which an assignment can give it.
+            if (builtin && (s.children.size() == 2 || !s.children[2]
+                            || (list && list->children.empty() && is_floating_nttp_type(*builtin, ti)))) {
+                frame.emplace_back(&s, FoldedValue{});
+                return StmtResult::Next;
+            }
+            if (builtin && list && list->children.size() < 2) {   // `int n{};`, `int n{4};`
+                const FoldedValue v = list->children.empty() ? int_of(ti, 0, IntKind::Int)
+                    : list->children[0] ? eval_with_effects(*list->children[0], frame, depth, ctx) : FoldedValue{};
+                frame.emplace_back(&s, FoldedValue{});
+                return store_in_frame(frame.back(), v, ti) ? StmtResult::Next : StmtResult::Unknown;
+            }
+            if (s.children.size() != 3 || !s.children[2]) return StmtResult::Unknown;
             if (ConstantSubobject o = object_in_frame(*s.children[0], *s.children[2], depth, ctx); o.built) {
                 ctx.objects->emplace_back(&s, std::move(o));
                 frame.emplace_back(&s, FoldedValue{});
                 return StmtResult::Next;
             }
-            if (!nttp_param_builtin(*s.children[0])) return StmtResult::Unknown;
+            if (!builtin) return StmtResult::Unknown;
             const FoldedValue v = cast_to_builtin(ti, s.children[0].get(),
                                                   eval_with_effects(*s.children[2], frame, depth, ctx));
             if (v.kind == FoldedValue::None) return StmtResult::Unknown;
@@ -2647,6 +2663,8 @@ FoldedValue eval_function_body(const Node* fn, const Node* ret_type,
             ? t->children[0].get() : t;
     };
     if (ret_type) ret_type = referent(ret_type);
+    // `auto` is the type of what is returned, which the value has.
+    if (ret_type && (ast_helpers::is_auto_builtin(*ret_type) || ast_helpers::is_decltype_auto(*ret_type))) ret_type = nullptr;
     auto returned = [&](const FoldedValue& v) {
         if (!ret_type) return v;
         const FoldedValue r = cast_to_builtin(ti, ret_type, v);
@@ -2718,7 +2736,9 @@ FoldedValue eval_function_body(const Node* fn, const Node* ret_type,
                 held = cast_to_builtin(ti, type, eval(*arg, depth, ctx_of_arg));
             EvalCtx of_object = ctx_of_arg;
             if (!of_object.objects) of_object.objects = &objects;
-            if (ConstantSubobject o = object_in_frame(*type, *arg, depth, of_object); o.built)
+            const Node& object = type->kind == NodeKind::ReferenceType && !type->children.empty() && type->children[0]
+                ? *type->children[0] : *type;   // `T&&` too: no statement here changes a member of an object
+            if (ConstantSubobject o = object_in_frame(object, *arg, depth, of_object); o.built)
                 objects.emplace_back(param, std::move(o));
             bound.emplace_back(param, held);
             continue;
@@ -3394,6 +3414,34 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
             if (sz < 0 && ctx.sizeof_query && *ctx.sizeof_query) {
                 if (const auto answer = (*ctx.sizeof_query)(expr)) sz = *answer;
             }
+            // `sizeof(t)` of a parameter or a local variable of the function that is evaluated: of its declared type.
+            // So is `sizeof(decltype(t))`.
+            const Node* name = sz < 0 && ctx.params && expr.children.size() == 1 && expr.children[0]
+                ? ast_helpers::peel_parens(expr.children[0].get()) : nullptr;
+            if (name && name->kind == NodeKind::DecltypeExpr && name->children.size() == 1 && name->children[0])
+                name = ast_helpers::peel_parens(name->children[0].get());
+            const std::size_t slot = name && name->kind == NodeKind::NameRef ? frame_slot(*ctx.params, *name) : SIZE_MAX;
+            if (slot < (ctx.params ? ctx.params->size() : 0)) {
+                const Node* const declared = (*ctx.params)[slot].first;
+                const Node* type = declared->children.empty() ? nullptr : declared->children[0].get();
+                if (type && type->kind == NodeKind::ReferenceType) type = ast_helpers::child_at(*type, 0);
+                if (!type || type_contains_auto_anchor(*type)) return {};
+                NodePtr spelled = deep_copy(*type);
+                // A parameter `int a[3]` is a pointer ([dcl.fct]/5).
+                const Node* const written = type == declared->children[0].get() && declared->kind == NodeKind::ParamDecl
+                    ? through_pinned_aliases(type) : nullptr;
+                if (written && written->kind == NodeKind::ArrayType) {
+                    spelled = std::make_unique<Node>();
+                    spelled->kind = NodeKind::PointerType;
+                    spelled->children.push_back(deep_copy(*written->children[0]));
+                }
+                Node of_type;
+                of_type.kind = NodeKind::SizeofType;
+                of_type.keyword_id = expr.keyword_id;
+                of_type.children.push_back(std::move(spelled));
+                sz = builtin_sizeof_or_alignof(of_type, ti);
+                if (sz < 0 && ctx.sizeof_query && *ctx.sizeof_query) sz = (*ctx.sizeof_query)(of_type).value_or(-1);
+            }
             // #2893 — an enumeration type, an enumerator and a prvalue of
             // an enumeration: its underlying type's size ([expr.sizeof]/1)
             // — except an enumerator of the list being folded, whose type
@@ -3626,7 +3674,8 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                     if (ctx.selected_definition && !too_deep(depth)
                         && args.kind == NodeKind::ArgList
                         // (A name can be bound to the member of the template: the instance has its own.)
-                        && (d ? d->is_template || (ctx.call_scope && scope_inside_template(d->owning_scope))
+                        && (d ? d->is_template || d->kind == DeclKind::Variable
+                                    || (ctx.call_scope && scope_inside_template(d->owning_scope))
                               : callee->kind == NodeKind::TemplateId
                                     || callee->kind == NodeKind::NameRef
                                     || callee->kind == NodeKind::QualifiedName)) {

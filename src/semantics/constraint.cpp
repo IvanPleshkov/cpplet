@@ -1019,6 +1019,9 @@ bool template_constraints_fail(const Declaration& of, const Node& args, SymbolTa
     std::vector<NodePtr> storage;
     bool fail = false;
     if (build_concept_arg_mapping(*d, args, {}, {}, storage, mapping, packs, st, scope)) {
+        // `requires (sizeof(T) <= limit())` calls the static member of the class that the template is in.
+        const Scope* const written = st.scope_for(d->template_decl_node);
+        const SubstitutionContext written_in(written ? written : d->owning_scope);
         const ConstraintResult r = evaluate_associated_constraints(constraints, mapping, packs, st, scope);
         fail = !r.satisfied && !r.undecided;
     }
@@ -1283,8 +1286,8 @@ const Scope* lookup_scope_of_call(const Node& call, const Scope* written, const 
     if (name && name->kind == NodeKind::TemplateId && !name->children.empty()) name = name->children[0].get();
     if (!name || name->kind != NodeKind::NameRef) return written;
     const Scope* s = written;
-    while (s && s->kind != ScopeKind::Class && !s->find_direct(name->text)) s = s->parent;
-    if (!s || s->kind != ScopeKind::Class || !s->find_direct(name->text)) return written;
+    while (s && !s->find_direct(name->text)) s = s->parent;   // (also of a class around the class)
+    if (!s || s->kind != ScopeKind::Class) return written;
     // The constraint of a member template is asked for where the member is called.
     const Scope* const member = scope_in_instance(written, current_substitution_scope());
     return member != written ? member : scope_in_instance(written, scope);
@@ -1449,6 +1452,16 @@ bool requires_parameter_provably_ill_formed(const Node& re, const SubstitutionMa
     return false;
 }
 
+void qualify_own_statics(Node& e, const Scope* in, SymbolTable& st, bool in_requirement = false);
+
+// `make()` in a requirement of a member template of `View<R>`, which `written` is in: the `make` of the instance that
+// is asked, whose type is no `R`.
+void name_own_statics_of_instance(Node& e, const Scope* written, const Scope* scope, SymbolTable& st) {
+    const Scope* in = scope_in_instance(written, current_substitution_scope());
+    if (in == written) in = scope_in_instance(written, scope);
+    if (in != written) qualify_own_statics(e, in, st, /*in_requirement=*/true);
+}
+
 // `{ expr } -> Concept[<args...>];` — verify the expression's
 // inferred type satisfies the trailing concept. The expression is
 // substituted against the outer mapping, then inferred against the
@@ -1461,9 +1474,10 @@ ConstraintResult check_compound_result_type(const Node& expr,
                                   const Node& concept_ref,
                                   const SubstitutionMap& mapping,
                                   const SubstitutionPackMap& pack_mapping,
-                                  SymbolTable& st, const Scope* scope) {
+                                  SymbolTable& st, const Scope* scope, const Scope* definition_scope) {
     SubstitutionResult sub_expr = substitute(expr, mapping, pack_mapping, st.target_info());
     if (!sub_expr.ok || !sub_expr.tree) return {true, nullptr, true};
+    name_own_statics_of_instance(*sub_expr.tree, definition_scope, scope, st);
     // [expr.prim.req.compound]: the implicit concept argument is
     // decltype((expression)), with the expression's cv and category.
     Node decltype_expr;
@@ -2380,6 +2394,10 @@ ConstraintResult eval_requires_expr(const Node& re,
             return std::any_of(t.children.begin(), t.children.end(),
                                [&](const NodePtr& c) { return c && asks_member(*c, depth); });
         };
+        // `inline constexpr Beg beg;` over `r.begin()`: no operator asks for a member `beg`.
+        if (std::none_of(operators->begin(), operators->end(), [&](const Declaration* d) {
+                return !d->ast_node || asks_member(d->template_decl_node ? *d->template_decl_node : *d->ast_node, 0); }))
+            return true;
         return std::any_of(operators->begin(), operators->end(), [&](const Declaration* d) {
             const Node* fn = d->ast_node;
             if (fn && fn->kind == NodeKind::TemplateDecl) fn = template_wrapped_decl(*fn);
@@ -2557,6 +2575,8 @@ ConstraintResult eval_requires_expr(const Node& re,
         const Declaration& cls = *member_scope->owning_decl;
         if (cls.is_template) return false;
         const ClassMembers members = class_member_lookup(cls, name, st);
+        // The class was made a moment ago, and what its base `B<T>` names is not known yet.
+        if (!members.found && members.unknown) req_undecided = true;
         return !members.found && !members.unknown;
     };
     std::function<bool(const Node&)> well_formed;
@@ -4224,6 +4244,7 @@ ConstraintResult eval_requires_expr(const Node& re,
         if (!sub.ok || !sub.tree || calls_against_typename(expr, mapping, pack_mapping, st, eval_scope)) return false;
         if (!tree_has_dependent_name_ref(*sub.tree)
             && request_qualifying_classes(*sub.tree, st)) req_undecided = true;
+        name_own_statics_of_instance(*sub.tree, definition_scope, scope, st);
         if (names_misused_member(*sub.tree, MemberUse::Value, st, eval_scope, access_scope)) return false;
         name_constructed_types(*sub.tree, st, eval_scope);
         return well_formed(*sub.tree) && !names_no_one_function(*sub.tree, st, eval_scope)
@@ -4435,7 +4456,7 @@ ConstraintResult eval_requires_expr(const Node& re,
                     const Node& concept_ref = *body.children[k]->children[0];
                     const ConstraintResult result = check_compound_result_type(
                         *expr_inner, concept_ref, mapping, pack_mapping,
-                        st, eval_scope);
+                        st, eval_scope, definition_scope);
                     if (result.undecided) request_parameter_classes(*expr_inner, /*nested=*/true);
                     if (!result.satisfied)
                         return {false, body.children[k].get(), result.undecided};
@@ -5863,15 +5884,18 @@ const Scope* class_of_called_static(const Node& e, const Scope* in, SymbolTable&
     }
     return nullptr;
 }
-// Puts the names of what is around `d` before the path `path_node`, `::n::Outer`; false when that is a function.
-bool name_from_the_root(Node& path_node, const Declaration& d, const Node& at) {
+// Puts the names of what is around `d` before the path `path_node`, `::n::Outer`; false when that is a function. With
+// `to_instance` it begins with the innermost class template instance around, `Outer<int>`, which its declaration names.
+bool name_from_the_root(Node& path_node, const Declaration& d, const Node& at, bool to_instance = false) {
     std::vector<NodePtr> around;
     const Scope* s = d.owning_scope;
     for (; s && s->kind != ScopeKind::Global; s = s->parent) {
         if (s->kind == ScopeKind::TemplateParams || (s->kind == ScopeKind::Namespace && s->is_unnamed_namespace)) continue;
         if (s->kind == ScopeKind::Class && s->owning_decl) {
             around.push_back(named_class(*s->owning_decl, at));
-            continue;
+            if (!to_instance || around.back()->kind != NodeKind::TemplateId) continue;
+            for (NodePtr& name : around) path_node.children.insert(path_node.children.begin(), std::move(name));
+            return true;
         }
         if (s->kind != ScopeKind::Namespace || s->name.empty()) return false;
         NodePtr name = std::make_unique<Node>();
@@ -5912,7 +5936,7 @@ bool calls_own_static(const Node& e, const Scope* in, SymbolTable& st) {
                            [&](const NodePtr& c) { return c && calls_own_static(*c, in, st); }));
 }
 // `::n::S::limit()` for each such call: an expression is evaluated where the member is asked for, and there `limit` is no name.
-void qualify_own_statics(Node& e, const Scope* in, SymbolTable& st) {
+void qualify_own_statics(Node& e, const Scope* in, SymbolTable& st, bool in_requirement) {
     if (e.kind == NodeKind::RequiresExpr) return;
     if (const Scope* const cls = class_of_called_static(e, in, st)) {
         // `S::fits<T>()` is the template `S::fits` with its arguments.
@@ -5924,15 +5948,17 @@ void qualify_own_statics(Node& e, const Scope* in, SymbolTable& st) {
         path->tu_index = name->tu_index;
         path->children.push_back(named_class(*cls->owning_decl, *name));
         path->children.push_back(std::move(name));
-        if (path->children[0]->kind == NodeKind::NameRef)   // no id, that is resolved
-            name_from_the_root(*path, *cls->owning_decl, *path->children.back());
+        // An id is resolved; a requirement looks for it once more, by its name.
+        const Scope* const around = cls->owning_decl->owning_scope;
+        if (path->children[0]->kind == NodeKind::NameRef || (in_requirement && around && around->kind == ScopeKind::Namespace))
+            name_from_the_root(*path, *cls->owning_decl, *path->children.back(), !in_requirement);
         name = std::move(path);
     } else if (const Declaration* const head = head_of_called_path(e, in, st)) {
         Node& path = e.children[0]->kind == NodeKind::TemplateId ? *e.children[0]->children[0] : *e.children[0];
         name_from_the_root(path, *head, *path.children[0]);
     }
     for (const auto& c : e.children)
-        if (c) qualify_own_statics(*c, in, st);
+        if (c) qualify_own_statics(*c, in, st, in_requirement);
 }
 
 ConstraintResult judge_associated_constraints(const AssociatedConstraints& c, const SubstitutionMap& mapping,

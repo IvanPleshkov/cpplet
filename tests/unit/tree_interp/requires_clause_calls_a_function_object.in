@@ -1,0 +1,44 @@
+// The value of `size(T{})` in a requires-clause: a function object, a function with the type `auto` or
+// `decltype(x.size())`, a parameter `T&&`.
+template <class T, unsigned long N> struct Arr {
+    using size_type = unsigned long;
+    T data[N];
+    constexpr size_type size() const { return N; }
+};
+struct Plus { constexpr int operator()(int x) const { return x + 1; } };
+struct Size {
+    template <class T> constexpr auto operator()(T&& x) const { return x.size(); }
+};
+inline constexpr Plus plus{};
+namespace n { inline constexpr Size size{}; }
+template <class T> constexpr auto by_auto(const T& x) { return x.size(); }
+template <class T> constexpr decltype(auto) by_decltype_auto(const T& x) { return x.size(); }
+template <class T> constexpr auto by_decltype(const T& x) -> decltype(x.size()) { return x.size(); }
+template <class T> constexpr int changed(T&& x) { x.data[0] = 5; return x.data[0]; }
+
+template <class T> requires (plus(sizeof(T)) <= 5) int a(T) { return 1; }
+template <class T> requires (plus(sizeof(T)) > 5) int a(T) { return 2; }
+template <class T> requires (n::size(T{}) == 2) int b(T) { return 1; }
+template <class T> int b(T) { return 2; }
+template <class T> requires (by_auto(T{}) == 2) int c(T) { return 1; }
+template <class T> int c(T) { return 2; }
+template <class T> requires (by_decltype_auto(T{}) == 2) int d(T) { return 1; }
+template <class T> int d(T) { return 2; }
+template <class T> requires (by_decltype(T{}) == 2) int e(T) { return 1; }
+template <class T> int e(T) { return 2; }
+template <class T> requires (changed(T{}) == 5) int f(T) { return 1; }
+template <class T> int f(T) { return 2; }
+template <class T> concept Two = n::size(T{}) == 2;
+
+int main() {
+    const Arr<char, 2> two{};
+    const Arr<int, 3> three{};
+    if (a(1) != 1 || a(2.5) != 2) return 50;
+    if (b(two) != 1 || b(three) != 2) return 51;
+    if (c(two) != 1 || c(three) != 2) return 52;
+    if (d(two) != 1 || d(three) != 2) return 53;
+    if (e(two) != 1 || e(three) != 2) return 54;
+    if (f(two) != 1) return 55;
+    if (!Two<Arr<int, 2>> || Two<Arr<int, 1>>) return 56;
+    return 42;
+}
