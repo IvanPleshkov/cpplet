@@ -1,0 +1,43 @@
+// `Size(p)` is `(Size)p` ([expr.type.conv]/2): the operand stayed a pointer, so `Size(p) % 16` was "unsupported pointer
+// binary op" and `Size(x + 1) - Size(&x[0])` was 1, silently.
+using Size = decltype(sizeof 0);
+
+int add(int a) { return a + 2; }
+template <class T, class U> T to(U* p) { return T(p) + 1; }
+template <class T> struct Hash { Size operator()(T* p) const { return Size(p) * 7 + (Size(p) >> 3); } };
+struct Node { int v; Node* next; };
+struct Holder { int* p; operator int*() const { return p; } };
+
+int main() {
+    alignas(64) char b[64];
+    void* p = b;
+    if (Size(p) % 64 != 0 || (Size(b + 5) & 63) != 5) return 50;
+    int x[4] = {1, 2, 3, 4};
+    if (Size(x + 1) - Size(&x[0]) != sizeof(int) || Size(&x[3]) - Size(x) != 3 * sizeof(int)) return 51;
+    if (to<Size>(x) != Size(x) + 1 || bool(&x) + 1 != 2) return 52;
+
+    // There and back.
+    using P = int*;
+    Size n = Size(x + 2);
+    ++*reinterpret_cast<int*>(n);
+    ++*P(n);
+    if (x[2] != 5) return 53;
+    char* aligned = (char*)((Size(b + 3) + 15) & ~Size(15));
+    if (aligned != b + 16) return 54;
+    Size tagged = Size(x) | 1;
+    if (*(int*)(tagged & ~Size(1)) != 1 || !(tagged & 1)) return 55;
+    Node first{1, nullptr}, second{7, &first};
+    Size both = Size(&first) ^ Size(&second);
+    if (((Node*)(both ^ Size(&first)))->v != 7) return 56;
+
+    // A function, a null pointer, what a conversion function gives.
+    if (reinterpret_cast<int (*)(int)>(Size(add))(5) != 7 || Size(&add) - Size(add) != 0) return 57;
+    if (Size(nullptr) != 0 || Size((int*)0) != 0) return 58;
+    if (Size(static_cast<int*>(Holder{x})) != Size(x)) return 59;
+    Hash<int> h;
+    if (h(x) == h(x + 1) || h(x) != h(&x[0])) return 60;
+    Size seed = 5381;
+    seed = seed * 33 ^ Size(p);
+    if ((seed ^ Size(p)) != Size(5381) * 33) return 61;
+    return 42;
+}

@@ -3722,12 +3722,10 @@ IrNodePtr Lowerer::finish_scalar_functional_cast(IrNodePtr inner,
         || ((to_int || to_bool) && from_fp)
         || (to_int && from_bool)
         || (to_bool && from_int)
-        // ptr -> bool only. A ptr -> int Convert would turn `std::uintptr_t(p)`
-        // into the C-cast spelling's value, which the interpreter's pointer
-        // model cannot round-trip through `reinterpret_cast<int*>` — a valid
-        // program that ran before traps (w6-r2 review, probe pr; #1830). A
-        // pointer relabelled keeps its Value*, as it always did.
-        || (to_bool && kind_is(from, TypeKind::Pointer))
+        // `T(p)` is `(T)p` ([expr.type.conv]/2): relabelled, the operand
+        // stayed a pointer in a larger expression, `Size(p) % 16`.
+        || ((to_bool || to_int) && kind_is(from, TypeKind::Pointer))
+        || (kind_is(target, TypeKind::Pointer) && from_int)
         // Any change of integer TYPE (#2300 T3 review B1): the
         // executor computes with the VALUE's type, which the relabel
         // below cannot reach — `unsigned(e)` of an `enum { a = 1 }`
