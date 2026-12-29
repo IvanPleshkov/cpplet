@@ -1,0 +1,21 @@
+// [common.iter.access], [common.iter.cust]: `->`, `iter_move` and `iter_swap` of a `common_iterator`.
+#include <iterator>
+#include <list>
+#include <string>
+
+struct Item { int n; std::string s; };
+int main() {
+    std::list<Item> items{{1, "one"}, {2, "two"}};
+    using D = std::common_iterator<std::counted_iterator<std::list<Item>::iterator>, std::default_sentinel_t>;
+    D i(std::counted_iterator(items.begin(), 2)), n;
+    if (i->s != "one" || (*i).n != 1) return 50;
+    if (iter_move(i).n != 1) return 51;
+    D j = i; ++j;
+    std::ranges::iter_swap(i, j);
+    if (i->s != "two" || j->n != 1) return 52;
+    n = i;
+    if (n->n != 2) return 53;
+    n = D(std::default_sentinel);
+    if (n != D(std::default_sentinel)) return 54;
+    return 42;
+}

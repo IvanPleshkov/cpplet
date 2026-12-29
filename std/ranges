@@ -308,20 +308,24 @@ template<viewable_range R> using all_t = decltype(views::all(declval<R>()));
 template<class V>
 class common_view : public view_interface<common_view<V>> {
     V base_{};
+    template<class B> static constexpr auto __begin(B& b) {
+        if constexpr (common_range<B> || (random_access_range<B> && sized_range<B>)) return ranges::begin(b);
+        else return common_iterator<iterator_t<B>, sentinel_t<B>>(ranges::begin(b));
+    }
+    template<class B> static constexpr auto __end(B& b) {
+        if constexpr (common_range<B>) return ranges::end(b);
+        else if constexpr (random_access_range<B> && sized_range<B>) return ranges::begin(b) + ranges::distance(b);
+        else return common_iterator<iterator_t<B>, sentinel_t<B>>(ranges::end(b));
+    }
 public:
     common_view() = default;
     constexpr explicit common_view(V v) : base_(static_cast<V&&>(v)) {}
     constexpr V base() const& { return base_; }
     constexpr V base() && { return static_cast<V&&>(base_); }
-    // Spec wraps iterators in `common_iterator<iterator_t<V>, sentinel
-    // _t<V>>` to give a common (= same) begin/end type. cpplet's
-    // simplified shape returns the underlying iterator directly —
-    // when iterator and sentinel are already the same type (the
-    // common case for vector/array/etc.), no wrapper is needed.
-    constexpr auto begin() { return ranges::begin(base_); }
-    constexpr auto begin() const { return ranges::begin(base_); }
-    constexpr auto end() { return ranges::end(base_); }
-    constexpr auto end() const { return ranges::end(base_); }
+    constexpr auto begin() { return __begin(base_); }
+    constexpr auto begin() const requires range<const V> { return __begin(base_); }
+    constexpr auto end() { return __end(base_); }
+    constexpr auto end() const requires range<const V> { return __end(base_); }
     constexpr auto size() requires sized_range<V> { return ranges::size(base_); }
     constexpr auto size() const requires sized_range<const V> { return ranges::size(base_); }
 };

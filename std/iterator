@@ -7,6 +7,7 @@
 #include "utility"
 #include "concepts"
 #include "compare"
+#include "__construct"
 #include "__pointer_traits"
 #include "iosfwd"
 #include "__range_access"
@@ -817,67 +818,118 @@ template<class S>
 constexpr S make_const_sentinel(S s) { return s; }
 
 // https://en.cppreference.com/w/cpp/iterator/common_iterator
-template<class I, class S>
-    requires input_or_output_iterator<I> && sentinel_for<S, I> && (!same_as<I, S>) && copyable<I>
+//
+// The value that `p->` and `*i++` keep where the iterator gives no place to point at.
+template<class T> struct __iterator_proxy {
+    T value;
+    constexpr const T* operator->() const noexcept { return __builtin_addressof(value); }
+    constexpr const T& operator*() const noexcept { return value; }
+};
+template<input_or_output_iterator I, sentinel_for<I> S>
+    requires (!same_as<I, S>) && copyable<I>
 class common_iterator {
-    // Conceptually variant<I, S> — we model it as two fields with a flag.
-    I iter_{};
-    S sent_{};
-    bool has_iter_ = true;
 public:
-    using iterator_category = conditional_t<forward_iterator<I>, forward_iterator_tag, input_iterator_tag>;
-    using iterator_concept = conditional_t<forward_iterator<I>, forward_iterator_tag, input_iterator_tag>;
-    using value_type = iter_value_t<I>;
-    using difference_type = iter_difference_t<I>;
-    common_iterator() requires default_initializable<I> = default;
-    constexpr common_iterator(I i) : iter_(static_cast<I&&>(i)), has_iter_(true) {}
-    constexpr common_iterator(S s) : sent_(static_cast<S&&>(s)), has_iter_(false) {}
+    // The `variant<I, S>` of the standard: `__which` is 0 for the iterator, 1 for the sentinel and 2 for none, after
+    // an assignment that threw. The members are for the other specializations only.
+    union { I __iter; S __sent; };
+    unsigned char __which;
+    template<class X> constexpr void __make(const X& x) {
+        if (x.__which == 0) std::construct_at(__builtin_addressof(__iter), x.__iter);
+        else if (x.__which == 1) std::construct_at(__builtin_addressof(__sent), x.__sent);
+        __which = x.__which;
+    }
+    constexpr void __end() {
+        if (__which == 0) __iter.~I();
+        else if (__which == 1) __sent.~S();
+        __which = 2;
+    }
+    template<class X> constexpr common_iterator& __assign(const X& x) {
+        if (__which != x.__which) { __end(); __make(x); }
+        else if (__which == 0) __iter = x.__iter;
+        else if (__which == 1) __sent = x.__sent;
+        return *this;
+    }
+
+    constexpr common_iterator() requires default_initializable<I> : __iter(), __which(0) {}
+    constexpr common_iterator(I i) : __iter(static_cast<I&&>(i)), __which(0) {}
+    constexpr common_iterator(S s) : __sent(static_cast<S&&>(s)), __which(1) {}
+    constexpr common_iterator(const common_iterator& x) : __which(2) { __make(x); }
     template<class I2, class S2>
         requires convertible_to<const I2&, I> && convertible_to<const S2&, S>
-    constexpr common_iterator(const common_iterator<I2, S2>& other) { throw 0; }
+    constexpr common_iterator(const common_iterator<I2, S2>& x) : __which(2) { __make(x); }
+    constexpr ~common_iterator() { __end(); }
+    constexpr common_iterator& operator=(const common_iterator& x) { return __assign(x); }
     template<class I2, class S2>
         requires convertible_to<const I2&, I> && convertible_to<const S2&, S>
               && assignable_from<I&, const I2&> && assignable_from<S&, const S2&>
-    common_iterator& operator=(const common_iterator<I2, S2>&) { throw 0; }
+    constexpr common_iterator& operator=(const common_iterator<I2, S2>& x) { return __assign(x); }
 
-    constexpr decltype(auto) operator*() { return *iter_; }
-    constexpr decltype(auto) operator*() const requires requires(const I& i) { *i; } { return *iter_; }
-    constexpr auto operator->() const requires has_arrow_helper<I> { throw 0; }
-    constexpr common_iterator& operator++() { ++iter_; return *this; }
-    constexpr decltype(auto) operator++(int) { throw 0; }
+    constexpr decltype(auto) operator*() { return *__iter; }
+    constexpr decltype(auto) operator*() const requires requires(const I& i) { *i; } { return *__iter; }
+    constexpr auto operator->() const
+        requires indirectly_readable<const I> && (requires(const I& i) { i.operator->(); } || is_reference_v<iter_reference_t<I>>
+                                                  || constructible_from<iter_value_t<I>, iter_reference_t<I>>)
+    {
+        if constexpr (is_pointer_v<I> || requires(const I& i) { i.operator->(); }) return __iter;
+        else if constexpr (is_reference_v<iter_reference_t<I>>) {
+            auto&& at = *__iter;
+            return __builtin_addressof(at);
+        }
+        else return __iterator_proxy<iter_value_t<I>>{*__iter};
+    }
+    constexpr common_iterator& operator++() { ++__iter; return *this; }
+    constexpr decltype(auto) operator++(int) {
+        if constexpr (forward_iterator<I>) {
+            common_iterator t = *this;
+            ++__iter;
+            return t;
+        }
+        else if constexpr (requires(I& i) { static_cast<void (*)(decltype(*i++)&)>(nullptr); }
+                           || !(indirectly_readable<I> && constructible_from<iter_value_t<I>, iter_reference_t<I>> && move_constructible<iter_value_t<I>>))
+            return __iter++;
+        else {
+            __iterator_proxy<iter_value_t<I>> t{*__iter};
+            ++__iter;
+            return t;
+        }
+    }
 
-    template<class I2, class S2>
-        requires sentinel_for<S, I2> && sentinel_for<S2, I>
-    friend constexpr bool operator==(const common_iterator& x, const common_iterator<I2, S2>& y) { throw 0; }
-    template<class I2, class S2>
-        requires sentinel_for<S, I2> && sentinel_for<S2, I> && equality_comparable_with<I, I2>
-    friend constexpr bool operator==(const common_iterator& x, const common_iterator<I2, S2>& y)
-        requires equality_comparable_with<I, I2> { throw 0; }
-
-    template<class I2, class S2>
-        requires sized_sentinel_for<S, I2> && sized_sentinel_for<S2, I>
-    friend constexpr iter_difference_t<I2> operator-(const common_iterator& x, const common_iterator<I2, S2>& y) { throw 0; }
-
-    friend constexpr iter_rvalue_reference_t<I> iter_move(const common_iterator& i)
-        noexcept(noexcept(ranges::iter_move(declval<const I&>())))
-        requires input_iterator<I> { throw 0; }
+    template<class I2, sentinel_for<I> S2> requires sentinel_for<S, I2>
+    friend constexpr bool operator==(const common_iterator& x, const common_iterator<I2, S2>& y) {
+        if (x.__which == y.__which) {
+            if constexpr (equality_comparable_with<I, I2>) return x.__which != 0 || x.__iter == y.__iter;
+            else return true;
+        }
+        return x.__which == 0 ? x.__iter == y.__sent : x.__sent == y.__iter;
+    }
+    template<sized_sentinel_for<I> I2, sized_sentinel_for<I> S2> requires sized_sentinel_for<S, I2>
+    friend constexpr iter_difference_t<I2> operator-(const common_iterator& x, const common_iterator<I2, S2>& y) {
+        if (x.__which == y.__which) return x.__which ? 0 : x.__iter - y.__iter;
+        return x.__which == 0 ? x.__iter - y.__sent : x.__sent - y.__iter;
+    }
+    friend constexpr iter_rvalue_reference_t<I> iter_move(const common_iterator& i) noexcept(noexcept(ranges::iter_move(declval<const I&>())))
+        requires input_iterator<I> { return ranges::iter_move(i.__iter); }
     template<indirectly_swappable<I> I2, class S2>
-    friend constexpr void iter_swap(const common_iterator&, const common_iterator<I2, S2>&)
-        noexcept(noexcept(ranges::iter_swap(declval<const I&>(), declval<const I2&>()))) { throw 0; }
+    friend constexpr void iter_swap(const common_iterator& x, const common_iterator<I2, S2>& y)
+        noexcept(noexcept(ranges::iter_swap(declval<const I&>(), declval<const I2&>()))) { ranges::iter_swap(x.__iter, y.__iter); }
 };
 
-// Used in common_iterator::operator->
-template<class T>
-concept has_arrow_helper = input_iterator<T> && (is_pointer_v<T> || requires(T t) { t.operator->(); });
-
-// https://en.cppreference.com/w/cpp/iterator/common_iterator (incrementable_traits/indirectly_readable_traits)
 template<class I, class S>
 struct incrementable_traits<common_iterator<I, S>> {
     using difference_type = iter_difference_t<I>;
 };
-template<indirectly_readable I, class S>
-struct indirectly_readable_traits<common_iterator<I, S>> {
+template<class T> struct __arrow_of { using type = void; };
+template<class T> requires requires(const T& i) { i.operator->(); }
+struct __arrow_of<T> { using type = decltype(declval<const T&>().operator->()); };
+template<input_iterator I, class S>
+struct iterator_traits<common_iterator<I, S>> {
+    using iterator_concept = conditional_t<forward_iterator<I>, forward_iterator_tag, input_iterator_tag>;
+    using iterator_category = conditional_t<requires { requires derived_from<typename iterator_traits<I>::iterator_category, forward_iterator_tag>; },
+                                            forward_iterator_tag, input_iterator_tag>;
     using value_type = iter_value_t<I>;
+    using difference_type = iter_difference_t<I>;
+    using pointer = typename __arrow_of<common_iterator<I, S>>::type;
+    using reference = iter_reference_t<I>;
 };
 
 // https://en.cppreference.com/w/cpp/iterator/default_sentinel_t

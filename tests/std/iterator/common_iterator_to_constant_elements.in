@@ -1,0 +1,16 @@
+// [common.iter.const]: a `common_iterator` converts to one over constant elements, and the two compare.
+#include <iterator>
+#include <list>
+
+using L = std::list<int>;
+using C = std::common_iterator<std::counted_iterator<L::iterator>, std::default_sentinel_t>;
+int main() {
+    L l{2, 3, 4};
+    C b(std::counted_iterator(l.begin(), 3)), e(std::default_sentinel);
+    using K = std::common_iterator<std::counted_iterator<L::const_iterator>, std::default_sentinel_t>;
+    K k = b;
+    if (*k != 2 || !(k == b) || k != b || e - k != 3) return 50;
+    k = e;
+    if (k != e || k != K(std::default_sentinel)) return 51;
+    return 42;
+}

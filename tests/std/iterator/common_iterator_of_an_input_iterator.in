@@ -1,0 +1,39 @@
+// [common.iter.access], [common.iter.nav]: a `common_iterator` over an input iterator without a default constructor:
+// `p->x` and `*i++` keep a value that the iterator does not hold itself.
+#include <iterator>
+#include <string>
+struct Up {
+    using value_type = std::string; using difference_type = int; using iterator_concept = std::input_iterator_tag;
+    int* n;
+    explicit Up(int* p) : n(p) {}
+    std::string operator*() const { return std::string(*n, 'x'); }
+    Up& operator++() { ++*n; return *this; }
+    void operator++(int) { ++*n; }
+};
+struct Stop { int at = 0; bool operator==(const Up& u) const { return *u.n == at; } };
+struct Out { using difference_type = int; int* n; int& operator*() const { return *n; } Out& operator++() { return *this; } Out operator++(int) { return *this; }
+   };
+struct Never { template<class T> bool operator==(const T&) const { return false; } };
+using C = std::common_iterator<Up, Stop>;
+static_assert(!std::is_default_constructible_v<C>);
+static_assert(std::input_iterator<C> && !std::forward_iterator<C>);
+static_assert(std::is_same_v<std::iterator_traits<C>::iterator_category, std::input_iterator_tag>);
+static_assert(std::is_same_v<std::iterator_traits<C>::iterator_concept, std::input_iterator_tag>);
+int main() {
+    int n = 1;
+    C b(Up{&n}), e(Stop{5});
+    if (b->size() != 1) return 50;
+    auto old = b++;
+    if (*old != "x" || *b != "xx" || n != 2) return 51;
+    int total = 0;
+    for (; b != e; ++b) total += (*b).size();
+    if (total != 9 || n != 5) return 52;
+    if (b == b) {} else return 53;
+    b = e;
+    if (b != e) return 54;
+    int v = 0;
+    std::common_iterator<Out, Never> o(Out{&v});
+    *o = 7; o++; *o++ = 8;
+    if (v != 8) return 55;
+    return 42;
+}

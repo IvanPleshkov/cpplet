@@ -1,0 +1,22 @@
+// [range.common.view]: a range whose end is no iterator gives an algorithm with two iterators of one type. `begin()` and
+// `end()` had different types after `| views::common`, too.
+#include <list>
+#include <numeric>
+#include <ranges>
+#include <vector>
+
+int main() {
+    std::list<int> l{5, 1, 4, 2};
+    auto c = l | std::views::take_while([](int x) { return x != 2; }) | std::views::common;
+    static_assert(std::ranges::common_range<decltype(c)> && std::ranges::forward_range<decltype(c)>);
+    if (std::accumulate(c.begin(), c.end(), 0) != 10) return 50;
+    if (std::vector<int>(c.begin(), c.end()) != std::vector<int>{5, 1, 4}) return 51;
+    auto t = std::vector<int>{1, 2, 3, 4} | std::views::take(3) | std::views::common;
+    if (t.end() - t.begin() != 3) return 52;
+    // Const.
+    const auto same = l | std::views::take_while([](int x) { return x != 4; }) | std::views::common;
+    if (std::accumulate(same.begin(), same.end(), 0) != 6) return 53;
+    // A range with one type stays as it is.
+    static_assert(std::is_same_v<decltype(l | std::views::common), std::ranges::ref_view<std::list<int>>>);
+    return 42;
+}
