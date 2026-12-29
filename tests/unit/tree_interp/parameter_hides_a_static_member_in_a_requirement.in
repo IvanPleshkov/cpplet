@@ -1,0 +1,35 @@
+// `requires { call(); }` where `call` is a parameter or a variable: that one, not the static member function of the class.
+template <class A, class B> concept Same = __is_same(A, B);
+template <class T> struct Task {
+    static int call(int k) { return k; }
+    static int make() { return 7; }
+    template <class F> int run(F call) { if constexpr (requires { call(); }) return call() + 1; else return 90; }
+    template <class F> requires requires(F call) { { call() } -> Same<T>; } int typed(F call) { return call() + 2; }
+    template <class F> int typed(F) { return 90; }
+    template <class U> requires requires(U make) { make(); } int f(U) { return 1; }
+    template <class U> int f(U) { return 2; }
+    template <class U> requires requires(U u) { make() + u; } int g(U) { return 1; }
+    template <class U> int g(U) { return 2; }
+    int local() {
+        auto call = [] { return 5; };
+        if constexpr (requires { { call() } -> Same<T>; }) return call() + 3;
+        return 90;
+    }
+    int own() {
+        { int make = 3; (void)make; }
+        if constexpr (requires { { make() } -> Same<T>; }) return make() + 1;
+        return 90;
+    }
+    auto generic() { return [](auto make) { if constexpr (requires { make(); }) return 1; else return 2; }; }
+};
+struct N {};
+int main() {
+    Task<int> t;
+    if (t.run([] { return 5; }) != 6 || t.run(3) != 90) return 50;
+    if (t.typed([] { return 5; }) != 7 || t.typed([] { return 'c'; }) != 90) return 51;
+    if (t.f([] {}) != 1 || t.f(3) != 2) return 52;
+    if (t.g(1) != 1 || t.g(N()) != 2) return 53;
+    if (t.local() != 8 || t.own() != 8) return 54;
+    if (t.generic()([] {}) != 1 || t.generic()(3) != 2) return 55;
+    return 42;
+}
