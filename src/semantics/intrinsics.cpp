@@ -1292,9 +1292,11 @@ struct ViableCopyOperation {
     bool rvalue_ref;
 };
 struct CopyabilityState {
-    // Eligibility model below does not rank constrained/ref-qualified or
-    // non-public special members with their full access context. Those
-    // shapes cannot provide a definitive assignment-selection proof.
+    // Eligibility model below does not rank constrained/ref-qualified
+    // special members. Those shapes cannot provide a definitive
+    // assignment-selection proof. A private one does: what it deletes is
+    // deleted for a friend too, and `deleted_or_inaccessible` asks for the
+    // access of the one that is selected.
     bool assignment_proof_known = true;
     bool has_member_templates = false;
     std::vector<std::vector<CopyOperationState>> operations = std::vector<std::vector<CopyOperationState>>(5);
@@ -1546,7 +1548,7 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
             op = static_cast<int>(ctor ? (move ? CopyOperation::MoveCtor : CopyOperation::CopyCtor)
                                      : (move ? CopyOperation::MoveAssign : CopyOperation::CopyAssign));
         }
-        if (access != KeywordId::Public || fn->keyword_id == KeywordId::Const
+        if (fn->keyword_id == KeywordId::Const
             || fn->is_volatile_method || fn->punct_id == PunctuatorId::Amp
             || fn->punct_id == PunctuatorId::LogicalAnd)
             result.assignment_proof_known = false;

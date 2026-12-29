@@ -1,0 +1,45 @@
+// A class that declares a move constructor or a move assignment has a deleted implicit copy assignment
+// ([class.copy.assign]/4), whatever the access of the declared one: `requires (T a) { a = a; }` is false.
+template<class T> T&& moved(T& t) { return static_cast<T&&>(t); }
+template<class T> constexpr int assigns = requires (T a) { a = a; } * 10 + requires (T a) { a = moved(a); };
+
+class A { A(A&&); };
+struct B { B(B&&); private: B& operator=(B&&); };
+struct C { C& operator=(C&&); };
+class D { D& operator=(D&&); };
+struct E { protected: E(E&&) = default; };
+class F { F(F&&) = delete; };
+struct OfMember { A a; };
+struct OfBase : A { };
+struct OfArray { A a[2]; };
+template<class T> class G { G(G&&); };
+
+class CopyOnly { CopyOnly(const CopyOnly&); };                           // deletes no assignment
+class Assigned { Assigned(Assigned&&); public: Assigned& operator=(const Assigned&); };
+struct Friendly; struct Closed { friend struct Friendly; private: Closed& operator=(const Closed&) = default; };
+struct Friendly { Closed c; };
+struct Stranger { Closed c; };
+
+class Counted {
+    int v;
+    Counted(const Counted& o) : v(o.v) { }
+public:
+    Counted(int x) : v(x) { }
+    Counted& operator=(const Counted& o) { v = o.v + 1; return *this; }
+    int get() const { return v; }
+};
+
+int main() {
+    if (assigns<A> != 0 || assigns<B> != 0) return 50;
+    if (assigns<C> != 1 || assigns<D> != 0) return 51;
+    if (assigns<E> != 0 || assigns<F> != 0) return 52;
+    if (assigns<OfMember> != 0 || assigns<OfBase> != 0 || assigns<OfArray> != 0) return 53;
+    if (assigns<G<int>> != 0) return 54;
+    if (assigns<CopyOnly> != 11 || assigns<Assigned> != 11) return 55;
+    if (assigns<Friendly> != 11 || assigns<Stranger> != 0) return 56;
+    Counted a(1), b(5);
+    a = b;
+    if (a.get() != 6) return 57;
+    a = 7;
+    return a.get() == 8 ? 42 : 58;
+}
