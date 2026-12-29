@@ -1,0 +1,20 @@
+// [version.syn]: a program asks for `copyable_function`, `indirect` and the views of C++26 before it uses them.
+#include <version>
+#if !defined(__cpp_lib_copyable_function) || !defined(__cpp_lib_indirect) || !defined(__cpp_lib_polymorphic)
+#error "missing in <version>"
+#endif
+#if !defined(__cpp_lib_ranges_cache_latest) || !defined(__cpp_lib_ranges_concat) || !defined(__cpp_lib_ranges_to_input)
+#error "missing in <version>"
+#endif
+#if __cpp_lib_start_lifetime_as < 202207L
+#error "missing in <version>"
+#endif
+#include <functional>
+#include <memory>
+int main() {
+    std::copyable_function<int(int) const> twice = [](int x) { return 2 * x; };
+    const auto copy = twice;
+    std::indirect<int> i(21);
+    if (copy(*i) != 42) return 50;
+    return 42;
+}

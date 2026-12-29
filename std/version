@@ -237,6 +237,7 @@
 #define __cpp_lib_spanstream                        202106L
 #define __cpp_lib_ssize                             201902L
 #define __cpp_lib_stacktrace                        202011L
+#define __cpp_lib_start_lifetime_as                 202207L
 #define __cpp_lib_starts_ends_with                  201711L
 #define __cpp_lib_stdatomic_h                       202011L
 #define __cpp_lib_string_contains                   202011L
@@ -261,3 +262,12 @@
 #define __cpp_lib_unwrap_ref                        201811L
 #define __cpp_lib_variant                           202106L
 #define __cpp_lib_void_t                            201411L
+
+#ifdef CPPLET26
+#define __cpp_lib_copyable_function                 202306L
+#define __cpp_lib_indirect                          202502L
+#define __cpp_lib_polymorphic                       202502L
+#define __cpp_lib_ranges_cache_latest               202411L
+#define __cpp_lib_ranges_concat                     202403L
+#define __cpp_lib_ranges_to_input                   202502L
+#endif
