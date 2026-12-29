@@ -577,20 +577,28 @@ static bool literal_is_array_lvalue(const Node& arg, const Node* adjusted) {
 // beating the built-in comma the `(void)` idiom exists to select.
 // `void*` is a PointerType and stays an ordinary argument.
 // So is an alias of it: the `pointer` of an iterator that has none, which its `operator->` returns.
+// A type that a later round knows is not deduced from either.
 static bool arg_type_is_void(const Node* t, SymbolTable& st) {
     NodePtr reduced;
+    const Scope* written_in = nullptr;   // where the alias that led to `t` is declared
     for (int hop = 0; t && hop < 16; ++hop) {
         if (t->kind == NodeKind::QualifiedType && !t->children.empty()) {
             t = t->children[0].get();
             continue;
         }
         const Node* next = value_category::alias_hop_through_pin(t);
-        if (!next && t->kind == NodeKind::QualifiedName) {
+        if (next) {
+            written_in = t->resolved_decl->owning_scope;
+        } else if (t->kind == NodeKind::QualifiedName) {
             if (NodePtr named = member_alias_type_as_written(*t, st)) reduced = std::move(named), next = reduced.get();
+            // `using pointer = typename iterator_traits<I>::pointer;`: the name is looked up from there.
+            else if (written_in) next = peel_type_alias_chain(t, st, written_in, st.instance_registry());
+            if (next == t) next = nullptr;
         }
         if (!next) break;
         t = next;
     }
+    if (t && t->kind == NodeKind::QualifiedName) return member_of_base_not_made_yet(*t, st);
     return t && t->kind == NodeKind::BuiltinType
         && t->keyword_id == KeywordId::Void;
 }

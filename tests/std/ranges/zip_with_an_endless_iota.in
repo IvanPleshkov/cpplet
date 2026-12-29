@@ -1,0 +1,32 @@
+// `zip(v, iota(5))` goes to any place in one step, as its parts do, and is no contiguous range.
+#include <iterator>
+#include <ranges>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+int main() {
+    std::vector<int> v{10, 20, 30};
+    const std::vector<long> c{7, 8};
+    auto z = std::views::zip(v, c, std::views::iota(5));
+    using I = std::ranges::iterator_t<decltype(z)>;
+    using CI = std::ranges::iterator_t<const decltype(z)>;
+    static_assert(std::random_access_iterator<I> && std::random_access_iterator<CI>);
+    static_assert(!std::contiguous_iterator<I> && !std::contiguous_iterator<CI>);
+    static_assert(std::is_same_v<std::conditional_t<std::random_access_iterator<I>, int, char>, int>);
+    static_assert(std::is_same_v<std::iter_value_t<CI>, std::tuple<int, long, int>>);
+    static_assert(std::is_same_v<std::iter_reference_t<CI>, std::tuple<int&, const long&, int>>);
+    static_assert(!std::ranges::sized_range<decltype(z)>);
+    if (std::ranges::distance(z) != 2) return 50;
+    auto it = z.begin() + 1;
+    auto [a, b, n] = *it;
+    if (a != 20 || b != 8 || n != 6) return 51;
+    if (std::get<2>(z[1]) != 6 || std::get<2>(it[-1]) != 5) return 52;
+    std::get<0>(*it) = 21;
+    if (v[1] != 21) return 53;
+    int sum = 0;
+    for (auto [x, y, k] : std::as_const(z)) sum += x * int(y) + k;
+    if (sum != 10 * 7 + 5 + 21 * 8 + 6) return 54;
+    return 42;
+}

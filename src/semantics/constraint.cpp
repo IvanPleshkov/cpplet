@@ -2228,6 +2228,16 @@ ConstraintResult eval_requires_expr(const Node& re,
     if (requires_parameter_provably_ill_formed(re, mapping, pack_mapping, st, eval_scope)) {
         return {false, &re};
     }
+    // `const iter_difference_t<I> n` before that type is known: an operator chosen for `j - n` would be a guess.
+    if (inner_scope && !semantics::in_final_fold())
+        for (const auto& entry : inner_scope->by_name)
+            for (Declaration* d : entry.second) {
+                if (!d || !d->synthesized_type || has_decltype(*d->synthesized_type) || tree_has_dependent_name_ref(*d->synthesized_type)) continue;
+                NodePtr type = deep_copy(*d->synthesized_type);
+                const AliasReading reading = read_aliases(type, st);
+                if (reading == AliasReading::Waits) return {true, nullptr, true};
+                if (reading == AliasReading::Read) d->synthesized_type = std::move(type);
+            }
     // #2240 — the scope the requires-expression is WRITTEN in (stamped by
     // build_scopes and carried by every copy), the context its access
     // checks belong to. Null for a synthetic requirement

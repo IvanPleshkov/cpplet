@@ -5406,6 +5406,8 @@ static NodePtr fold_intrinsic_call(const Node& call, SymbolTable& st, std::strin
         reduce_inferred_alias_ids(l, st);
         reduce_inferred_alias_ids(r, st);
         if (type_is_not_read_yet(l.get(), r.get(), st)) return nullptr;
+        // `iter_difference_t<It>` before the class that has the member is made.
+        if (!t_final_fold && (read_aliases(l, st) == AliasReading::Waits || read_aliases(r, st) == AliasReading::Waits)) return nullptr;
         if ((constraint_reaches_decltype(*lhs) || constraint_reaches_decltype(*rhs))
             && types_equal_with_identity(*l, *r, st.target_info())) {
             return make_bool_lit(true, call);

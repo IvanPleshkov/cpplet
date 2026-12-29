@@ -809,6 +809,43 @@ static bool expands_with_own_pack(const Node& member, const Node* of_class, cons
 
 }  // namespace
 
+namespace {
+
+// Has the class `cls`, or a base of it, a base `traits_found<It>` that is not made yet?
+bool has_base_not_made_yet(const Declaration& cls, SymbolTable& st, int depth = 0) {
+    if (!cls.ast_node || depth > 16) return false;
+    const auto not_made = [&](const Node* spec) {
+        const Node* const base = spec && spec->kind == NodeKind::BaseSpec && !spec->children.empty() ? spec->children[0].get() : nullptr;
+        if (!base || base->kind != NodeKind::TemplateId || !args_are_concrete(*base) || template_id_names_alias_template(*base)) return false;
+        const Declaration* const primary = base->children[0] ? class_template_primary(*base->children[0]) : nullptr;
+        if (!primary) return false;
+        const Declaration* const made = class_template_instance_decl(*base, primary);
+        return !made || has_base_not_made_yet(*made, st, depth + 1);
+    };
+    for (const NodePtr& c : cls.ast_node->children) {
+        if (not_made(c.get())) return true;
+        if (!c || c->kind != NodeKind::BaseSpecList) continue;
+        for (const NodePtr& spec : c->children) if (not_made(spec.get())) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+}  // namespace instantiate_internal
+
+bool member_of_base_not_made_yet(const Node& n, SymbolTable& st) {
+    const Node* const owner = n.children.size() < 2 ? nullptr : n.children[n.children.size() - 2].get();
+    const Node* const leaf = n.children.empty() ? nullptr : n.children.back().get();
+    if (!owner || owner->kind != NodeKind::TemplateId || !leaf || leaf->kind != NodeKind::NameRef || leaf->resolved_decl
+        || n.resolved_decl || instantiate_internal::try_reduce_qname_member(n, st)) return false;
+    const Declaration* const primary = owner->children[0] ? class_template_primary(*owner->children[0]) : nullptr;
+    const Declaration* const cls = primary ? class_template_instance_decl(*owner, primary) : nullptr;
+    return cls && !cls->is_template && instantiate_internal::has_base_not_made_yet(*cls, st);
+}
+
+namespace instantiate_internal {
+
 // Does `n` name a type that a later round knows? An id of an alias template that cannot be replaced by its
 // type yet; `Diff<It>::type` while the specialization of `Diff` waits for the members of `It`: that class
 // is asked for.
@@ -829,6 +866,8 @@ bool holds_type_not_known_yet(const Node& n, SymbolTable& st, int depth) {
         && !names_member_class(n)) {
         if (const NodePtr type = try_reduce_qname_member(n, st)) return holds_type_not_known_yet(*type, st, depth + 1);
         if (request_class_instance(*n.children[n.children.size() - 2], st)) return true;
+    } else if (n.kind == NodeKind::QualifiedName && args_are_concrete(n) && member_of_base_not_made_yet(n, st)) {
+        return true;
     }
     return std::any_of(n.children.begin(), n.children.end(),
                        [&](const NodePtr& c) { return c && holds_type_not_known_yet(*c, st, depth); });

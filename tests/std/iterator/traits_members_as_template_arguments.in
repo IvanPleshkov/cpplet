@@ -1,0 +1,53 @@
+// The members of `iterator_traits<It>` come from a base class that is chosen by constraints. While that base is
+// not made, `pointer` is no name for an instance and `iter_difference_t<It>` no type to compare:
+// `Name<iterator_traits<It>::pointer>` took the primary template although `pointer` is `void`, and
+// `conditional_t<random_access_iterator<I>, int, char>` was `char`, both silently.
+#include <iterator>
+#include <ranges>
+#include <type_traits>
+#include <vector>
+
+template <class T> struct Name { static constexpr int v = 1; };
+template <> struct Name<void> { static constexpr int v = 0; };
+template <class T> struct Name<T*> { static constexpr int v = 2; };
+
+struct It {
+    using value_type = int;
+    using difference_type = int;
+    int k = 0;
+    int operator*() const { return k; }
+    It& operator++() { return *this; }
+    It operator++(int) { return *this; }
+    bool operator==(const It&) const = default;
+};
+template <int N> struct Around { struct In : It { In& operator++() { return *this; } In operator++(int) { return *this; } }; };
+
+using Endless = std::ranges::iota_view<int, std::unreachable_sentinel_t>;
+using Count = std::ranges::iterator_t<Endless>;
+template <class I> concept counts_in_long = std::same_as<long, std::iter_difference_t<I>> || std::same_as<long long, std::iter_difference_t<I>>;
+
+template <class T> struct Tree {
+    template <bool C> struct Iter { T* n = nullptr; bool operator==(const Iter&) const = default; };
+    using iterator = Iter<false>;
+};
+static_assert(std::equality_comparable<Tree<int>::iterator>);
+
+template <class R> std::size_t steps_at_once(R&&) {
+    using I = std::ranges::iterator_t<R>;
+    return sizeof(std::conditional_t<std::random_access_iterator<I>, char[2], char>);
+}
+
+int main() {
+    if (Name<std::iterator_traits<It>::pointer>::v != 0) return 50;
+    if (Name<std::iterator_traits<Around<2>::In>::pointer>::v != 0) return 51;
+    if (Name<std::iterator_traits<std::vector<int>::iterator>::pointer>::v != 2) return 52;
+    if (Name<std::iterator_traits<It>::reference>::v != 1) return 53;
+    static_assert(std::is_void_v<std::iterator_traits<Around<3>::In>::pointer>);
+    static_assert(std::is_same_v<std::conditional_t<std::random_access_iterator<Count>, int, char>, int>);
+    static_assert(std::is_same_v<std::conditional_t<counts_in_long<Count>, int, char>, int>);
+    static_assert(std::is_same_v<std::conditional_t<std::random_access_iterator<It>, int, char>, char>);
+    if (sizeof(std::conditional_t<std::ranges::random_access_range<Endless>, char[3], char>) != 3) return 54;
+    std::vector<int> v{1, 2, 3};
+    if (steps_at_once(v | std::views::transform([](int x) { return x + 1; })) != 2) return 55;
+    return 42;
+}

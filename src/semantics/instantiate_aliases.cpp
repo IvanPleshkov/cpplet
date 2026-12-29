@@ -25,6 +25,52 @@ bool template_id_names_alias_template(const Node& tid) {
            && d->template_decl_node;
 }
 
+namespace {
+
+// What the member that `n`, `traits<It>::difference_type`, names is declared as in the instance, or in a base of it.
+const Node* member_type_of_instance(const Node& n) {
+    const Node& owner = *n.children[n.children.size() - 2];
+    const Declaration* const primary = owner.kind == NodeKind::TemplateId && owner.children[0] ? class_template_primary(*owner.children[0]) : nullptr;
+    const Declaration* const cls = primary ? class_template_instance_decl(owner, primary) : nullptr;
+    if (!cls || !cls->introduced_scope || !n.children.back()) return nullptr;
+    std::vector<Declaration*> found;
+    const auto own = cls->introduced_scope->by_name.find(n.children.back()->text);
+    bool ambiguous = false;
+    if (own != cls->introduced_scope->by_name.end()) found = own->second;
+    else collect_class_base_members(cls, n.children.back()->text, found, ambiguous);
+    return found.size() == 1 && !ambiguous && !found[0]->is_template && found[0]->ast_node
+        ? ast_helpers::alias_target_of(*found[0]->ast_node) : nullptr;
+}
+
+}  // namespace
+
+AliasReading read_aliases(NodePtr& t, SymbolTable& st, int depth) {
+    if (depth > 16 || t->kind == NodeKind::DecltypeExpr) return AliasReading::NoType;
+    // Read as far as it goes, or left as it is.
+    const auto read_as = [&](NodePtr type) {
+        const AliasReading reading = read_aliases(type, st, depth + 1);
+        if (reading == AliasReading::Read) t = std::move(type);
+        return reading;
+    };
+    if (t->kind == NodeKind::TemplateId && template_id_names_alias_template(*t)) {
+        const Declaration* const alias = instantiate_internal::args_are_concrete(*t) ? alias_template_head_decl(*t) : nullptr;
+        NodePtr target = alias ? expand_alias_template_pattern(*t, *alias) : nullptr;
+        if (!target) return AliasReading::NoType;
+        reduce_inferred_alias_ids(target, st);
+        return read_as(std::move(target));
+    }
+    if (t->kind == NodeKind::QualifiedName && t->children.size() > 1 && !t->resolved_decl && !t->children.back()->resolved_decl
+        && instantiate_internal::args_are_concrete(*t)) {
+        if (NodePtr type = instantiate_internal::try_reduce_qname_member(*t, st)) return read_as(std::move(type));
+        if (request_class_instance(*t->children[t->children.size() - 2], st) || member_of_base_not_made_yet(*t, st)) return AliasReading::Waits;
+        const Node* const target = member_type_of_instance(*t);
+        return target ? read_as(deep_copy(*target)) : AliasReading::NoType;
+    }
+    AliasReading all = AliasReading::Read;
+    for (NodePtr& c : t->children) if (c) all = std::max(all, read_aliases(c, st, depth));
+    return all;
+}
+
 namespace instantiate_internal {
 namespace {
 

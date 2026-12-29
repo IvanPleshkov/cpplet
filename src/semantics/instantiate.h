@@ -390,6 +390,12 @@ private:
 // template-candidate ranker asks it before reducing a parameter type).
 bool template_id_names_alias_template(const Node& tid);
 
+// Replaces each alias in `t` by the type it stands for: `iter_difference_t<It>` by `long`. `Waits`: a class on the way, or
+// a base of it, is not made yet, and is asked for. `NoType`: `typename T::value_type` with `T = double`, or of a class
+// without it, which no later pass knows either.
+enum class AliasReading { Read, NoType, Waits };
+AliasReading read_aliases(NodePtr& t, SymbolTable& st, int depth = 0);
+
 // The member alias template `ptr` that the class template `H` declares, for
 // `H<args>::ptr<args>` with a head that is not pinned (it is once `H<args>`
 // is an instance); null for any other shape. Read from the primary.
@@ -753,6 +759,8 @@ bool request_class_instance(const Node& tid, SymbolTable& st);
 // Does `n` read a member of a class whose base has no instance yet: `D::value` with
 // `struct D : B<int> {}`? Nothing is to be asked for, `D` needs it.
 bool names_member_of_base_to_be_made(const Node& n, SymbolTable& st);
+// Is `n` `iterator_traits<It>::pointer` where the class is made and its base, which may have the member, is not?
+bool member_of_base_not_made_yet(const Node& n, SymbolTable& st);
 
 // Ask for each class whose size the value `n` waits for: `sizeof(Bx<int>)`.
 void request_measured_classes(const Node& n, SymbolTable& st);

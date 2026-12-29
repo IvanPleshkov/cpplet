@@ -1,0 +1,38 @@
+// An alias that names no type for some argument, `val_t<double>` with `using val_t = typename T::value_type;`, is
+// the type `int` for none: a concept answers "no" and does not wait for a class that never comes. An alias of a member
+// template of an instance, `Tree<int>::Iter<1>`, is a type at once.
+template <class A, class B> concept Same = __is_same(A, B);
+template <class T> using val_t = typename T::value_type;
+template <class T> struct Kept { using type = T; };
+template <class T> using kept_t = typename Kept<T>::type;
+template <class T> struct Found {};
+template <class T> requires requires { typename T::value_type; } struct Found<T> { using type = typename T::value_type; };
+template <class T> using found_t = typename Found<T>::type;
+template <class T> struct Derived : Found<T> {};
+template <class T> using derived_t = typename Derived<T>::type;
+
+struct Box { using value_type = int; int v = 3; };
+struct Long { using value_type = long; long v = 4; };
+struct Empty {};
+template <class T> struct Tree { template <int N> struct Iter { bool operator==(const Iter&) const = default; }; };
+
+template <class T> concept IntLike = Same<T, int> || Same<val_t<T>, int>;
+template <class T> concept Finds = Same<found_t<T>, int>;
+template <class T> concept FindsInBase = Same<derived_t<T>, int>;
+template <class T> concept Compares = requires(const kept_t<T>& a) { a == a; };
+template <class T> concept Adds = requires(kept_t<T> a, val_t<T> b) { b + b; };
+
+template <class T> int get(const T&) { return -1; }
+template <IntLike T> int get(const T& t) { if constexpr (Same<T, int>) return t; else return t.v; }
+template <class T> int find(const T&) { return 0; }
+template <class T> requires Finds<T> int find(const T&) { return 1; }
+
+int main() {
+    if (get(Box{}) != 3 || get(1) != 1) return 50;
+    if (get(Long{}) != -1 || get(2.5) != -1 || get('a') != -1 || get(Empty{}) != -1) return 51;
+    if (find(Box{}) != 1 || find(Long{}) != 0 || find(Empty{}) != 0 || find(7) != 0) return 52;
+    static_assert(FindsInBase<Box> && !FindsInBase<Long> && !FindsInBase<Empty> && !FindsInBase<int*>);
+    static_assert(Compares<Tree<int>::Iter<1>> && Compares<int> && !Compares<Empty>);
+    static_assert(Adds<Box> && !Adds<Empty> && !Adds<int>);
+    return 42;
+}
