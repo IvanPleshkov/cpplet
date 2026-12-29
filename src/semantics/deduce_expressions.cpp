@@ -2895,6 +2895,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                     if (expr.punct_id == PunctuatorId::Assign && left
                         && (left->kind == NodeKind::BuiltinType
                             || left->kind == NodeKind::PointerType
+                            || left->kind == NodeKind::MemberPointerType
                             || enum_decl_named_by_type(left))) {
                         // An lvalue also where `l` names an `int&&`.
                         if (l->kind == NodeKind::ReferenceType && !l->children.empty() && l->children[0])

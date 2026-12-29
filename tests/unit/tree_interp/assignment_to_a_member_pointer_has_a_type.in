@@ -1,0 +1,26 @@
+// `p = q` of two pointers to members had no type: `{ p = q } -> same_as<M&>`, and with it `std::copyable<M>` and
+// `std::swappable<M>`, ended with "cannot determine the value of this concept-id".
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <class A, class B> concept Same = same<A, B>;
+struct Word { int n; int m; bool big() const { return n > 3; } bool small() const { return n < 3; } };
+using M = bool (Word::*)() const;
+using D = int Word::*;
+template <class L, class R> concept Assigns = requires(L l, R&& r) { { l = static_cast<R&&>(r) } -> Same<L>; };
+template <class T> int which() { if constexpr (Assigns<T&, const T&> && Assigns<T&, T>) return 1; else return 2; }
+template <class T> T& put(T& to, T from) { return to = from; }
+
+int main() {
+    if (!Assigns<M&, M> || !Assigns<M&, const M&> || !Assigns<D&, D>) return 50;
+    if (Assigns<const M&, M> || Assigns<D&, M> || Assigns<M&, int>) return 51;
+    if (which<M>() != 1 || which<D>() != 1 || which<const D>() != 2) return 52;
+    M p = &Word::big;
+    D d = &Word::n;
+    static_assert(same<decltype(p = &Word::small), M&> && same<decltype((d = &Word::m)), D&>);
+    const Word w{2, 9};
+    if ((w.*p)()) return 53;
+    auto& r = p = &Word::small;
+    if (!(w.*p)() || &r != &p) return 54;
+    if (w.*(d = &Word::m) != 9 || w.*put(d, &Word::n) != 2) return 55;
+    return 42;
+}
