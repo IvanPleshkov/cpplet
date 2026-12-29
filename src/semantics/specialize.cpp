@@ -1404,13 +1404,6 @@ bool try_match_spec_list(SymbolTable& st,
             out.mapping_storage.push_back(std::move(syn));
             return raw;
         }
-        // `ap<Ref>` with `using Ref = decltype(*Begin(r));`: before there is an instance of `Begin` no
-        // specialization matches, and none is refused.
-        if (target->kind == NodeKind::DecltypeExpr && d->owning_scope && !any_dependent(*target)) note_undecided_alias_pick();
-        if (template_id_names_alias_template(*target) && !any_dependent(*target)) {   // `using Ref = range_reference_t<R>;`
-            const NodePtr type = try_reduce_alias_template_id(*target, st);
-            if (!type || type->kind == NodeKind::DecltypeExpr) note_undecided_alias_pick();
-        }
         return target;
     };
     // Compare two type-shape leaves by their resolver-pinned

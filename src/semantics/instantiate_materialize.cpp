@@ -878,10 +878,8 @@ bool holds_type_not_known_yet(const Node& n, SymbolTable& st, int depth) {
         return target && holds_type_not_known_yet(*target, st, depth + 1);
     }
     if (n.kind == NodeKind::TemplateId && template_id_names_alias_template(n) && args_are_concrete(n)) {
-        const long guesses = undecided_alias_pick_count();
         const NodePtr type = try_reduce_alias_template_id(n, st);
-        return !type || undecided_alias_pick_count() != guesses   // as `ap<Ref>::type` below
-            || subtree_has_decltype(*type) || holds_type_not_known_yet(*type, st, depth + 1);
+        return !type || subtree_has_decltype(*type) || holds_type_not_known_yet(*type, st, depth + 1);
     }
     // `Mk<2>::type::cat<L>::type`, where `Mk<2>::type` is an alias of a class that has the template `cat`.
     if (n.kind == NodeKind::QualifiedName && n.children.size() == 2 && n.children[0]->kind == NodeKind::TemplateId
@@ -895,10 +893,7 @@ bool holds_type_not_known_yet(const Node& n, SymbolTable& st, int depth) {
     }
     if (n.kind == NodeKind::QualifiedName && args_are_concrete(n) && qualified_name_head_unmaterialized(n, st, nullptr)
         && !names_member_class(n)) {
-        const long guesses = undecided_alias_pick_count();
-        const NodePtr type = try_reduce_qname_member(n, st);
-        if (undecided_alias_pick_count() != guesses) return true;   // `ap<Ref>::type` before `Ref`, a `decltype`, has a type
-        if (type) return holds_type_not_known_yet(*type, st, depth + 1);
+        if (const NodePtr type = try_reduce_qname_member(n, st)) return holds_type_not_known_yet(*type, st, depth + 1);
         if (request_class_instance(*n.children[n.children.size() - 2], st)) return true;
     } else if (n.kind == NodeKind::QualifiedName && args_are_concrete(n) && member_of_base_not_made_yet(n, st)) {
         return true;
