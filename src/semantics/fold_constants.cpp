@@ -9155,6 +9155,39 @@ void stamp_exception_specs(Node& root, SymbolTable& st) {
     decide_explicit_conditions(root, st);
 }
 
+// The template that `tid` names, by its declaration: a class, alias or variable template, or a member of a class template,
+// `Num<1>::In<true>`, that nothing is pinned to before `Num<1>` is made. A specialization of the class around it may have
+// another member of the name: none then.
+const Node* template_named_by(const Node& tid) {
+    const Node* const h = tid.children.empty() ? nullptr : tid.children[0].get();
+    if (!h) return nullptr;
+    const Node* const leaf = h->kind == NodeKind::QualifiedName && !h->children.empty() ? h->children.back().get() : h;
+    const auto fixes_arguments = [](const Node* n) {
+        return n && (n->kind == NodeKind::ClassDecl || n->kind == NodeKind::UsingAliasDecl || n->kind == NodeKind::VarDecl);
+    };
+    if (const Declaration* const d = h->resolved_decl ? h->resolved_decl : leaf ? leaf->resolved_decl : nullptr)
+        return fixes_arguments(d->ast_node) ? d->template_decl_node : nullptr;
+    if (!leaf || leaf == h || leaf->kind != NodeKind::NameRef || h->children.size() < 2) return nullptr;
+    const Node* const owner = h->children[h->children.size() - 2].get();
+    if (!owner || owner->kind != NodeKind::TemplateId) return nullptr;
+    const Node* const owner_head = owner->children[0]->kind == NodeKind::QualifiedName
+        ? owner->children[0]->children.back().get() : owner->children[0].get();
+    if (owner_head->resolved_decl && owner_head->resolved_decl->has_specialization) return nullptr;
+    const Node* const around = template_named_by(*owner);
+    const Node* const cls = around && around->children.size() == 2 ? around->children[1].get() : nullptr;
+    if (!cls || cls->kind != NodeKind::ClassDecl) return nullptr;
+    const Node* found = nullptr;
+    for (const auto& body : cls->children) {
+        if (!body || body->kind != NodeKind::ClassBody) continue;
+        for (const auto& m : body->children) {
+            const Node* const made = m && m->kind == NodeKind::TemplateDecl && m->children.size() == 2 ? m->children[1].get() : nullptr;
+            const Node* const name = fixes_arguments(made) && !made->children.empty() ? made->children[0].get() : nullptr;
+            if (name && name->kind == NodeKind::NameRef && name->text == leaf->text) found = m.get();
+        }
+    }
+    return found;
+}
+
 namespace {
 // #2204 — parameter-aware normalization is also needed before a trait
 // specialization pick, not only before instance registration. An argument
@@ -9182,19 +9215,9 @@ void normalize_fixed_nttp_args(const target::TargetInfo& ti, Node& tid) {
         || tid.children[1]->kind != NodeKind::TemplateArgList) {
         return;
     }
-    const Node* h = tid.children[0].get();
-    const Declaration* d = h->resolved_decl;
-    if (!d && h->kind == NodeKind::QualifiedName && !h->children.empty()
-        && h->children.back()) {
-        d = h->children.back()->resolved_decl;
-    }
-    if (!d || !d->template_decl_node || !d->ast_node
-        || (d->ast_node->kind != NodeKind::ClassDecl
-            && d->ast_node->kind != NodeKind::UsingAliasDecl
-            && d->ast_node->kind != NodeKind::VarDecl)) {
-        return;
-    }
-    const Node& td = *d->template_decl_node;
+    const Node* const named = template_named_by(tid);
+    if (!named) return;
+    const Node& td = *named;
     if (td.kind != NodeKind::TemplateDecl || td.children.empty()
         || !td.children[0]
         || td.children[0]->kind != NodeKind::TemplateParamList) {

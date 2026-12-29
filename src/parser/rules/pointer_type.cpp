@@ -601,12 +601,15 @@ public:
                         std::move(rep)};
             }
         }
-        if (grouped_function_name_follows(p, i)) {
+        if (grouped_function_name_follows(p, i)
+            || (is_grouped_declarator(p, i, 2) && late_template_id_starts_declaration(p, i, PunctuatorId::Star))) {
             auto rep = fresh(NodeKind::PointerType, *t, *star);
             rep->children.push_back(std::move(p.children[i]));
             return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
         }
         if (!name || name->kind != NodeKind::NameRef) return {};
+        // `(n * ::K{2})`: no declarator in a block or in parentheses is qualified.
+        if (name->is_global_qualified && !is_decl_scope_kind(p.kind)) return {};
         // #918 — the container itself proves there is no declaration
         // here: a `Block` with no top-level `;` is a braced
         // initializer-list, and `Type * Name` is not a shape it can

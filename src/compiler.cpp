@@ -21,6 +21,7 @@
 #include "semantics/fold_variable_templates.h"
 #include "semantics/types_over_calls.h"
 #include "semantics/canonical_name.h"
+#include "semantics/deferred_members.h"
 #include "semantics/instantiate.h"
 #include "semantics/intrinsics.h"
 #include "semantics/merge_program.h"
@@ -2015,7 +2016,7 @@ int Compiler::run_pipeline(Stage stop) {
                 }
                 break;
             }
-            if (has_object_call_requests(st)
+            if ((has_object_call_requests(st) || (entries_after != entries_before && some_classes_are_deferred()))
                 && request_rounds < max_instantiation_depth_) {
                 ++request_rounds;
             }

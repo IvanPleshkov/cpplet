@@ -825,6 +825,8 @@ bool collect_call_candidates(SymbolTable& st, const Node& callee,
     return true;
 }
 
+static void request_classes_of_called_member(const Declaration& called, SymbolTable& st, const Scope* s);
+
 void resolve_callee(SymbolTable& st,
                      InstanceRegistry& registry,
                      Diagnostics& diagnostics,
@@ -924,6 +926,7 @@ void resolve_callee(SymbolTable& st,
             callee.children.back()->resolved_decl = callee.resolved_decl;
         }
         callee.resolved_decl = picked;
+        request_classes_of_called_member(*picked, st, scope);
         // For TemplateId callees, also pin `resolved_decl` on the
         // inner NameRef — `lower_call_expr` reads it from there to
         // keep the `callee.kind == NameRef` fast path uniform.
@@ -2188,22 +2191,64 @@ bool has_nested_template_head(const Node& type) {
 }
 
 // `Q<int>{1}.with(2).with(3)`, where `with` returns a larger class each time: from some depth on nobody asks for
-// what a member function names until it is called (`collect_deferred_pointee_ids`). A call in the class template
-// itself is no reason: nobody may call `int go() const { return many().go(); }`, and the chain would have no end.
-static void request_classes_of_called_member(const Declaration& called, SymbolTable& st, const Scope* s) {
-    const Node* const f = called.ast_node;
-    const Declaration* const own = called.owning_scope ? called.owning_scope->owning_decl : nullptr;
-    if (!f || !own || !member_function_is_deferred(*f)) return;
+// what a member function names until it is called (`collect_deferred_pointee_ids`). Nobody may call
+// `int go() const { return many().go(); }`, and the chain would have no end: a call in a member function of a class
+// template instance counts once that function is called.
+namespace {
+
+struct CallsInMemberFunctions {
+    std::unordered_set<std::uint64_t> called;   // by `Node::serial` of the function
+    std::unordered_map<std::uint64_t, std::vector<const Declaration*>> waiting;
+};
+
+// The member function around `s` that is called by its name and in no other way (as an operator, a constructor or a
+// virtual function is); null where there is none.
+const Node* named_member_function_around(const Scope* s) {
+    const Node* function = nullptr;
     for (; s; s = s->parent) {
-        const Declaration* const cls = s->kind == ScopeKind::Class ? s->owning_decl : nullptr;
-        if (cls && cls->is_specialization && cls->specialization_of == own->specialization_of) return;
+        if (s->kind == ScopeKind::Function && s->ast_node
+            && (s->ast_node->kind == NodeKind::FuncDef || s->ast_node->kind == NodeKind::TemplateDecl)) function = s->ast_node;
+        if (s->kind != ScopeKind::Class || !s->owning_decl || !s->owning_decl->is_specialization) continue;
+        if (!function || function->kind != NodeKind::FuncDef) return nullptr;
+        const Node* const name = ast_helpers::child_at(*function, 1);
+        const auto* const named = name && name->kind == NodeKind::NameRef ? s->find_direct(name->text) : nullptr;
+        if (!named) return nullptr;
+        const auto d = std::find_if(named->begin(), named->end(), [&](const Declaration* m) { return m && m->ast_node == function; });
+        const bool by_name = d != named->end() && !is_ctor_decl(**d) && !(*d)->is_virtual && !(*d)->is_template
+            && name->text.substr(0, 8) != "operator" && name->text.substr(0, 1) != "~";
+        return by_name ? function : nullptr;
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+static void request_classes_of_called_member(const Declaration& called, SymbolTable& st, const Scope* s) {
+    static thread_local CallsInMemberFunctions calls;
+    const Declaration* const own = called.owning_scope ? called.owning_scope->owning_decl : nullptr;
+    if (!called.ast_node || !own || !own->is_specialization) return;
+    const Node* const caller = named_member_function_around(s);
+    if (caller && !calls.called.count(caller->serial)) {
+        calls.waiting[caller->serial].push_back(&called);
+        return;
     }
     const auto request = [&](const auto& again, const Node& n) -> void {
         if (n.kind == NodeKind::TemplateId) (void)request_class_instance(n, st);
         for (const auto& c : n.children)
             if (c) again(again, *c);
     };
-    request(request, *f);
+    std::vector<const Declaration*> work{&called};
+    while (!work.empty()) {
+        const Node* const f = work.back()->ast_node;
+        work.pop_back();
+        if (!f) continue;
+        if (member_function_is_deferred(*f)) request(request, *f);
+        calls.called.insert(f->serial);
+        const auto waiting = calls.waiting.find(f->serial);
+        if (waiting == calls.waiting.end()) continue;
+        work.insert(work.end(), waiting->second.begin(), waiting->second.end());
+        calls.waiting.erase(waiting);
+    }
 }
 
 void resolve_member_call(SymbolTable& st,

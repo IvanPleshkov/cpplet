@@ -1,0 +1,56 @@
+// The rules need several steps to read `<N - 1>`. What stands behind it in the statement waits for it: before, `* ns::g(3)`
+// was read as the operand of a prefix `*`, and the product was lost.
+template <int N>
+struct Num {
+    static constexpr int value = N;
+    int v = N;
+    constexpr int operator()(int k) const { return N * k; }
+};
+
+namespace ns {
+int g(int x) { return x; }
+int arr[3] = {4, 6, 8};
+}
+
+struct K {
+    int k;
+    int g(int x) const { return k + x; }
+};
+
+template <int N> int call(int k) { return Num<N - 1>::value * ns::g(3) * k; }
+template <int N> int element(int k) { return Num<N - 1>::value * ns::arr[1] * k; }
+template <int N> int member(K k) { return Num<N - 1>::value * k.g(3) * 2; }
+template <int N> int postfix(int k) { return Num<N - 1>::value * k++ * 2; }
+template <int N> int closure(int k) { return Num<N - 1>::value * [&](int x) { return x + k; }(2); }
+template <int N> int twice(int k) {
+    auto h = [](int x) { return [x](int y) { return x * y; }; };
+    return Num<N - 1>::value * h(2)(3) * k;
+}
+template <int N> int condition() {
+    int a[2] = {1, 2};
+    return Num<N - 1>::value * a[1] ? 7 : 8;
+}
+template <int N> int object(int k) { return Num<N - 1>{}(k) * 2; }
+template <int N> int objects(int k) { return Num<N - 1>()(k) * Num<N - 1>{}.v; }
+template <int N> int nested(int k) { return Num<Num<N - 1>::value>::value * ns::g(3) * k; }
+template <int N> int statements(int k) {
+    int a = Num<N - 1>::value * ns::g(3), b = Num<N>::value * k;
+    a += Num<N + 1>::value * ns::arr[0] * k;
+    return a - b;
+}
+
+int main() {
+    if (call<3>(2) != 12) return 50;
+    if (element<3>(2) != 24) return 51;
+    if (member<3>(K{2}) != 20) return 52;
+    if (postfix<3>(2) != 8) return 53;
+    if (closure<3>(2) != 8) return 54;
+    if (twice<3>(2) != 24) return 55;
+    if (condition<3>() != 7) return 56;
+    if (condition<1>() != 8) return 57;
+    if (object<3>(2) != 8) return 58;
+    if (objects<3>(2) != 8) return 59;
+    if (nested<3>(2) != 12) return 60;
+    if (statements<3>(2) != 32) return 61;
+    return 42;
+}

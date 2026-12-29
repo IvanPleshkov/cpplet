@@ -1,0 +1,41 @@
+// `Num<1>::In<true>` is `Num<1>::In<1>`: the argument has the type of the parameter. Of a template at namespace scope it was
+// so already; a member of a class template that is not made yet has no declaration to ask, and the class was not found.
+template <int N> struct Num {
+    template <int K> struct In {
+        static int c;
+        int q = N * 10 + K;
+        template <int M> struct Deep { int w = N * 100 + K * 10 + M; };
+    };
+    template <bool B> using Pick = In<B>;
+    template <long L> static constexpr long lv = L;
+};
+template <int N> template <int K> int Num<N>::In<K>::c = 0;
+enum E { three = 3 };
+
+template <class P> int dependent() {
+    typename P::template In<true> a;
+    typename P::template In<(sizeof(P) > 100)> b;
+    return a.q + b.q;
+}
+
+int main() {
+    constexpr int c = 2;
+    Num<1>::In<true> a;
+    Num<1>::In<1>& same = a;
+    if (same.q != 11) return 50;
+    Num<1>::In<(c > 1)> b;
+    if (b.q != 11) return 51;
+    Num<three>::In<three> d;
+    Num<3>::In<3>* p = &d;
+    if (p->q != 33) return 52;
+    Num<1>::In<2>::Deep<true> deep;
+    if (deep.w != 121) return 53;
+    Num<1>::In<true>::c = 5;
+    Num<1>::In<1>::c += 2;
+    if (Num<1>::In<(c > 1)>::c != 7 || Num<1>::In<false>::c != 0) return 54;
+    Num<1>::Pick<1> e;
+    Num<1>::Pick<true>& f = e;
+    if (f.q != 11 || Num<1>::lv<true> != 1) return 55;
+    if (dependent<Num<2>>() != 41) return 56;
+    return 42;
+}

@@ -101,6 +101,17 @@ inline bool follows_operand_with_raw_list(const Node& p, std::size_t i) {
         && operand_waits_for_list(p, index_alive_offset(p, i, off));
 }
 
+// `(*f)(int)` or `(*a)[3]` at `name` nodes behind `i`, as in `B<1 | 2>* (*f)(int) = g;`.
+inline bool is_grouped_declarator(const Node& p, std::size_t i, long name) {
+    const Node* const group = peek(p, i, name);
+    const Node* const behind = peek(p, i, name + 1);
+    if (!group || group->kind != NodeKind::ParenGroup || !behind
+        || (behind->kind != NodeKind::ParenGroup && behind->kind != NodeKind::BracketGroup)) return false;
+    const Node* const first = peek(*group, 0);
+    return is_punct(first, PunctuatorId::Star) || is_punct(first, PunctuatorId::Amp)
+        || (first && first->kind == NodeKind::UnaryOp && first->punct_id == PunctuatorId::Star);
+}
+
 // #2975 — `Fn<S()>* p = &f;`. A template-id whose argument is a
 // niladic function type spelled with a NAME head (`S()`) only
 // becomes a TemplateId in the fixpoint (the skeleton's `func-type-
@@ -141,17 +152,26 @@ inline bool late_template_id_starts_declaration(const Node& p, std::size_t i, Pu
     if (p.kind != NodeKind::Block && !begins_declaring_slot(p, i)) return false;
     const long name = behind_ptr_operators(p, i, 2);   // `B<1 | 2>** pp = &p;`
     const Node* const declared = peek(p, i, name);
-    if (!is_punct(peek(p, i, 1), op) || !declared || declared->kind != NodeKind::NameRef) return false;
+    if (!is_punct(peek(p, i, 1), op) || !declared) return false;
+    const bool grouped = is_grouped_declarator(p, i, name);
+    if (!grouped && declared->kind != NodeKind::NameRef) return false;
     long behind = name + 1;
-    while (peek(p, i, behind) && peek(p, i, behind)->kind == NodeKind::BracketGroup) ++behind;   // `B<1 | 2>* p[2] = {…};`
+    while (peek(p, i, behind) && (peek(p, i, behind)->kind == NodeKind::BracketGroup
+                                  || (grouped && peek(p, i, behind)->kind == NodeKind::ParenGroup))) ++behind;   // `B<1 | 2>* p[2] = {…};`
     if (is_punct(peek(p, i, behind), PunctuatorId::Assign)) return true;
     // `B<1 | 2>* p;`, `B<1 | 2>& r{b};`: a class template by its declaration, no variable template. The value of a
     // member, `B<1 | 2>::v * k;`, may be multiplied, though to no effect.
     const Node& type = *p.children[i];
-    if (p.kind != NodeKind::Block || type.kind != NodeKind::TemplateId || is_variable_template_id(&type)) return false;
     const Node* const next = peek(p, i, behind);
+    // `B<1 | 2>::v * K{2}`: made a declaration, too; `parser_rescue` asks what `v` is.
+    if (type.kind == NodeKind::QualifiedName && op == PunctuatorId::Star && behind == name + 1) {
+        const Node* const end = peek(p, i, behind + 1);
+        return next && (next->kind == NodeKind::Block || next->kind == NodeKind::InitList)
+            && (!end || is_punct(end, PunctuatorId::Semicolon) || is_punct(end, PunctuatorId::Comma));
+    }
+    if (p.kind != NodeKind::Block || type.kind != NodeKind::TemplateId || is_variable_template_id(&type)) return false;
     return is_punct(next, PunctuatorId::Semicolon) || is_punct(next, PunctuatorId::Comma)
-        || (next && behind == name + 1 && (next->kind == NodeKind::Block || next->kind == NodeKind::InitList
+        || (next && (behind == name + 1 || grouped) && (next->kind == NodeKind::Block || next->kind == NodeKind::InitList
                                            || next->kind == NodeKind::ParenGroup || next->kind == NodeKind::ParenExpr));
 }
 

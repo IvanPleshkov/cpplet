@@ -1,0 +1,29 @@
+// `Up<T, N - 1>` is a type only after its arguments are read. The declarators behind it were taken for products and calls:
+// "use of undeclared identifier" for `const* s{&u}`, `T Up<T, N - 1>::* m{…}`, `* (*g)(Up<T, N - 1>&)`.
+template <class T, int N> struct Up { T v; };
+template <class T, int N> Up<T, N>* ad(Up<T, N>& u) { return &u; }
+template <class T, int N> Up<T, N>& rf(Up<T, N>& u) { return u; }
+template <class T, int N> Up<T, N> vl(Up<T, N>& u) { return u; }
+template <class T, int N> int f(T k) {
+  Up<T, N - 1> u{k}, w[3] = {{1}, {2}, {3}};
+  Up<T, N - 1>* (*g)(Up<T, N - 1>&) = ad<T, N - 1>;
+  Up<T, N - 1>& (*h)(Up<T, N - 1>&) = rf<T, N - 1>;
+  Up<T, N - 1> (*i)(Up<T, N - 1>&) = vl<T, N - 1>;
+  Up<T, N - 1>* (*j)(Up<T, N - 1>&){ad<T, N - 1>};
+  Up<T, N - 1>* (*k2)(Up<T, N - 1>&);
+  k2 = g;
+  Up<T, N - 1> (*a)[3] = &w;
+  Up<T, N - 1>* pp[3] = {w, w + 1, w + 2};
+  Up<T, N - 1>* (*b)[3] = &pp;
+  Up<T, N - 1>* (&c)[3] = pp;
+  Up<T, N - 1> const* s{&u};
+  Up<T, N - 1> const& t{u};
+  const Up<T, N - 1>* const v{&u};
+  T Up<T, N - 1>::* m{&Up<T, N - 1>::v};
+  T Up<T, N - 1>::* m2 = &Up<T, N - 1>::v;
+  if (g(u) != &u || &h(u) != &u || i(u).v != k || j(u) != &u || k2(u) != &u) return 60;
+  if ((*a)[2].v != 3 || (*b)[1]->v != 2 || c[2]->v != 3) return 61;
+  if (s->v != k || t.v != k || v->v != k || u.*m != k || (&u)->*m2 != k) return 62;
+  return 42;
+}
+int main() { return f<int, 8>(6); }
