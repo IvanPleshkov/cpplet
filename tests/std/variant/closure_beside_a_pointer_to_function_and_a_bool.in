@@ -1,0 +1,27 @@
+// A closure converts to the pointer to function that it calls, and that pointer to `bool`: the second conversion
+// narrows ([dcl.init.list]/7), so `bool x[] = {lambda};` is not formed and the pointer alternative is the one.
+#include <functional>
+#include <variant>
+
+using F = int (*)(int);
+int calls = 0;
+int run(const std::variant<F, bool>& v) { return v.index() == 0 ? std::get<0>(v)(40) : -1; }
+
+int main() {
+    std::variant<F, bool> a = [](int x) { return x + 2; };
+    if (run(a) != 42) return 50;
+    std::variant<bool, F> b([](int x) { return x + 3; });
+    if (b.index() != 1 || std::get<1>(b)(1) != 4) return 51;
+    a = true;
+    if (a.index() != 1 || !std::get<1>(a)) return 52;
+    a = [](int x) { ++calls; return x; };
+    if (run(a) != 40 || calls != 1) return 53;
+    if (run([](int x) { return x * 2; }) != 80) return 54;
+
+    // A closure with captures converts to neither: only `std::function` takes it.
+    int k = 5;
+    std::variant<bool, std::function<int(int)>> c = [k](int x) { return x + k; };
+    if (c.index() != 1 || std::get<1>(c)(1) != 6) return 55;
+    static_assert(!std::is_constructible_v<std::variant<F, bool>, decltype([k](int x) { return x + k; })>);
+    return 42;
+}

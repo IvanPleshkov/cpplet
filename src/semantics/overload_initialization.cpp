@@ -3278,6 +3278,9 @@ VariantFunSelection variant_fun_select(const Node& source,
         // after a conversion FUNCTION — the type it returns (the
         // second standard conversion sequence is what can narrow).
         const Node* narrow_from = &narrowing_source;
+        // A closure converts to the pointer to its function, and that to `bool`.
+        const NodePtr of_closure = fun.rank >= kRankUserConversion
+            ? closure_pointer_type(*src, *src, st, scope, st.instance_registry()) : nullptr;
         if (fun.rank >= kRankUserConversion) {
             const Declaration* from = refbind::class_of(*src, st, scope);
             const Declaration* to = refbind::class_of(*alt, st, scope);
@@ -3299,7 +3302,7 @@ VariantFunSelection variant_fun_select(const Node& source,
                 narrow_from = refbind::peel_ref_and_cv(fun.result_type.get());
                 if (!narrow_from) return out;
             } else {
-                narrow_from = nullptr;   // a constructor: never narrowing
+                narrow_from = of_closure.get();   // null for a constructor: never narrowing
             }
         }
         if (narrow_from) {
