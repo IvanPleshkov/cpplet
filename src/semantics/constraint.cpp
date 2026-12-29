@@ -987,6 +987,19 @@ bool is_more_constrained(const AssociatedConstraints& constraint_a,
     return more;
 }
 
+// Does `x = y` call a private or protected `operator=` that `from` may name? The traits, which ask from
+// no class, refuse it.
+static bool assigns_by_a_member_open_to(const Node& e, SymbolTable& st, const Scope* scope, const Scope* from) {
+    if (!from || e.kind != NodeKind::BinaryOp || e.punct_id != PunctuatorId::Assign || e.children.size() != 2
+        || !e.children[0] || !e.children[1]) return false;
+    const Declaration* selected = nullptr;
+    PickProbe probe;
+    (void)try_member_operator(st, {e.children[0].get(), e.children[1].get()}, scope, "operator=", nullptr, nullptr, &probe,
+                              &selected, st.instance_registry());
+    return selected && !probe.undecided && !probe.ambiguous && selected->access != Declaration::Access::Public
+        && !deleted_or_inaccessible(selected, from, nullptr, st);
+}
+
 bool class_constraints_fail(const Node& tid, SymbolTable& st, const Scope* scope) {
     if (tid.kind != NodeKind::TemplateId || tid.children.size() < 2 || !tid.children[0]
         || !tid.children[1]) return false;
@@ -3047,7 +3060,8 @@ ConstraintResult eval_requires_expr(const Node& re,
                           == LogicalNotVerdict::IllFormed)
                 return false;
         }
-        if (assignment_provably_ill_formed(st, e, eval_scope)) return false;
+        if (assignment_provably_ill_formed(st, e, eval_scope)
+            && !assigns_by_a_member_open_to(e, st, eval_scope, access_scope)) return false;
         waits = false;
         if (operands_provably_refused(e, st, eval_scope, access_scope, definition_scope ? &e : nullptr, waits)) return false;
         req_undecided |= waits;

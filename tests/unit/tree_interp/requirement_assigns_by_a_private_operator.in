@@ -1,0 +1,39 @@
+// #3450 -- `p = 3` in a requirement has the access of the function that the requirement stands in.
+class P {
+    P& operator=(int) { return *this; }
+    P& operator=(const P&) { return *this; }
+    P(int) {}
+public:
+    P() {}
+    static int in_the_class() {
+        return requires(P p) { p = 3; } + requires(P p) { p = p; } * 2 + requires(P p, const P c) { p = c; } * 4
+            + requires(P p) { (p = 3) = 4; } * 8;
+    }
+    friend int in_a_friend();
+    template <class T> friend int in_a_friend_template();
+};
+int in_a_friend() { return requires(P p) { p = 3; } + requires(P p) { p = p; } * 2; }
+template <class T> int in_a_friend_template() { return requires(T p) { p = 3; } + requires(T p) { p = p; } * 2; }
+template <class T> int elsewhere() { return requires(T p) { p = 3; } + requires(T p) { p = p; } * 2; }
+
+template <class T> class Of {
+    Of& operator=(T) { return *this; }
+    void operator=(const char*) = delete;
+public:
+    static int f() { return requires(Of p) { p = T(); } + requires(Of p) { p = "a"; } * 2; }
+};
+class Base { protected: Base& operator=(int) { return *this; } };
+struct Derived : Base {
+    using Base::operator=;
+    static int f() { return requires(Derived d) { d = 1; }; }
+};
+
+int main() {
+    if (P::in_the_class() != 15) return 50;
+    if (in_a_friend() != 3) return 51;
+    if (in_a_friend_template<P>() != 3) return 52;
+    if (elsewhere<P>() != 0) return 53;
+    if (Of<int>::f() != 1) return 54;
+    if (Derived::f() != 1) return 55;
+    return 42;
+}
