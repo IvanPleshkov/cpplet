@@ -1,0 +1,34 @@
+// `S(decltype(r) r)`: the name of a parameter is declared behind its type ([basic.scope.pdecl]/1), so the type
+// names the member `r`. It named the parameter itself, and the compiler crashed.
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+
+struct Items { int at[3]; int size() const { return 3; } };
+struct Point {
+    int x;
+    Items items;
+    Point(decltype(x) x, const decltype(items)& items) : x(x), items(items) {}
+    int moved(decltype(x) x, decltype(x) again) const { return this->x * 100 + x * 10 + again; }
+    void set(decltype(x)& x) { x = this->x; }
+};
+template <class T> struct Pair {
+    T first;
+    Pair(decltype(first) first) : first(first) {}
+    T sum(decltype(first) first) const { return first + this->first; }
+};
+
+long wide = 1;
+int bytes(decltype(wide) wide) { return same<decltype(wide), long> ? static_cast<int>(wide) : 0; }
+template <class T> auto add(T t, decltype(t) u) -> decltype(t + u) { return t + u; }
+
+int main() {
+    Point p(3, Items{{1, 2, 3}});
+    if (p.x != 3 || p.items.at[2] != 3) return 50;
+    if (p.moved(4, 5) != 345) return 51;
+    int out = 0;
+    p.set(out);
+    if (out != 3) return 52;
+    if (Pair<int>(3).sum(4) != 7 || Pair<double>(1.5).sum(2.5) != 4) return 53;
+    if (bytes(6) != 6 || add(2, 3) != 5) return 54;
+    return 42;
+}

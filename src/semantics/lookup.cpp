@@ -1997,6 +1997,13 @@ std::uint32_t point_of_declaration(const Declaration* d) {
     return vd.tu_order;
 }
 
+// Is `order` in the type of the member or the parameter `own`, ahead of its name? `S(decltype(r) r)` names the member `r`.
+bool names_itself_in_its_type(const Node& own, std::uint32_t order) {
+    return own.tu_order != 0 && own.children.size() >= 2 && own.children[1]
+        && own.children[1]->kind == NodeKind::NameRef
+        && own.tu_order < order && order < own.children[1]->tu_order;
+}
+
 // #2612 — the block-scope half of the same question: a block or
 // function-scope declaration made AFTER the asking point
 // ([basic.scope.pdecl]/1: its point of declaration follows its complete
@@ -2019,9 +2026,7 @@ bool declared_in_block_after(const Scope* s, const Declaration* d,
             && own.kind != NodeKind::FuncDecl && own.kind != NodeKind::FuncDef) {
             return false;
         }
-        return own.tu_order != 0 && own.children.size() >= 2 && own.children[1]
-            && own.children[1]->kind == NodeKind::NameRef
-            && own.tu_order < order && order < own.children[1]->tu_order;
+        return names_itself_in_its_type(own, order);
     }
     if (s->kind != ScopeKind::Block && s->kind != ScopeKind::Function) {
         return false;
@@ -2034,8 +2039,8 @@ bool declared_in_block_after(const Scope* s, const Declaration* d,
     // tests/unit/tree_interp/using_directive_transitive_nearest_enclosing).
     // Every use in the body comes after every parameter anyway; what is
     // given up is only `void f(decltype(b) a, int b)` (the historical
-    // answer).
-    if (d->ast_node->kind == NodeKind::ParamDecl) return false;
+    // answer), except the parameter's own type, `S(decltype(r) r)`.
+    if (d->ast_node->kind == NodeKind::ParamDecl) return names_itself_in_its_type(*d->ast_node, order);
     const std::uint32_t pos = point_of_declaration(d);
     return pos != 0 && pos > order;
 }
