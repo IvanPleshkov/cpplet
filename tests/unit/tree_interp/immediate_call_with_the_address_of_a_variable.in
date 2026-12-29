@@ -1,0 +1,38 @@
+// #3282 — [expr.const]/5, /14: an immediate invocation may be given a reference to a variable that is no constant,
+// or its address, also in an object of a class, as long as it does not look at the variable. Each was "consteval
+// function call could not be evaluated at compile time".
+struct PA { int* p; int k = 3; };
+struct C { int v; };
+struct N { int v; constexpr N(int x) : v(x * 2) {} };
+struct W { int* p; constexpr W(int* q) : p(q) {} constexpr bool set() const { return p != nullptr; } };
+struct S { int v; int a[2]; constexpr int size() const { return 4; } };
+constexpr bool null(const int* p) { return p == nullptr; }
+
+consteval int pf(PA a) { return a.p ? a.k : 0; }
+consteval int cev(C c) { return c.v + 100; }
+consteval int nev(N n) { return n.v + 1; }
+consteval bool set(W w) { return w.set(); }
+consteval int through(const PA& a) { return null(a.p) ? 0 : a.k; }
+template <class T, int M> consteval int extent(const T (&)[M]) { return M; }
+template <class T> consteval int size_of(const T&) { return sizeof(T); }
+consteval int members(const S& s) { return s.size(); }
+consteval bool same(const int* a, const int* b) { return a == b; }
+
+int parameters(int x, const S s) { return size_of(x) + members(s) + set(&x); }
+
+int main() {
+    int loc = 0, other = 1;
+    static int kept = 5;
+    if (pf(PA{&loc}) != 3 || pf(PA{&loc, 7}) != 7 || pf({&kept}) != 3) return 50;
+    constexpr C cc{7};
+    if (cev(cc) != 107 || cev(C{3}) != 103 || nev(N{4}) != 9) return 51;
+    if (!set(W{&loc}) || !set(&loc) || set(nullptr)) return 52;
+    if (through(PA{&loc}) != 3) return 53;
+    int xs[4] = {1, 2, 3, 4};
+    if (extent(xs) != 4) return 54;
+    S s{1, {2, 3}};
+    if (members(s) != 4 || extent(s.a) != 2 || size_of(s.a[1]) != sizeof(int)) return 55;
+    if (!same(&loc, &loc) || same(&loc, &other) || same(&xs[0], &xs[1])) return 56;
+    if (parameters(1, s) != sizeof(int) + 5) return 57;
+    return 42;
+}
