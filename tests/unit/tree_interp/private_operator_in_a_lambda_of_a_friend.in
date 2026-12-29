@@ -1,0 +1,33 @@
+// A lambda has the access of the function that it is written in ([class.local], [expr.prim.lambda.closure]/2): #3452.
+class P {
+    friend struct X;
+    friend int g();
+    template <class T> friend int h(T);
+    int operator+(int k) const { return k; }
+    int operator,(int k) const { return k; }
+public:
+    int own() { return [this] { return [this] { return *this + 1; }(); }(); }
+};
+struct X {
+    int f() { P p; auto l = [&] { return p + 1; }; return l(); }
+    int comma() { P p; return [&](auto k) { return (p, k); }(2); }
+    int local() { P p; return [&] { struct L { static int k(P& q) { return q + 3; } }; return L::k(p); }(); }
+    struct Y { static int f() { P p; return [&] { return p + 4; }(); } };
+    int v = [] { P p; return p + 5; }();
+};
+int g() { P p; auto l = [&](auto x) { return p + x; }; return l(6); }
+template <class T> int h(T t) { P p; return [&] { return p + t; }(); }
+struct B { protected: int operator+(int k) const { return k; } int operator()(int k) const { return k; } };
+struct D : B { int f(const D& d) { return d + 1 + [&] { return *this + 2 + d(3); }(); } };
+struct E : D { int k(const E& e) { return e + 4; } };
+template <class T> struct F : B { int f(const F& o) { return [&] { return o + 5; }(); } };
+int main() {
+    if (P().own() != 1) return 50;
+    X x;
+    if (x.f() != 1 || x.comma() != 2 || x.local() != 3 || X::Y::f() != 4 || x.v != 5) return 51;
+    if (g() != 6 || h(7) != 7) return 52;
+    D d;
+    E e;
+    if (d.f(d) != 6 || e.k(e) != 4 || F<int>().f(F<int>()) != 5) return 53;
+    return 42;
+}

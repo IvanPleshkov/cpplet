@@ -2669,7 +2669,9 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             // conversion function is a candidate ([over.match.ref]/1.1);
             // a braced `r{e}` is list-initialisation, whose /3.11 prvalue
             // is COPY-list-initialised (bind_ref's `init_ctx`).
-            rhs = bind_ref(lower_expr(init_expr), field_type, init_expr,
+            IrNodePtr bound = lower_expr(init_expr);
+            if (bound) report_invalid_base_conversion(init_expr, bound->type, field_type);
+            rhs = bind_ref(std::move(bound), field_type, init_expr,
                            RefBind::Initialise, spelled_field_type(cls, field_idx),
                            args_n.kind == NodeKind::ArgList ? ConvInit::Direct
                                                             : ConvInit::Copy);
@@ -2703,6 +2705,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             rhs = to_rvalue(apply_user_conversion(lower_expr(init_expr),
                                                   field_type, init_expr,
                                                   ConvInit::Direct));
+            if (rhs) report_invalid_base_conversion(init_expr, rhs->type, field_type);
         }
         if (!rhs) continue;
         // `*this` lvalue → field access.

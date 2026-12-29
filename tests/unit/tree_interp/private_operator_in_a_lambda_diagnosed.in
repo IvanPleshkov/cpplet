@@ -1,0 +1,27 @@
+// Operators that are private or protected where they are used: in a lambda, `operator,`, and a protected one for an
+// object of the base ([class.protected]/1): #3452. Each use is an error for g++ and for clang++.
+class P {
+    friend struct X;
+    int operator+(int) const { return 1; }
+    int operator,(int) const { return 1; }
+};
+struct B {
+protected:
+    int operator+(int) const { return 1; }
+    int operator[](int) const { return 1; }
+    int operator()(int) const { return 1; }
+    int operator-() const { return 1; }
+};
+struct D : B {
+    int f(const B& b) { return b + 1; }
+    int g(const B& b) { return b[1]; }
+    int h(const B& b) { return b(1); }
+    int k(const B& b) { return -b; }
+};
+int main() {
+    P p;
+    D d;
+    auto in_a_lambda = [&] { return p + 1; };
+    auto in_a_generic_one = [&](auto x) { return p + x; };
+    return in_a_lambda() + in_a_generic_one(1) + (p, 1) + d.f(d) + d.g(d) + d.h(d) + d.k(d);
+}

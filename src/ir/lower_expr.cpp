@@ -883,6 +883,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     // implicit conversion, to the operand's OWN base
                     // however many the whole object has.
                     if (src && tgt && (src == tgt || callable_select::class_is_base_of(tgt, src))) {
+                        if (src != tgt) report_invalid_base_conversion(n, *src, *tgt);
                         auto up = make_node(IrKind::Convert, n);
                         up->type = target_type;
                         up->children.push_back(std::move(ptr));
@@ -1075,6 +1076,9 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     || (n.kind == NodeKind::CastExpr && !c_style_is_static());
                 if (by_function && n.keyword_id != KeywordId::ConstCast)
                     return call_conversion_to_reference(std::move(operand_lv), by_function, src_cls, n);
+                if (n.keyword_id == KeywordId::StaticCast || n.keyword_id == KeywordId::DynamicCast)
+                    report_invalid_base_conversion(n, operand_lv->type, target_type, /*object=*/false,
+                                                   /*down=*/n.keyword_id == KeywordId::StaticCast);
                 if (!same_object) {
                     if (IrNodePtr made = temporary_of_reference_cast(n, *operand_lv, target_type))
                         operand_lv = std::move(made);
@@ -1176,6 +1180,10 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             }
             TargetTypeScope cast_target(*this, target_type);
             IrNodePtr inner = lower_expr(*n.children[1]);
+            // `(B*)&d` disregards the access of the base ([expr.cast]/4), `(B)d` does not.
+            if (inner && target_type && (n.keyword_id == KeywordId::StaticCast
+                                         || (n.kind == NodeKind::CastExpr && target_type->kind == TypeKind::Struct)))
+                report_invalid_base_conversion(n, inner->type, target_type, /*object=*/true, /*down=*/true);
             // #1328 / #3121 — a cast to `void` DISCARDS its operand
             // ([expr.static.cast]/6, [expr.cast]/4 → [expr.context]/2):
             // a class prvalue materialises a temporary destroyed at the
@@ -3744,6 +3752,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     target = resolve_binary_op_target(n);
                 }
                 if (target) {
+                    report_inaccessible_operator(n, *target);
                     if (IrNodePtr call = lower_overloaded_bin_op(n, target)) {
                         return call;
                     }

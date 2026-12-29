@@ -4041,6 +4041,9 @@ private:
     // An object of `from` initializes or binds as one of its base class `to`, which is private there or no single one.
     // `object`: an object of `to` is made, which another constructor than the copying one may do.
     void report_invalid_base_conversion(const Node& site, const Class& from, const Class& to, bool object = false);
+    // The same for an expression of the type `from`, a class or a pointer to one, that initializes a `to`, and for a
+    // `static_cast` (`down`: also to a derived class).
+    void report_invalid_base_conversion(const Node& site, TypePtr from, TypePtr to, bool object = false, bool down = false);
 
     IrNodePtr build_class_brace_init_block(const Node& var_decl_ast, Variable* v_ptr, const Node& args_holder);
     // #1369 / #1174 — [except.ctor]/3 for the member-wise brace

@@ -3371,6 +3371,7 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
             // `Value*`, mirroring how reference parameters are
             // passed. The caller turns it back into a place when
             // the call result is used as an lvalue.
+            report_invalid_base_conversion(operand, expr->type, ret_t);
             out->children.push_back(bind_ref(std::move(expr), ret_t, n,
                                              RefBind::Initialise,
                                              current_fn_ ? spelled_type_here(

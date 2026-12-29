@@ -258,6 +258,22 @@ bool Lowerer::slice_to_base_subobject(IrNodePtr& expr, TypePtr target_t,
     return true;
 }
 
+void Lowerer::report_invalid_base_conversion(const Node& site, TypePtr from, TypePtr to, bool object, bool down) {
+    for (TypePtr* const t : {&from, &to})
+        if (*t && (*t)->kind == TypeKind::Reference) *t = (*t)->pointee;
+    if (!from || !to || from->kind != to->kind) return;
+    if (from->kind == TypeKind::Pointer) {
+        from = from->pointee;
+        to = to->pointee;
+    }
+    if (!from || !to || from->kind != TypeKind::Struct || to->kind != TypeKind::Struct || !from->class_def
+        || !to->class_def || from->class_def == to->class_def) return;
+    if (callable_select::class_is_base_of(to->class_def, from->class_def))
+        report_invalid_base_conversion(site, *from->class_def, *to->class_def, object);
+    else if (down && callable_select::class_is_base_of(from->class_def, to->class_def))
+        report_invalid_base_conversion(site, *to->class_def, *from->class_def);
+}
+
 void Lowerer::report_invalid_base_conversion(const Node& site, const Class& from, const Class& to, bool object) {
     if (constexpr_if_depth_ != 0 || !from.ast_back || !to.ast_back || deleted_call_reported_.count(NodeKey{&site}))
         return;
@@ -320,7 +336,7 @@ void Lowerer::report_inaccessible_operator(const Node& op, const Function& targe
     const NodePtr& object = op.is_reversed_operands ? op.children.back() : op.children.front();
     const NodePtr type = object ? infer_operand_type(*object, st_, current_scope_, &reg_) : nullptr;
     const Declaration* const cls = type ? class_decl_for_type(*type, st_, current_scope_, &reg_) : nullptr;
-    if (!cls || !member_provably_inaccessible(*cls, *cls, *member, access_scope())) return;
+    if (!cls || !member_provably_inaccessible(*cls, *cls, *member, access_scope(), /*through_object=*/true)) return;
     report_lowering_error(diag_loc(op), "call to inaccessible member '" + std::string(member->name) + "'");
 }
 
