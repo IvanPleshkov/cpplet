@@ -2361,12 +2361,24 @@ const Declaration* inherited_ctor_base_class(const Declaration& cls, const Node&
         return nullptr;
     NodePtr prefix = deep_copy(*path);
     prefix->children.pop_back();
+    prefix->resolved_decl = nullptr;   // the constructor
     const Node* qualifier = prefix->children.size() == 1 ? prefix->children[0].get()
                                                          : prefix.get();
     if (!qualifier) return nullptr;
     const Node* const last = prefix->children.back().get();
     const InstanceRegistry* registry = st.instance_registry();
     const Declaration* named = class_instance_for_type(*qualifier, st, body, registry);
+    // `using std::string::string;`: nothing has looked for an alias behind the name of a namespace.
+    if (!named && qualifier->kind == NodeKind::QualifiedName) {
+        LookupRequest request;
+        for (const NodePtr& part : qualifier->children) request.path.push_back(part ? part->text : std::string_view());
+        request.from_scope = const_cast<Scope*>(body);
+        request.kind = LookupKind::Ordinary;
+        const LookupResult hit = lookup(st, request);
+        const Declaration* const d = !hit.is_ambiguous && hit.candidates.size() == 1 ? hit.candidates[0] : nullptr;
+        const Node* const target = d && d->ast_node ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
+        if (target) named = class_instance_for_type(*target, st, d->owning_scope, registry);
+    }
     const Declaration* found = nullptr;
     for (const Declaration* base : concrete_member_bases(&cls, st, registry)) {
         if (!base || base->template_decl_node) continue;
@@ -2419,13 +2431,14 @@ bool add_inherited_constructors(std::vector<const Declaration*>& out,
 
 }  // namespace
 
-std::vector<const Declaration*> bases_whose_constructors_are_inherited(const Declaration& cls, SymbolTable& st) {
+std::vector<const Declaration*> bases_whose_constructors_are_inherited(const Declaration& cls, SymbolTable& st, bool* waits) {
     std::vector<const Declaration*> out;
     const Node* const node = cls.template_decl_node ? nullptr : semantics::class_body_of(&cls);
     if (!node) return out;
     for (const auto& member : node->children) {
         if (!member || !semantics::inherits_constructors(cls, *member)) continue;
         const Declaration* const base = inherited_ctor_base_class(cls, *member, class_scope_of(cls), st);
+        if (waits && !base) *waits = true;
         if (base && std::find(out.begin(), out.end(), base) == out.end()) out.push_back(base);
     }
     return out;

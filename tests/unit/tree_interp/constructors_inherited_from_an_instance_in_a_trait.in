@@ -1,0 +1,39 @@
+// `__is_constructible(O)` where `O` has a constructor and `using Box<int>::Box;`: the default constructor of `Box<int>` is
+// inherited. The trait was false, silently, when it was asked before `Box<int>` was made.
+template <class C> struct Box { int k; Box() : k(1) {} Box(C n) : k(n) {} };
+template <class C> struct NoDefault { int k; NoDefault(C n) : k(n) {} };
+namespace n { using B = Box<int>; using N = NoDefault<int>; }
+
+struct A : Box<int> { using Box<int>::Box; A(int a, int b) : Box(a + b) {} };
+struct B : n::B { using n::B::B; B(int a, int b) : Box(a + b) {} };
+struct C : n::B { using n::B::Box; C(int a, int b) : Box(a + b) {} };
+struct D : NoDefault<int> { using NoDefault<int>::NoDefault; D(int a, int b) : NoDefault(a + b) {} };
+struct E : n::N { using n::N::N; E(int a, int b) : NoDefault(a + b) {} };
+struct F : Box<int> { F(int a, int b) : Box(a + b) {} };
+
+static_assert(__is_constructible(A) && __is_constructible(A, int) && __is_constructible(A, int, int));
+static_assert(__is_constructible(B) && __is_constructible(B, int) && !__is_constructible(B, int*));
+static_assert(!__is_constructible(D) && __is_constructible(D, int));
+static_assert(!__is_constructible(F) && !__is_constructible(F, int));
+
+template <class T> int ask() {
+    int r = 0;
+    if constexpr (__is_constructible(T)) r += 1;
+    if constexpr (__is_constructible(T, int)) r += 2;
+    if constexpr (requires { T(); }) r += 4;
+    if constexpr (requires { T{5}; }) r += 8;
+    return r;
+}
+
+int main() {
+    if (ask<A>() != 15) return 50;
+    if (ask<B>() != 15) return 51;
+    if (ask<C>() != 15) return 52;
+    if (ask<D>() != 10) return 53;
+    if (ask<E>() != 10) return 54;
+    if (ask<F>() != 0) return 55;
+    A a;
+    B b;
+    if (a.k + b.k + C(3).k + E(4).k != 9) return 56;
+    return 42;
+}

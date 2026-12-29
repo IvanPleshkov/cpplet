@@ -1,0 +1,33 @@
+// `using n::T::T;` in a class with a constructor of its own, where `T` is an alias in the namespace `n`: the default
+// constructor of the base is inherited, too. `struct S : std::string { using std::string::string; S(int); }; S s;` was
+// refused: "it has no default constructor".
+namespace n {
+struct Plain { int k; Plain() : k(1) {} Plain(int n) : k(n) {} };
+template <class C, class A = C> struct Box { int k; Box() : k(1) {} Box(C n) : k(n) {} };
+using P = Plain;
+using B = Box<int>;
+namespace deep { using D = Box<short>; }
+}
+struct FromAlias : n::P { using n::P::P; FromAlias(int a, int b) : Plain(a + b) {} };
+struct FromInstance : n::B { using n::B::B; FromInstance(int a, int b) : n::B(a + b) {} };
+struct ByOwnName : n::B { using n::B::Box; ByOwnName(int a, int b) : Box(a + b) {} };
+struct Deep : n::deep::D { using n::deep::D::D; Deep(int a, int b) : Box(static_cast<short>(a + b)) {} };
+struct Further : FromInstance { using FromInstance::FromInstance; Further(int a, int b, int c) : FromInstance(a, b + c) {} };
+
+template <class X> int sum() {
+    X a, b{}, c(2), d(3, 4);
+    X* p = new X;
+    const int r = a.k * 1000 + b.k * 100 + c.k * 10 + d.k + p->k * 10000;
+    delete p;
+    return r;
+}
+
+int main() {
+    if (sum<FromAlias>() != 11127) return 50;
+    if (sum<FromInstance>() != 11127) return 51;
+    if (sum<ByOwnName>() != 11127) return 52;
+    if (sum<Deep>() != 11127) return 53;
+    if (sum<Further>() != 11127 || Further(1, 2, 3).k != 6) return 54;
+    if (!__is_constructible(FromAlias) || !__is_constructible(ByOwnName)) return 55;
+    return 42;
+}

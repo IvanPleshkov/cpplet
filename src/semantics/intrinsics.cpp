@@ -2229,6 +2229,10 @@ bool class_lacks_default_init(const Declaration* cls, SymbolTable& st, int depth
     }
     if (declared && !chosen) {
         const InheritedDefaultConstructor inherited = inherited_default_constructor(*cls, st);
+        if (inherited.waits && waits) {
+            *waits = true;
+            return false;
+        }
         if (missing) *missing = !inherited.base;
         if (!inherited.base) return true;
         if (inherited.constructor) initialized = inherited.base;   // an implicit one is judged below

@@ -507,6 +507,7 @@ struct InheritedDefaultConstructor {
     const Declaration* base = nullptr;
     const Declaration* constructor = nullptr;
     bool has_parameters = false;   // each with a default argument
+    bool waits = false;            // a base that is named has no instance yet: no answer
 };
 InheritedDefaultConstructor inherited_default_constructor(const Declaration& cls, SymbolTable& st);
 

@@ -1110,7 +1110,13 @@ bool probe_construct(const Node& target_type,
     // Instance declarations have qualified names (tuple<long>), while
     // their constructors retain the injected class name (tuple). Read
     // the constructor set by declaration kind, as ordinary overloads do.
-    auto ctor_set = class_constructor_candidates(*cls_decl, &st);
+    bool complete = true;
+    auto ctor_set = class_constructor_candidates(*cls_decl, &st, 0, &complete);
+    // The constructors of `using B<int>::B;` are known when there is a `B<int>`.
+    if (!complete && undecided && !semantics::in_final_fold()) {
+        *undecided = true;
+        return false;
+    }
     drop_inherited_ctors_hidden_by_own(ctor_set, *cls_decl, st, arg_types.size(), arg_types.size() == 1 && arg_types[0]
         ? class_decl_for_type(*unwrap_type_for_probe(arg_types[0]), st, scope, st.instance_registry()) : nullptr);
     // The implicit default constructor is better than one that is inherited ([over.match.best.general]/2.7).
@@ -4012,8 +4018,8 @@ bool overload_internal::default_constructor_is_implicit(const std::vector<const 
 // See overload.h.
 InheritedDefaultConstructor inherited_default_constructor(const Declaration& cls, SymbolTable& st) {
     InheritedDefaultConstructor found;
-    const std::vector<const Declaration*> bases = bases_whose_constructors_are_inherited(cls, st);
-    if (bases.empty()) return found;
+    const std::vector<const Declaration*> bases = bases_whose_constructors_are_inherited(cls, st, &found.waits);
+    if (found.waits || bases.empty()) return found;
     const std::vector<const Declaration*> constructors = class_constructor_candidates(cls, &st);
     // Its own one, declared or implicit, hides the others.
     const auto own = [&](const Declaration* c) { return c && !constructor_inherited_from(*c, cls); };
@@ -4043,7 +4049,8 @@ InheritedDefaultConstructor inherited_default_constructor(const Declaration& cls
             if (!c->is_deleted && !probe_inaccessible(*c) && !add({base, c, ctor_param_count(*c) != 0})) return {};
         }
         if (hides) continue;
-        if (const InheritedDefaultConstructor further = inherited_default_constructor(*base, st); further.base && !add(further)) return {};
+        const InheritedDefaultConstructor further = inherited_default_constructor(*base, st);
+        if (further.waits || (further.base && !add(further))) return {nullptr, nullptr, false, further.waits};
     }
     return found;
 }
