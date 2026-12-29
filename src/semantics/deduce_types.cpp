@@ -816,6 +816,9 @@ const Declaration* resolve_class_decl_for_type(
                 && t->children[1]->kind == NodeKind::NameRef && !t->children[1]->resolved_decl
                 ? t->children[0]->resolved_decl : nullptr;
             const Scope* const body = cls && cls->kind == DeclKind::Type && !cls->is_template ? class_scope_of(*cls) : nullptr;
+            // `W::type` with `using W = decltype(f());`: a member of the class that the `decltype` names.
+            if (!body)
+                if (const NodePtr path = path_behind_alias(*t, st)) return resolve_class_decl_for_type(path.get(), st, scope, registry);
             const auto* const found = body ? body->find_direct(t->children[1]->text) : nullptr;
             return found && found->size() == 1 && !found->front()->is_template
                 ? peel_alias_decl_to_class(found->front(), st, registry) : nullptr;
@@ -827,6 +830,11 @@ const Declaration* resolve_class_decl_for_type(
             }
         }
         return nullptr;
+    }
+    // `template <class R> using iter = decltype(declval<R&>().begin());`: the class of the iterator.
+    if (t->kind == NodeKind::DecltypeExpr && !t->is_dependent) {
+        const NodePtr type = infer_decltype_type(*t, st, scope, registry);
+        return type && type->kind != NodeKind::DecltypeExpr ? resolve_class_decl_for_type(type.get(), st, scope, registry) : nullptr;
     }
     if (t->kind != NodeKind::TemplateId) return nullptr;
     // An alias-template-id names the type its alias denotes

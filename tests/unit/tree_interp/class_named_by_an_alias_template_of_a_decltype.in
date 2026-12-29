@@ -1,0 +1,55 @@
+// `template <class T> using iter = decltype(declval<T&>().begin());`: an operand of the type `iter<V>` had no class, so
+// `n + it`, whose `operator+` is a friend of it, had no type, and `C<W::type>` below had no verdict. So had `I::cat`
+// where the `decltype` of `I` is answered with `Rev<iter<V>>`, an argument written through the alias.
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <class A, class B> concept Same = same<A, B>;
+template <class T> T&& declval();
+template <class T> using iter = decltype(declval<T&>().begin());
+struct Jumps {};
+struct Walks {};
+template <bool B, class T, class F> struct cond { using type = T; };
+template <class T, class F> struct cond<false, T, F> { using type = F; };
+template <bool B, class T, class F> using cond_t = typename cond<B, T, F>::type;
+
+template <class T> struct View {
+    struct It {
+        T at;
+        friend It operator+(It i, long n) { i.at += n; return i; }
+        friend It operator+(long n, It i) { i.at += n; return i; }
+        It& operator+=(long n) { at += n; return *this; }
+    };
+    It begin() const { return {40}; }
+};
+template <class I> concept Random = requires(I i, const I j, long n) {
+    { i += n } -> Same<I&>;
+    { j + n } -> Same<I>;
+    { n + j } -> Same<I>;
+};
+template <class I> struct RevKind { using type = cond_t<Random<I>, Jumps, Walks>; };
+template <class I> struct Rev { I i; using type = I; using cat = typename RevKind<I>::type; };
+template <class V> struct Back { V v; Rev<iter<V>> begin() const { return {v.begin()}; } };
+template <class V> struct Named { V v; using K = iter<V>; using J = Rev<K>; J begin() const { return J{v.begin()}; } };
+template <class I> concept Adds = requires(const I j, long n) { { n + j } -> Same<I>; };
+
+using V = View<int>;
+using I = iter<Back<V>>;
+using W = decltype(declval<Named<V>&>().begin());
+using T = W::type;
+template <class D> struct Face {
+    int data() requires Same<typename iter<D>::cat, Jumps> { return 1; }
+    int data() requires Same<typename iter<D>::cat, Walks> { return 2; }
+};
+struct Over : Back<V>, Face<Named<V>> {};
+
+int main() {
+    if (!Adds<iter<V>> || !Adds<W::type> || !Adds<T> || Adds<W>) return 50;
+    if (!Random<W::type> || !Random<T> || !Random<int*> || Random<int>) return 51;
+    if (!same<I::cat, Jumps> || !Same<I::cat, Jumps> || !Same<W::cat, Jumps>) return 52;
+    if (!same<iter<Back<V>>::cat, Jumps> || same<I::cat, Walks>) return 53;
+    if (Over{}.data() != 1) return 54;
+    Named<V> n{};
+    const W w = n.begin();
+    const T sum = 2 + w.i;
+    return sum.at == 42 ? 42 : 55;
+}

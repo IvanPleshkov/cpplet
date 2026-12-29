@@ -6766,6 +6766,7 @@ bool has_unresolved_decltype_argument(const Node& n, SymbolTable* st,
         if (n.is_dependent || decltype_is_type_dependent(n, st)) return true;
         NodePtr answer = infer_decltype_type(n, *st, scope, st->instance_registry());
         if (!answer) ++g_arguments_without_a_type;
+        else reduce_inferred_alias_ids(answer, *st);   // `Rev<iter<V>>`, as the function writes it
         if (!answer || decltype_answer_not_yet_a_value(n, answer.get())
             || any_dependent_name_ref(*answer)) return true;
         // `decltype(a) w;` of a parameter `auto a`: so is `decltype(w)`. And `T`, not

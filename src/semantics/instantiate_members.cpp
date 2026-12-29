@@ -696,6 +696,7 @@ NodePtr member_of_decltype_class(const Node& qname, SymbolTable& st) {
     }
     if (type->kind != NodeKind::DecltypeExpr) return nullptr;
     NodePtr answer = infer_decltype_type(*type, st, at, st.instance_registry());
+    if (answer) reduce_inferred_alias_ids(answer, st);   // `Rev<iter<V>>`, as the function writes it
     if (!answer || decltype_answer_not_yet_a_value(*type, answer.get())
         || has_dependent(*answer)) return nullptr;
     const Node* cls = ast_helpers::peel_cv(answer.get());
