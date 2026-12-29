@@ -898,6 +898,9 @@ NodePtr decltype_type_now(const Node& decltype_expr, SymbolTable& st, const Scop
     // must be present before decltype applies the entity-vs-
     // parenthesized-expression category rule.
     if (entity) qualify_constexpr_object(ty, *entity, st, scope, registry);
+    // `{ p } -> C;` with `requires(T&& p)`: no pin says that `p` is a variable, an lvalue whatever its declared type.
+    if (entity && !inner->resolved_decl && inner != &operand && inner->kind == NodeKind::NameRef
+        && entity->kind == DeclKind::Variable && ty->kind == NodeKind::ReferenceType) ty->punct_id = PunctuatorId::Amp;
     if (entity && inner != &operand && inner->kind == NodeKind::NameRef && entity->kind == DeclKind::Variable
         && entity->owning_scope && !entity->is_static_local
         && (entity->owning_scope->kind == ScopeKind::Block || entity->owning_scope->kind == ScopeKind::Function)

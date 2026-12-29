@@ -2895,7 +2895,12 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                     if (expr.punct_id == PunctuatorId::Assign && left
                         && (left->kind == NodeKind::BuiltinType
                             || left->kind == NodeKind::PointerType
-                            || enum_decl_named_by_type(left))) return l;
+                            || enum_decl_named_by_type(left))) {
+                        // An lvalue also where `l` names an `int&&`.
+                        if (l->kind == NodeKind::ReferenceType && !l->children.empty() && l->children[0])
+                            return deep_copy(*l->children[0]);
+                        return l;
+                    }
                     // [expr.assign]/1, /6: a built-in COMPOUND assignment
                     // yields its left operand too, an lvalue of that
                     // operand's own type — `s += 1` is a `short`, not the

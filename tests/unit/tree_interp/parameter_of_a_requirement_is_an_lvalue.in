@@ -1,0 +1,26 @@
+// `{ p } -> C;` with `requires(T&& p)`: the name of a parameter is an lvalue whatever its type ([expr.prim.id.unqual]),
+// and so is an assignment to it.
+template <class T, class U> concept same_as = __is_same(T, U) && __is_same(U, T);
+
+template <class T> concept Named = requires(T&& p) { { p } -> same_as<T&>; };
+template <class T> concept InParentheses = requires(T&& p) { { (p) } -> same_as<T&>; };
+template <class T> concept Moved = requires(T&& p) { { p } -> same_as<T&&>; };
+template <class T> concept Cast = requires(T&& p) { { static_cast<T&&>(p) } -> same_as<T&&>; };
+template <class T> concept Constant = requires(const T&& p) { { p } -> same_as<const T&>; };
+template <class T> concept Assigned = requires(T&& p, T&& q) { { p = q } -> same_as<T&>; { p += 1 } -> same_as<T&>; { ++p } -> same_as<T&>; };
+template <class T> concept Array = requires(T (&&a)[3]) { { a } -> same_as<T (&)[3]>; { a[0] } -> same_as<T&>; };
+
+int written(int&& p, int&& q) { return __is_same(decltype(p = q), int&) && __is_same(decltype((p)), int&) && __is_same(decltype(p), int&&); }
+template <class T> int in_template(T&& p, T&& q) { return __is_same(decltype(p = q), T&) && __is_same(decltype((p)), T&); }
+int chosen(int&) { return 1; }
+int chosen(int&&) { return 2; }
+
+int main() {
+    if (!Named<int> || !Named<int&> || !InParentheses<int>) return 50;
+    if (Moved<int> || !Moved<int&> || !Cast<int>) return 51;
+    if (!Constant<int> || !Assigned<int> || !Array<int>) return 52;
+    if (!written(1, 2) || !in_template(1, 2)) return 53;
+    int&& r = 3;
+    if (chosen(r = 4) != 1 || r != 4) return 54;
+    return 42;
+}
