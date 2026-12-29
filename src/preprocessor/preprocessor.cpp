@@ -235,7 +235,8 @@ void Preprocessor::push_source(std::string path, std::string_view raw_source) {
     PreprocessingTokenLexer lexer(*source.spliced_source,
                                   diagnostics_,
                                   source.path,
-                                  cpp_standard_);
+                                  cpp_standard_,
+                                  splicer.joints());
     source.tokens = lexer.run();
 
     all_sources_.push_back(std::move(source));

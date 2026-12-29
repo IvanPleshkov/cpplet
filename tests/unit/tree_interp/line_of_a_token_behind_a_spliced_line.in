@@ -1,0 +1,35 @@
+// `__LINE__` and a diagnostic name the line that is written in the file (#3461): each `\` at the end of a line before
+// it made the number one too small.
+#define TWO(a) int a; \
+               int b_##a;
+int first = __LINE__;      // 5
+// A comment that goes on \
+   in the next line.
+int second = __LINE__;     // 8
+#if 1 \
+    && 1
+int third = __LINE__;      // 11
+#endif
+#define HERE __LINE__
+int fourth = 0 + \
+             HERE;         // 15
+const char* text = "a\
+b";
+int fifth = __LINE__;      // 18
+const char* raw = R"(\
+)";
+int sixth = __LINE__;      // 21
+#line 100
+TWO(x) \
+int seventh = __LINE__;    // 101
+
+int main() {
+    if (first != 5) return 50;
+    if (second != 8) return 51;
+    if (third != 11) return 52;
+    if (fourth != 15) return 53;
+    if (fifth != 18 || text[1] != 'b') return 54;
+    if (sixth != 21 || raw[0] != '\\' || raw[1] != '\n') return 55;
+    if (seventh != 101) return 56;
+    return 42;
+}

@@ -83,6 +83,7 @@ std::string LineSplicer::run() {
                 // Splice: delete the backslash, the optional whitespace and
                 // the newline. Skip past all three.
                 i = j + 1;
+                joints_.push_back(out.size());
                 continue;
             }
         }

@@ -215,7 +215,7 @@ std::vector<PreprocessingToken> tokenize_through_phase_3(
     LineSplicer splicer(mapped_source);
     spliced_storage = splicer.run();
     PreprocessingTokenLexer lexer(spliced_storage, diagnostics, file_path,
-                                   cpp_standard);
+                                   cpp_standard, splicer.joints());
     return lexer.run();
 }
 

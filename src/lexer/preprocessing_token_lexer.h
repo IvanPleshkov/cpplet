@@ -20,10 +20,13 @@ public:
     // `file_path` is used purely for diagnostic locations and is captured
     // by reference; it must outlive this lexer (typically pointing at the
     // compilation unit's input path).
+    // `joints`: where line splicing joined two physical lines of `source` (`LineSplicer::joints`), so that a token
+    // has the line it is written on.
     PreprocessingTokenLexer(std::string_view source,
                             Diagnostics& diagnostics,
                             std::string_view file_path,
-                            CppStandard cpp_standard = CppStandard::Cpp26);
+                            CppStandard cpp_standard = CppStandard::Cpp26,
+                            std::vector<std::size_t> joints = {});
 
     std::vector<PreprocessingToken> run();
 
@@ -32,6 +35,7 @@ private:
                    SourceLocation loc,
                    std::string message);
     void advance();
+    void count_joints();
     SourceLocation current_location() const;
     PreprocessingToken make_token(PreprocessingTokenKind kind,
                                   std::size_t start_position,
@@ -73,6 +77,8 @@ private:
     std::size_t position_ = 0;
     std::size_t line_ = 1;
     std::size_t column_ = 1;
+    std::vector<std::size_t> joints_;
+    std::size_t joints_counted_ = 0;
 
     // Logical state for preprocessor-relevant flags.
     bool at_line_start_ = true;

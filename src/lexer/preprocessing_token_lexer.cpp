@@ -77,11 +77,15 @@ bool spells_punctuator(std::string_view lexeme) {
 PreprocessingTokenLexer::PreprocessingTokenLexer(std::string_view source,
                                                  Diagnostics& diagnostics,
                                                  std::string_view file_path,
-                                                 CppStandard cpp_standard)
+                                                 CppStandard cpp_standard,
+                                                 std::vector<std::size_t> joints)
     : source_(source),
       diagnostics_(diagnostics),
       file_path_(file_path),
-      cpp_standard_(cpp_standard) {}
+      cpp_standard_(cpp_standard),
+      joints_(std::move(joints)) {
+    count_joints();
+}
 
 void PreprocessingTokenLexer::emit_diag(DiagnosticSeverity severity,
                                         SourceLocation loc,
@@ -111,6 +115,15 @@ void PreprocessingTokenLexer::advance() {
         ++column_;
     }
     ++position_;
+    count_joints();
+}
+
+void PreprocessingTokenLexer::count_joints() {
+    while (joints_counted_ < joints_.size() && joints_[joints_counted_] == position_) {
+        ++joints_counted_;
+        ++line_;
+        column_ = 1;
+    }
 }
 
 SourceLocation PreprocessingTokenLexer::current_location() const {
