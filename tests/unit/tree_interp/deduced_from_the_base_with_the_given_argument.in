@@ -1,0 +1,53 @@
+// `at<K>(s)` where the class of `s` has several bases `Slot<K, V>`: the one with the argument given explicitly
+// is deduced from ([temp.deduct.call]/4.3), not none because there are more.
+#include <cstddef>
+#include <utility>
+template <std::size_t I, class T> struct Leaf { T v; };
+template <class S, class... T> struct Impl;
+template <std::size_t... I, class... T> struct Impl<std::index_sequence<I...>, T...> : Leaf<I, T>... {};
+template <class... T> struct Tup : Impl<std::index_sequence_for<T...>, T...> {};
+template <std::size_t I, class T> T& get(Leaf<I, T>& l) { return l.v; }
+template <std::size_t I, class T> const T& get(const Leaf<I, T>& l) { return l.v; }
+template <class T, std::size_t I> const T& by_type(const Leaf<I, T>& l) { return l.v; }
+template <class... T, std::size_t... I> int sum(const Tup<T...>& t, std::index_sequence<I...>) { return (static_cast<int>(get<I>(t)) + ...); }
+
+struct Hp; struct Mp;
+template <class K, class V> struct Slot { V val{}; };
+template <class K, class V> V& at(Slot<K, V>& s) { return s.val; }
+template <class K, class V> void put(Slot<K, V>* s, V v) { s->val = v; }
+template <class K, class V> constexpr bool has(const Slot<K, V>*) { return true; }
+template <class K> constexpr bool has(...) { return false; }
+struct Unit : Slot<Hp, int>, Slot<Mp, int> {};
+struct Boss : Unit, Slot<int, double> {};
+
+template <std::size_t N> struct Str {
+    char s[N];
+    constexpr Str(const char (&a)[N]) { for (std::size_t i = 0; i < N; ++i) s[i] = a[i]; }
+};
+template <Str name, class T> struct Field { T v; };
+template <class... F> struct Row : F... {
+    template <Str n> auto& get() { return pick<n>(*this); }
+    template <Str n, class T> static T& pick(Field<n, T>& f) { return f.v; }
+};
+
+int main() {
+    Tup<int, double, char> t;
+    get<0>(t) = 7;
+    get<1>(t) = 2.5;
+    get<2>(t) = 3;
+    if (get<0>(t) != 7 || get<1>(t) != 2.5 || get<2>(t) != 3) return 50;
+    if (by_type<double>(t) != 2.5 || sum(t, std::make_index_sequence<3>{}) != 12) return 51;
+    Unit u;
+    at<Hp>(u) = 100;
+    put<Mp>(&u, 31);
+    if (at<Hp>(u) != 100 || at<Mp>(u) != 31) return 52;
+    Boss b;
+    at<int>(b) = 1.5;
+    at<Hp>(b) = 5;
+    if (at<int>(b) != 1.5 || at<Hp>(b) != 5 || at<Mp>(b) != 0) return 53;
+    if (!has<Hp>(&b) || has<char>(&b)) return 54;
+    Row<Field<"id", int>, Field<"score", double>> r{{7}, {2.5}};
+    r.get<"id">() += 1;
+    if (r.get<"id">() != 8 || r.get<"score">() != 2.5) return 55;
+    return 42;
+}

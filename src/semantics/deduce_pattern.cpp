@@ -2370,6 +2370,21 @@ bool deduce_from_derived_base(
     SubstitutionMap hit_mapping;
     SubstitutionPackMap hit_pack;
     std::vector<NodePtr> hit_storage;
+    // `pick<A>(r)` with `Field<K, T>&`: the base whose argument is the one given explicitly.
+    const auto has_given = [&](const Node& base) {
+        SubstitutionMap own;
+        SubstitutionPackMap packs;
+        if (pack_mapping) packs = *pack_mapping;
+        std::vector<NodePtr> storage;
+        return deduce_pattern(pattern, base, type_param_names, own, storage, ti, /*arg_is_lvalue=*/false,
+                              /*strict_partial_spec=*/false, /*under_reference=*/false, pack_mapping ? &packs : nullptr)
+            && std::all_of(mapping.begin(), mapping.end(), [&](const auto& given) {
+                   const auto deduced = own.find(given.first);
+                   return deduced == own.end() || same_deduction(given.first, *given.second, *deduced->second, ti);
+               });
+    };
+    if (found.size() > 1 && !mapping.empty() && std::any_of(found.begin(), found.end(), [&](const Node* b) { return has_given(*b); }))
+        found.erase(std::remove_if(found.begin(), found.end(), [&](const Node* b) { return !has_given(*b); }), found.end());
     for (const Node* bt : found) {
         SubstitutionMap m = mapping;
         SubstitutionPackMap pm;
