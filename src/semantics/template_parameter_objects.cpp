@@ -73,6 +73,17 @@ struct Part {
     double number = 0;
 };
 
+// `static constexpr P wide(int w) { return {w, 3}; }`: a function of a namespace or a class whose body is one return
+// statement. `value` is null for any other function of the name.
+struct Maker {
+    Path in = {};   // the named namespaces and the classes around it
+    const NamedClass* home = nullptr;   // where its names are looked up: the class, or none but the namespace
+    const Node* type = nullptr;
+    const Node* params = nullptr;
+    const Node* value = nullptr;
+    bool of_class = false;
+};
+
 struct Object {
     const Node* type = nullptr;   // as written
     const Node* init = nullptr;
@@ -81,6 +92,7 @@ struct Object {
     Path in = {};
     bool listed = false;          // in braces: no number changes its value
     NodePtr made = nullptr;       // `init`, when it was written for the object
+    NodePtr returned = nullptr;   // the expression that a function returns, with its arguments
 };
 
 // What a name of a block, a class or a namespace declares.
@@ -156,6 +168,8 @@ private:
     std::vector<std::unique_ptr<Enumeration>> enumerations_;
     std::unordered_map<std::string_view, std::vector<const Enumeration*>> enumerations_named_;
     std::unordered_map<std::string_view, std::vector<std::pair<const Enumeration*, std::size_t>>> enumerators_;
+    std::unordered_map<std::string_view, std::vector<Maker>> makers_;
+    std::vector<std::unique_ptr<NamedClass>> homes_;             // of the functions of the namespaces
     std::vector<std::string_view> classes_around_;               // of the declaration being collected
     std::unordered_map<const NamedClass*, std::vector<Object>> objects_;
     std::unordered_map<const NamedClass*, SourceLocation> unclear_;   // may have equal arguments, this one and another: gets no objects
@@ -214,6 +228,7 @@ private:
                 if (d) add_template(*n.children[0], *d, in);
                 const Inside template_scope(outer_params_);
                 add_names(*n.children[0], outer_params_);
+                if (d) add_maker(*n.children.back(), in, true);
                 for (const auto& c : n.children)
                     if (c) collect(*c, in, false);
                 return;
@@ -226,8 +241,40 @@ private:
         if (n.kind == NodeKind::ClassDecl) classes_around_.push_back(n.children.empty() ? std::string_view{} : last_name_text(n.children[0].get()));
         if (n.kind == NodeKind::Block) classes_around_.push_back({});
         const bool container = n.kind == NodeKind::Root || n.kind == NodeKind::NamespaceBody || n.kind == NodeKind::DeclModifierList;
-        for (const auto& c : n.children)
+        for (const auto& c : n.children) {
+            if (c && n.kind != NodeKind::DeclModifierList) add_maker(*c, in, !outer_params_.empty());
             if (c) collect(*c, in, in_namespace && container);
+        }
+    }
+
+    void add_maker(const Node& written, const Path& in, bool in_template) {
+        const Node* const f = unwrap_modifiers(&written);
+        if (!f || (f->kind != NodeKind::FuncDef && f->kind != NodeKind::FuncDecl) || f->children.size() < 3 || !f->children[1]) return;
+        const auto word = [&](KeywordId k) {
+            return f != &written && std::any_of(written.children.begin(), written.children.end(), [&](const NodePtr& w) { return w && w->kind == NodeKind::TokenKw && w->keyword_id == k; });
+        };
+        Maker m{in};
+        m.of_class = !classes_around_.empty();
+        m.in.insert(m.in.end(), classes_around_.begin(), classes_around_.end());
+        m.type = f->children[0].get();
+        const Node* body = nullptr;
+        for (const auto& c : f->children) {
+            if (c && c->kind == NodeKind::ParamList) m.params = c.get();
+            if (c && c->kind == NodeKind::Block) body = c.get();
+        }
+        const Node* const only = body && body->children.size() == 1 ? body->children[0].get() : nullptr;
+        if (m.of_class) {
+            const auto known = classes_.find(classes_around_.back());
+            if (known != classes_.end() && classes_around_.size() == 1)
+                for (const auto& k : known->second)
+                    if (k->in == in && k->means.empty()) m.home = k.get();
+        } else {
+            m.home = homes_.emplace_back(std::make_unique<NamedClass>(NamedClass{{}, in})).get();
+        }
+        const bool constant = (word(KeywordId::Constexpr) || word(KeywordId::Consteval)) && (!m.of_class || word(KeywordId::Static));
+        if (constant && !in_template && m.home && m.type && m.params && only && only->kind == NodeKind::ReturnStmt && only->children.size() == 1)
+            m.value = only->children[0].get();
+        makers_[last_name_text(f->children[1].get())].push_back(std::move(m));
     }
 
     // An enumeration in a function, or in a class without a name, is not one that an initializer elsewhere can name.
@@ -1046,8 +1093,53 @@ private:
         return value && !clauses.front() ? std::move(value) : nullptr;
     }
 
-    // A copy of `n` with the values of the parameters of a constructor in place of their names.
-    static NodePtr with_values(const Node& n, const std::vector<std::pair<std::string_view, NodePtr>>& values) {
+    using ParamValues = std::vector<std::pair<std::string_view, NodePtr>>;
+
+    // The values of `params`, of a function that `cls` or its namespace declares, for the arguments `list`. False when one is not known.
+    bool values_of_params(const Node& params, const Node& list, const NamedClass& cls, const Node* args, const View& v, const Node& at, ParamValues& values) const {
+        for (std::size_t i = 0; i < params.children.size(); ++i) {
+            const Node* const p = params.children[i].get();
+            if (!p || p->kind != NodeKind::ParamDecl || p->is_pack || p->children.size() < 2 || !p->children[0] || !p->children[1]) return false;
+            const bool given = i < list.children.size();
+            if (!given && (p->children.size() < 3 || !p->children[2])) return false;
+            auto own = make_node(NodeKind::InitList, at);
+            own->children.push_back(deep_copy(given ? *list.children[i] : *p->children[2]));
+            const Node* type = p->children[0].get();
+            if (type->kind == NodeKind::ReferenceType) type = type->children[0].get();
+            const NodePtr of_class = with_arguments(*type, cls, args);
+            Clauses clause{own.get()};
+            std::vector<Part> ignored;
+            NodePtr value = value_of_member(clause, {{}, of_class.get()}, cls, given ? v : view_of(cls), at, ignored);
+            if (!value) return false;
+            values.push_back({last_name_text(p->children[1].get()), std::move(value)});
+        }
+        return true;
+    }
+
+    // The function that `call` calls, null when it is not certain.
+    const Maker* maker_called(const Node& call, const View& v) const {
+        if (call.kind != NodeKind::CallExpr || call.children.size() != 2 || !call.children[0] || !call.children[1] || call.children[1]->kind != NodeKind::ArgList) return nullptr;
+        const Node& name = *call.children[0];
+        if ((name.kind != NodeKind::NameRef && name.kind != NodeKind::QualifiedName) || hidden(name, v)) return nullptr;
+        const auto known = makers_.find(last_name_text(&name));
+        if (known == makers_.end()) return nullptr;
+        Path written;
+        for (std::size_t i = 0; name.kind == NodeKind::QualifiedName && i + 1 < name.children.size(); ++i) {
+            if (!name.children[i] || name.children[i]->kind != NodeKind::NameRef) return nullptr;
+            written.push_back(name.children[i]->text);
+        }
+        if (written.empty() && known->second.size() > 1) return nullptr;
+        const Maker* found = nullptr;
+        for (const Maker& m : known->second) {
+            if (written.empty() ? m.of_class : m.in.size() < written.size() || !std::equal(written.rbegin(), written.rend(), m.in.rbegin())) continue;
+            if (found) return nullptr;
+            found = &m;
+        }
+        return found && found->value && call.children[1]->children.size() <= found->params->children.size() ? found : nullptr;
+    }
+
+    // A copy of `n` with the values of the parameters of a function in place of their names.
+    static NodePtr with_values(const Node& n, const ParamValues& values) {
         if (n.kind == NodeKind::NameRef)
             for (const auto& v : values)
                 if (v.first == n.text) return deep_copy(*v.second);
@@ -1075,25 +1167,11 @@ private:
         }
         if (!chosen || chosen->kind != NodeKind::CtorDef) return false;
         const Node* inits = nullptr;
-        std::vector<std::pair<std::string_view, NodePtr>> values;
+        ParamValues values;
         for (const auto& c : chosen->children) {
             if (c && c->kind == NodeKind::MemInitList) inits = c.get();
             if (c && c->kind == NodeKind::Block && !c->children.empty()) return false;
-            for (std::size_t i = 0; c && c->kind == NodeKind::ParamList && i < c->children.size(); ++i) {
-                const Node* const p = c->children[i].get();
-                if (!p || p->kind != NodeKind::ParamDecl || p->is_pack || p->children.size() < 2 || !p->children[0] || !p->children[1]) return false;
-                const bool given = i < list.children.size();
-                auto own = make_node(NodeKind::InitList, at);
-                own->children.push_back(deep_copy(given ? *list.children[i] : *p->children[2]));
-                const Node* type = p->children[0].get();
-                if (type->kind == NodeKind::ReferenceType) type = type->children[0].get();
-                const NodePtr of_class = with_arguments(*type, cls, args);
-                Clauses clause{own.get()};
-                std::vector<Part> ignored;
-                NodePtr value = value_of_member(clause, {{}, of_class.get()}, cls, given ? v : view_of(cls), at, ignored);
-                if (!value) return false;
-                values.push_back({last_name_text(p->children[1].get()), std::move(value)});
-            }
+            if (c && c->kind == NodeKind::ParamList && !values_of_params(*c, list, cls, args, v, at, values)) return false;
         }
         const auto named = [&](std::string_view name) -> const Node* {
             for (std::size_t i = 0; inits && i < inits->children.size(); ++i)
@@ -1162,9 +1240,19 @@ private:
         return list;
     }
 
-    // `"id"`, `{1, 2}`, `P{1, 2}`, `P(1, 2)` as an initializer of the class, null for anything else.
-    std::optional<Object> value_of(const Node& arg, const Node& type, const NamedClass& cls, const View& from) const {
+    // `"id"`, `{1, 2}`, `P{1, 2}`, `P(1, 2)`, `P::wide()` as an initializer of the class, null for anything else.
+    std::optional<Object> value_of(const Node& arg, const Node& type, const NamedClass& cls, const View& from, unsigned depth = 0) const {
         const Path& in = *from.in;
+        if (const Maker* const m = maker_called(arg, from)) {
+            const bool placeholder = m->type->kind == NodeKind::BuiltinType && m->type->keyword_id == KeywordId::Auto && m->value->kind == NodeKind::CallExpr;
+            ParamValues values;
+            if (depth > 8 || (!placeholder && class_named(*m->type, m->home->in) != &cls)
+                || !values_of_params(*m->params, *arg.children[1], *m->home, nullptr, from, arg, values)) return std::nullopt;
+            NodePtr returned = with_values(*m->value, values);
+            std::optional<Object> value = value_of(*returned, placeholder ? type : *m->type, cls, view_of(*m->home), depth + 1);
+            if (value) value->returned = std::move(returned);
+            return value;
+        }
         Object o{&type, &arg};
         if (arg.kind == NodeKind::CallExpr && arg.children.size() == 2 && arg.children[0] && arg.children[1]) {
             if (class_named(*arg.children[0], in) != &cls) return std::nullopt;

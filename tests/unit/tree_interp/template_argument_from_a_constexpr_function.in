@@ -1,0 +1,34 @@
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+enum class Mode { off, on };
+struct Cfg {
+    int w = 80, h = 25; Mode mode = Mode::off;
+    constexpr int area() const { return w * h; }
+    static constexpr Cfg wide() { return {.w = 4, .h = 3}; }
+    static consteval Cfg sized(int w, int h = 2) { return Cfg{w, h + 1, Mode::on}; }
+    static constexpr auto small() { return Cfg{1, 1}; }
+};
+template <Cfg c> struct Term { static constexpr int cells = c.area(); static constexpr bool on = c.mode == Mode::on; };
+constexpr Cfg defaults() { return Cfg{}; }
+constexpr Cfg again() { return Cfg::sized(6); }
+namespace n {
+    constexpr int side = 5;
+    struct Sq { int a; constexpr Sq(int x) : a(x) {} static constexpr Sq unit() { return Sq(1); } };
+    constexpr Sq square() { return Sq{side}; }
+    constexpr Sq plus(int x) { return {x + side}; }
+    template <Sq s> constexpr int area = s.a * s.a;
+    template <Sq s> int f() { return s.a; }
+}
+constexpr Cfg kept = Cfg::sized(3);
+int main() {
+    if (Term<Cfg::wide()>::cells != 12) return 50;
+    if (!same<Term<Cfg::wide()>, Term<Cfg{4, 3}>>) return 51;
+    if (Term<Cfg::sized(2)>::cells != 6 || !Term<Cfg::sized(2)>::on) return 52;
+    if (Term<Cfg::sized(2, 7)>::cells != 16) return 53;
+    if (Term<Cfg::small()>::cells != 1 || Term<defaults()>::cells != 2000) return 54;
+    if (!same<Term<defaults()>, Term<Cfg{}>> || same<Term<defaults()>, Term<Cfg::small()>>) return 55;
+    if (Term<again()>::cells != 18) return 56;
+    if (n::area<n::square()> != 25 || n::area<n::Sq::unit()> != 1 || n::f<n::plus(2)>() != 7) return 57;
+    if (Term<kept>::cells != 9 || !same<Term<kept>, Term<Cfg::sized(3)>>) return 58;
+    return 42;
+}
