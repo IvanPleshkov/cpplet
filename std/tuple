@@ -170,6 +170,19 @@ public:
     constexpr tuple(tuple<UTypes...>&& o)
         : __elems_(static_cast<__tuple_detail::storage<UTypes...>&&>(o.__elems_)) {}
 
+    // From a pair, for a two-element tuple ([tuple.cnstr]/27-30).
+    template<class U1, class U2>
+        requires (sizeof...(Types) == 2
+                  && __tuple_detail::each_constructible<false, tuple<Types...>, tuple<U1, U2>>::value)
+    explicit(!__tuple_detail::each_convertible<false, tuple<Types...>, tuple<U1, U2>>::value)
+    constexpr tuple(const pair<U1, U2>& u) : __elems_(in_place, u.first, u.second) {}
+    template<class U1, class U2>
+        requires (sizeof...(Types) == 2
+                  && __tuple_detail::each_constructible<true, tuple<Types...>, tuple<U1, U2>>::value)
+    explicit(!__tuple_detail::each_convertible<true, tuple<Types...>, tuple<U1, U2>>::value)
+    constexpr tuple(pair<U1, U2>&& u)
+        : __elems_(in_place, static_cast<U1&&>(u.first), static_cast<U2&&>(u.second)) {}
+
     tuple(const tuple&) = default;
     tuple(tuple&&) = default;
 

@@ -17,6 +17,6 @@ int main() {
     if (std::format("{:m}", std::vector<std::pair<int, char>>{{1, 'a'}, {2, 'b'}}) != "{1: 'a', 2: 'b'}") return 54;
     if (std::format("{} {}", std::pair{1, 2.5}, std::tuple{1, "text", 'c', true}) != "(1, 2.5) (1, \"text\", 'c', true)") return 55;
     if (std::format("{:m} {:n} {:>8}", std::pair{1, 2}, std::tuple{1, 2, 3}, std::tuple{4, 5}) != "1: 2 1, 2, 3   (4, 5)") return 56;
-    if (std::format("{}{}", std::tuple<>(), std::tuple{std::pair{1, std::string("x")}}) != "()((1, \"x\"))") return 57;
+    if (std::format("{}{}", std::tuple<>(), std::tuple{std::pair{1, std::string("x")}}) != "()(1, \"x\")") return 57;
     return 42;
 }

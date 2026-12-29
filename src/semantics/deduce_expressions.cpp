@@ -733,6 +733,12 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                         name_types_of_decltypes(ty, *d, st, scope, registry);
                     }
                     drop_cv_over_reference(ty, *d, st, scope, registry);
+                    // `subrange words(b, e);` whose guide waits for a round: no type yet.
+                    // (Nor has its capture, a member of the closure.)
+                    if (d->ast_node && d->ast_node->kind == NodeKind::VarDecl && d->owning_scope
+                        && (d->owning_scope->kind != ScopeKind::Class || (d->owning_scope->owning_decl
+                            && d->owning_scope->owning_decl->name.rfind("__lambda_", 0) == 0))
+                        && semantics::is_undeduced_class(*ty, d->owning_scope)) return nullptr;
                     // [dcl.fct]/5: a PARAMETER declared `T a[N]` /
                     // `T a[]` (directly or through an alias, `A10 a`)
                     // has type `T*`, and one declared with a function

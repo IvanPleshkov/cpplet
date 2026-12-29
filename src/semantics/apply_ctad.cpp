@@ -2006,6 +2006,9 @@ bool is_undeduced_class(const Node& type, const Scope* scope) {
             || t->kind == NodeKind::PointerType)
            && !t->children.empty() && t->children[0])
         t = t->children[0].get();
+    // A name made for an instance, `Four<int>`, is that class.
+    const Node* const leaf = t->kind == NodeKind::QualifiedName && !t->children.empty() ? t->children.back().get() : t;
+    if (leaf && leaf->kind == NodeKind::NameRef && leaf->text.find('<') != std::string_view::npos) return false;
     return names_undeduced_class(*t, scope);
 }
 

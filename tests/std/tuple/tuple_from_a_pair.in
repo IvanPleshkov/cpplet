@@ -1,0 +1,33 @@
+// [tuple.cnstr]/27-30: a tuple of two is made from a pair, explicitly when a member is made only explicitly; and
+// `std::tuple{pair}` is a tuple of the two members ([tuple.cnstr], the guide `tuple(pair<T1, T2>) -> tuple<T1, T2>`).
+#include <string>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+struct Ex { int v; explicit Ex(int k) : v(k) {} };
+struct Move { int v; explicit Move(int k) : v(k) {} Move(Move&& o) : v(o.v) { o.v = 0; } };
+using P = std::pair<int, std::string>;
+static_assert(std::is_same_v<decltype(std::tuple{P(1, "x")}), std::tuple<int, std::string>>);
+static_assert(std::is_same_v<decltype(std::tuple(P(1, "x"), 2)), std::tuple<P, int>>);
+static_assert(std::is_convertible_v<P, std::tuple<long, std::string>> && std::is_convertible_v<const P&, std::tuple<long, std::string>>);
+static_assert(std::is_constructible_v<std::tuple<Ex, std::string>, P> && !std::is_convertible_v<P, std::tuple<Ex, std::string>>);
+static_assert(!std::is_constructible_v<std::tuple<int>, std::pair<int, int>> && !std::is_constructible_v<std::tuple<int, int, int>, std::pair<int, int>>);
+static_assert(!std::is_constructible_v<std::tuple<int, int>, std::pair<int, void*>>);
+static_assert(std::is_constructible_v<std::tuple<P>, P>);
+int sum(std::tuple<int, int> t) { return std::get<0>(t) + std::get<1>(t); }
+int main() {
+    const P p(5, "q");
+    std::tuple<long, std::string> a{p}, b = P(6, "r");
+    if (std::get<0>(a) != 5 || std::get<1>(a) != "q" || std::get<0>(b) != 6 || std::get<1>(b) != "r" || p.second != "q") return 50;
+    std::pair<int, Move> m(1, Move(7));
+    std::tuple<int, Move> t(std::move(m));
+    if (std::get<1>(t).v != 7 || m.second.v != 0) return 51;
+    if (sum(std::pair(40, 2)) != 42) return 52;
+    std::tuple<Ex, std::string> e(p);
+    if (std::get<0>(e).v != 5) return 53;
+    std::tuple whole{p};
+    if (std::tuple_size_v<decltype(whole)> != 2 || std::get<1>(whole) != "q") return 54;
+    std::tuple<P> one(p);
+    if (std::get<0>(one).second != "q") return 55;
+    return 42;
+}
