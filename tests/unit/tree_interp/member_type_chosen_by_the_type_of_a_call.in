@@ -1,0 +1,68 @@
+// #3459 -- a member whose type is chosen by an alias of a `decltype`, `box<typename ap<Ref>::type> m;`, before the call
+// in that `decltype` has a type: it was `box<Ref*>`, of the primary template of `ap`, and the class was not made.
+#include <type_traits>
+template <class T> T&& dv() noexcept;
+template <class T> struct box { T v{}; T& operator*() { return v; } };
+template <class T> struct ap { using type = T*; };
+template <class T> struct ap<T&> { using type = T*; };
+template <class T> using ap_t = typename ap<T>::type;
+template <class T> constexpr bool is_ref = false;
+template <class T> constexpr bool is_ref<T&> = true;
+template <class T> struct List { T d = 42; T* begin() { return &d; } };
+template <class R> auto Begin(R& r) { return r.begin(); }
+struct BeginF { template <class R> constexpr auto operator()(R& r) const { return r.begin(); } };
+inline constexpr BeginF begin{};
+template <class R> using iter_t = decltype(begin(dv<R&>()));
+template <class R> using ref_t = decltype(*dv<iter_t<R>&>());
+
+// The size of the member.
+template <class R> struct A1 { using Ref = decltype(*Begin(dv<R&>())); box<typename ap<Ref>::type> m; };
+template <class R> struct A2 { using Ref = decltype(*Begin(dv<R&>())); box<ap_t<Ref>> m; };
+template <class R> struct A3 { using Ref = ref_t<R>; box<std::conditional_t<is_ref<Ref>, ap_t<Ref>, Ref>> m; };
+template <class R> struct A4 { using Ref = ref_t<R>; box<std::conditional_t<std::is_reference_v<Ref>, int*, char>> m; };
+template <class R> struct A5 { using Ref = ref_t<R>; typename ap<Ref>::type m; };
+template <class T> constexpr bool holds_a_pointer = sizeof(T::m) == sizeof(int*) && std::is_same_v<decltype(T::m), box<int*>>;
+
+// A reference to the member, in the class and in a class nested in it.
+template <class R> class View {
+    using Ref = ref_t<R>;
+    R& r_;
+    box<std::conditional_t<std::is_reference_v<Ref>, std::add_pointer_t<Ref>, Ref>> cache_;
+    class iterator {
+        View* parent_;
+    public:
+        explicit iterator(View& p) : parent_(&p) {}
+        Ref operator*() const {
+            auto& cache = parent_->cache_;
+            auto&& x = *parent_->r_.begin();
+            cache.v = &x;
+            return **cache;
+        }
+    };
+public:
+    View(R& r) : r_(r) {}
+    auto begin() { return iterator(*this); }
+};
+template <class R> struct Own {
+    using Ref = decltype(*Begin(dv<R&>()));
+    R* r_;
+    box<ap_t<Ref>> m;
+    int f() { auto& c = this->m; c.v = r_->begin(); return *c.v; }
+};
+
+int main() {
+    if (!holds_a_pointer<A1<List<int>>>) return 50;
+    if (!holds_a_pointer<A2<List<int>>>) return 51;
+    if (!holds_a_pointer<A3<List<int>>>) return 52;
+    if (!holds_a_pointer<A4<List<int>>>) return 53;
+    A5<List<int>> a{};
+    if (sizeof(a.m) != sizeof(int*) || a.m != nullptr) return 54;
+    List<int> l;
+    View<List<int>> v(l);
+    if (*v.begin() != 42) return 55;
+    *v.begin() = 7;
+    if (l.d != 7) return 56;
+    Own<List<int>> o{&l};
+    if (o.f() != 7) return 57;
+    return 42;
+}

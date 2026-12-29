@@ -365,6 +365,11 @@ bool args_are_concrete_at(const Node& subtree,
             }
         }
     }
+    // `If_t<__is_reference(Ref), int*, char>`: the name of a trait has no declaration and is not an unknown one.
+    if (subtree.kind == NodeKind::CallExpr && subtree.children.size() == 2 && subtree.children[0] && subtree.children[1]
+        && subtree.children[0]->kind == NodeKind::NameRef && !subtree.children[0]->resolved_decl
+        && !subtree.children[0]->is_dependent && subtree.children[0]->text.substr(0, 2) == "__")
+        return args_are_concrete_at(*subtree.children[1], unresolved_is_concrete, unpinned_ok, active_aliases);
     for (const auto& c : subtree.children) {
         if (c && !args_are_concrete_at(*c, unresolved_is_concrete, unpinned_ok, active_aliases)) {
             return false;

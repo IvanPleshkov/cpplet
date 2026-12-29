@@ -1533,7 +1533,12 @@ bool resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope,
     // #1122 — the inferred spelling may still name an alias template
     // (`remove_reference_t<vector<P>&>&&` from `std::move`). Reduce it
     // here, before the deduction rules read the shape.
-    reduce_inferred_alias_ids(inferred, st);
+    // `auto& c = p->m;` of the type `box<typename ap<Ref>::type>`: before the `decltype` that `Ref` is has a type,
+    // no specialization of `ap` is chosen, and the name stays as it is written.
+    const long guesses = undecided_alias_pick_count();
+    NodePtr reduced = deep_copy(*inferred);
+    reduce_inferred_alias_ids(reduced, st);
+    if (undecided_alias_pick_count() == guesses) inferred = std::move(reduced);
     // #577 — an inferred type that still contains an `auto` anchor is
     // a non-answer (e.g. the initializer calls a function whose own
     // return type hasn't been deduced yet). Splicing it would swap
