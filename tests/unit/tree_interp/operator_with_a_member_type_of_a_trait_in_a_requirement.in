@@ -1,0 +1,44 @@
+// `requires(I i, long n) { i += n; }` was false, silently, where the parameter of `operator+=` is
+// `difference_type`, the member `typename traits<Iterator>::difference_type` and `Iterator` is a nested class.
+template <class I> struct traits { using difference_type = typename I::difference_type; using place = typename I::place; };
+template <class T> struct traits<T*> { using difference_type = long; using place = T*; };
+template <class I> struct Rev {
+    using difference_type = typename traits<I>::difference_type;
+    using place = typename traits<I>::place;
+    I cur;
+    Rev& operator+=(difference_type n) { cur -= n; return *this; }
+    Rev operator+(difference_type n) const { return {cur - n}; }
+    int operator[](difference_type n) const { return *(cur - n - 1); }
+    bool operator<(place p) const { return *cur < *p; }
+};
+template <class V> struct View {
+    template <bool C> struct Iter {
+        using difference_type = typename traits<V>::difference_type;
+        using place = const int*;
+        int* p;
+        Iter& operator-=(difference_type n) { p -= n; return *this; }
+        Iter operator-(difference_type n) const { return {p - n}; }
+        int operator*() const { return *p; }
+    };
+    struct It { using difference_type = int; using place = int*; int* p; It& operator-=(int n) { p -= n; return *this; } It operator-(int n) const { return {p - n}; } int operator*() const { return *p; } };
+};
+struct No {};
+template <class I, class D> concept Adds = requires(I i, const D n) { i += n; };
+template <class I, class D> concept Jumps = requires(const I i, const D n) { i + n; i[n]; };
+template <class I, class D> concept Less = requires(const I i, D n) { i < n; };
+using A = Rev<View<int*>::Iter<false>>;
+using B = Rev<View<int*>::It>;
+static_assert(Adds<A, long> && Adds<B, long> && Adds<Rev<int*>, long> && Adds<A, char>);
+static_assert(Jumps<A, long> && Jumps<B, int> && Jumps<Rev<int*>, unsigned char>);
+static_assert(!Adds<A, No> && !Adds<B, int*> && !Jumps<A, No> && !Jumps<B, const char*>);
+static_assert(Less<A, int*> && Less<A, const int*> && Less<B, int*> && !Less<B, const int*> && !Less<B, char*> && !Less<A, long>);
+
+template <class I> requires Adds<I, long> int step(I i) { i += 1; return i[0]; }
+template <class I> int step(I) { return -1; }
+int main() {
+    int a[3] = {4, 5, 6};
+    if (step(A{{a + 3}}) != 5 || step(B{{a + 3}}) != 5 || step(Rev<int*>{a + 3}) != 5) return 50;
+    if (step(No{}) != -1) return 51;
+    if (!(A{{a}} < &a[1]) || B{{a + 1}} < &a[0]) return 52;
+    return 42;
+}

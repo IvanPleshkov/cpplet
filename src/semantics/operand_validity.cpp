@@ -708,15 +708,26 @@ private:
         return true;
     }
 
+    static bool holds_no_name(const Node& type) {
+        return type.kind == NodeKind::BuiltinType
+            || ((type.kind == NodeKind::PointerType || type.kind == NodeKind::QualifiedType) && type.children.size() == 1
+                && type.children[0] && holds_no_name(*type.children[0]));
+    }
+
     // The type `written` with the class or enumeration behind its aliases by its own name, bound:
     // `V::in` of `struct V { struct in0 {}; using in = in0; }` leads to a name of the scope of `V`.
+    // And a scalar type that holds no name, `long` for `difference_type`: a name is found in its own scope only.
     static NodePtr with_bound_name(const Node& written, const TypeView& v) {
-        if (!v.named || !v.core || (v.core->kind != NodeKind::NameRef && v.core->kind != NodeKind::QualifiedName))
+        const bool scalar = v.core && (v.kind == Kind::Arithmetic || v.kind == Kind::Pointer) && holds_no_name(*v.core);
+        if (!scalar && (!v.named || !v.core
+                        || (v.core->kind != NodeKind::NameRef && v.core->kind != NodeKind::QualifiedName)))
             return deep_copy(written);
-        auto type = std::make_unique<Node>();
-        type->kind = NodeKind::NameRef;
-        type->text = v.named->name;
-        type->resolved_decl = const_cast<Declaration*>(v.named);
+        NodePtr type = scalar ? deep_copy(*v.core) : std::make_unique<Node>();
+        if (!scalar) {
+            type->kind = NodeKind::NameRef;
+            type->text = v.named->name;
+            type->resolved_decl = const_cast<Declaration*>(v.named);
+        }
         const auto wrap = [&](NodeKind kind) -> Node& {
             auto outer = std::make_unique<Node>();
             outer->kind = kind;
