@@ -1,0 +1,60 @@
+// `J a;` where J has the constructors of its base (`using variant::variant;`) and one of its own: the base's default
+// constructor runs. The class was given that constructor twice, so none was called and the alternative was unknown.
+#include <map>
+#include <optional>
+#include <string>
+#include <variant>
+#include <vector>
+
+struct Json;
+using Array = std::vector<Json>;
+using Object = std::map<std::string, Json>;
+struct Json : std::variant<std::nullptr_t, bool, double, std::string, Array, Object> {
+    using variant::variant;
+    Json(int value) : variant(static_cast<double>(value)) {}
+    Json(const char* text) : variant(std::string(text)) {}
+};
+
+struct Limit : std::optional<double> {
+    using optional::optional;
+    Limit(const char* text) : optional(text[0] == '-' ? -1.0 : 1.0) {}
+};
+
+struct Both : std::variant<int, double> {
+    using std::variant<int, double>::variant;
+    Both(const char*) : std::variant<int, double>(2.5) {}
+    int own = 7;
+};
+
+int main() {
+    Json none;
+    if (none.index() != 0) return 50;
+    Json number = 3;
+    if (number.index() != 2 || std::get<double>(number) != 3) return 51;
+    Json text = "abc";
+    if (text.index() != 3 || std::get<std::string>(text) != "abc") return 52;
+
+    Object object;
+    object["a"] = 5;
+    if (object["b"].index() != 0 || object["a"].index() != 2) return 53;
+    Json list = Array{1, nullptr, Array{}, "x"};
+    const Array& items = std::get<Array>(list);
+    if (items.size() != 4 || items[0].index() != 2 || items[1].index() != 0 || items[2].index() != 4) return 54;
+    if (std::get<std::string>(items[3]) != "x") return 55;
+
+    Limit open;
+    if (open.has_value()) return 56;
+    Limit low("-");
+    if (!low || *low != -1) return 57;
+    Limit half(0.5);
+    if (*half != 0.5) return 58;
+
+    Both both;
+    if (both.index() != 0 || std::get<int>(both) != 0 || both.own != 7) return 59;
+    Both* made = new Both();
+    if (made->index() != 0 || made->own != 7) return 60;
+    delete made;
+    Both many[2];
+    if (many[1].index() != 0 || many[1].own != 7) return 61;
+    return 42;
+}

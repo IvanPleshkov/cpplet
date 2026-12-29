@@ -6585,7 +6585,7 @@ void Lowerer::synthesize_implicit_constructors() {
         }
 
         // ---- scan own special members ------------------------------
-        bool has_any_ctor = false, has_copy = false, has_move = false;
+        bool has_any_ctor = false, has_default = false, has_copy = false, has_move = false;
         bool has_own_dtor = false;
         bool has_copy_assign = false, has_move_assign = false;
         // #2075 — the same three questions asked of the USER-declared
@@ -6639,6 +6639,7 @@ void Lowerer::synthesize_implicit_constructors() {
             const bool defaulted_no_body =
                 callable_select::is_explicitly_defaulted(m) && !m->body;
             if (user_params == 0) {
+                has_default = true;
                 if (defaulted_no_body) fill_default = m;
                 continue;
             }
@@ -7675,7 +7676,8 @@ void Lowerer::synthesize_implicit_constructors() {
             delete_special(new_ctor_fn(false, false), NodeKind::CtorDecl,
                            "a closure type with captures has no default "
                            "constructor");
-        } else if (const Declaration* inherited = nullptr; !has_any_ctor || inherits_default(inherited)) {
+        } else if (const Declaration* inherited = nullptr; !has_any_ctor
+                   || (!has_default && inherits_default(inherited))) {   // not again where an earlier run made it
             if (std::string why = inaccessible_member_default(); !why.empty()) {
                 mark_deleted(new_ctor_fn(false, false), why);   // #2956
             } else {
