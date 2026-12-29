@@ -1,0 +1,46 @@
+// `requires(T t) { U::f(t); }` was true for every `T` when `U` is written with a qualifier, `n::A` or `A::In`, silently.
+struct No {};
+namespace n {
+    struct A {
+        static int f(double) { return 1; }
+        template <class Q> static int g(Q*) { return 1; }
+        struct In { static int f(double) { return 1; } };
+    };
+    struct Heir : A {};
+    template <class V> struct Box {
+        static int f(V) { return 1; }
+        struct In { static int f(V*) { return 1; } };
+    };
+    struct None {};
+}
+namespace alias = n;
+using Named = n::A::In;
+
+template <class U, class T> concept Calls = requires(T t) { U::f(t); };
+template <class U, class T> concept CallsTemplate = requires(T t) { U::g(t); };
+template <class U, class T> auto behind(T t) -> decltype(U::f(t)) { return 3; }
+template <class U> int behind(...) { return 4; }
+template <class U, class T, class = void> constexpr bool has = false;
+template <class U, class T> constexpr bool has<U, T, decltype((void)U::f(T{}))> = true;
+
+static_assert(Calls<n::A, int> && !Calls<n::A, No>);
+static_assert(Calls<n::A::In, int> && !Calls<n::A::In, No>);
+static_assert(Calls<::n::A, int> && !Calls<::n::A, No>);
+static_assert(Calls<alias::A, int> && !Calls<alias::A, No>);
+static_assert(Calls<Named, int> && !Calls<Named, No>);
+static_assert(Calls<n::Heir, int> && !Calls<n::Heir, No>);
+static_assert(Calls<n::Box<int>, int> && !Calls<n::Box<No>, int> && Calls<n::Box<No>, No>);
+static_assert(Calls<n::Box<int>::In, int*> && !Calls<n::Box<int>::In, int>);
+static_assert(!Calls<n::None, int>);
+static_assert(CallsTemplate<n::A, int*> && !CallsTemplate<n::A, int>);
+static_assert(has<n::A, int> && !has<n::A, No>);
+
+template <class U, class T> requires Calls<U, T> int pick(T) { return 1; }
+template <class U, class T> int pick(T) { return 2; }
+
+int main() {
+    if (pick<n::A>(1) != 1 || pick<n::A>(No{}) != 2) return 50;
+    if (pick<n::A::In>(1) != 1 || pick<n::A::In>(No{}) != 2) return 51;
+    if (behind<n::A>(1) != 3 || behind<n::A>(No{}) != 4) return 52;
+    return 42;
+}

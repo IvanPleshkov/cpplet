@@ -1183,7 +1183,7 @@ namespace {
 // A function of the compiler is declared nowhere, and of another compiler there may be some that this one does not know.
 bool may_name_builtin_function(std::string_view name) {
     for (const std::string_view prefix : {"__builtin_", "__cpplet_", "__is_", "__has_", "__sync_", "__atomic_", "__c11_",
-                                          "__reference_", "__lambda_"})
+                                          "__reference_", "__lambda_", "__alignof", "__typeof", "__real", "__imag", "__extension__"})
         if (name.substr(0, prefix.size()) == prefix) return true;
     return false;
 }
@@ -2029,6 +2029,12 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
         Node* h = stamped.get();
         if (h->kind == NodeKind::TemplateId) h = h->children[0].get();
         h->ordinary_lookup_scope = definition_scope;
+    }
+    // `U::f(t)` with `n::A` for `U` is `(n::A)::f(t)`.
+    if (head->kind == NodeKind::QualifiedName && !head->children.empty() && head->children[0]
+        && head->children[0]->kind == NodeKind::QualifiedName) {
+        stamped = deep_copy(*call.children[0]);
+        ast_helpers::flatten_qualified_names(*stamped);
     }
     const Node& callee = stamped ? *stamped : *call.children[0];
     if (callee.is_dependent || tree_has_dependent_name_ref(call)) return false;

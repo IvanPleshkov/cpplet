@@ -1,0 +1,11 @@
+// `__alignof__`, `__real__` and `__extension__` are no functions that somebody has to declare.
+template <class T> concept Aligned = requires(T t) { __alignof__(t); };
+template <class T> concept Real = requires(T t) { __real__(t); };
+template <class T> concept Extended = requires(T t) { __extension__ __alignof__(t); };
+template <class T> int f(T) requires Aligned<T> { return 1; }
+int f(...) { return 2; }
+int main() {
+    if (!Aligned<int> || !Real<double> || !Extended<char>) return 50;
+    if (f(3) != 1) return 51;
+    return 42;
+}
