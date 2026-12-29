@@ -1,0 +1,38 @@
+// `F f;` in `template <class F> struct H` beside `using F = int(int);`: the parameter hides the alias, and `f` is a data
+// member. It was read as a member function `int f(int)`, and the call of it refused.
+using F = int(int);
+#include <functional>
+#include <vector>
+
+struct Sum { int operator()(int a, int b) const { return a + b; } };
+int twice(int x) { return 2 * x; }
+
+template <class F> struct Hold { F f; int call() { return f(40, 2); } };
+template <class R, class F, class... A> struct Holder {
+    F f;
+    Holder(F x) : f(x) {}
+    struct Inner { F g; };
+    R call(A... a) { return Inner{f}.g(a...); }
+};
+template <class T> struct Declares { F f; };            // here it is a function
+template <class T> int Declares<T>::f(int x) { return x + sizeof(T); }
+
+struct Events {
+    std::vector<std::function<F>> all;
+    void on(F f) { all.push_back(f); }
+    int fire(int k) { int s = 0; for (auto& f : all) s += f(k); return s; }
+};
+
+int main() {
+    if (Hold<Sum>{}.call() != 42) return 50;
+    auto l = [](int a, int b, int c) { return a * b + c; };
+    if (Holder<int, decltype(l), int, int, int>(l).call(4, 10, 2) != 42) return 51;
+    if (Declares<char>{}.f(41) != 42) return 52;
+    std::function<int(F*, int)> q = [](F* f, int k) { return f(k) * 2; };
+    if (q(twice, 10) != 40) return 53;
+    Events e;
+    e.on(twice);
+    e.on([](int k) { return k + 1; });
+    if (e.fire(3) != 10) return 54;
+    return 42;
+}

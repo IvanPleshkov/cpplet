@@ -815,12 +815,18 @@ bool names_local_hidden_from(const Node& operand, SymbolTable& st,
                 && (found->owning_scope->kind == ScopeKind::Global
                     || found->owning_scope->kind == ScopeKind::Namespace)) return true;
             // `reverse_iterator<decltype(t.end())>` for a variable `t` of `main`, asked inside a member function that
-            // has a `t` of its own. The variable of a template is another one in each instance: there the name decides.
+            // has a `t` of its own. The variable of a template is another one in each instance: there the name decides, as it
+            // does where the pattern's variable is found for that of an instance, `v` in `requires(T& t) { v(t); }`.
             const auto function_around = [](const Scope* s) {
                 while (s && s->kind != ScopeKind::Function) s = s->parent;
                 return s;
             };
-            if (found && found != pin && found->kind == DeclKind::Variable && !scope_inside_template(pin->owning_scope)) {
+            const auto copy_of = [](const Node* a, const Node* b) {
+                return a && b && a->start_loc.offset == b->start_loc.offset && a->start_loc.line == b->start_loc.line
+                    && a->start_loc.column == b->start_loc.column;
+            };
+            if (found && found != pin && found->kind == DeclKind::Variable && !scope_inside_template(pin->owning_scope)
+                && !copy_of(found->ast_node, pin->ast_node)) {
                 const Scope* const other = function_around(found->owning_scope);
                 if (other && other != function_around(pin->owning_scope)) return true;
             }
