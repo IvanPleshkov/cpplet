@@ -1,0 +1,97 @@
+// `template <class T, class = enable_if_t<!small<T>>> A(T t) : k(1) {}` keeps its head
+// raw until the expressions are folded. The `=` in that head was taken for the start of
+// a member's initializer, and the member behind the body, `A(A&& o)`, for a call in it:
+// the class lost its move constructor, silently.
+template <bool B, class T = void> struct enable_if {};
+template <class T> struct enable_if<true, T> { using type = T; };
+template <bool B, class T = void> using enable_if_t = typename enable_if<B, T>::type;
+template <class T> inline constexpr bool small = sizeof(T) <= 4;
+
+struct Any {
+    int k = 0;
+    Any() = default;
+    template <class T, class = enable_if_t<!__is_same(T, Any)>> Any(T) : k(1) {}
+    Any(Any&& o) noexcept : k(o.k + 2) { o.k = 0; }
+};
+
+struct Copied {
+    int k = 0;
+    Copied() = default;
+    template <class T, enable_if_t<!small<T>, int> = 0> Copied(T) : k(1) {}
+    Copied(const Copied&) : k(4) {}
+    Copied& operator=(Copied&& o) { k = o.k + 1; return *this; }
+    Copied& operator=(const Copied& o) { k = o.k + 2; return *this; }
+};
+
+struct Pointers {
+    int k = 0;
+    template <class T, class = enable_if_t<!small<T>>> Pointers(T) : k(1) {}
+    explicit Pointers(Pointers* o) : k(o->k + 5) {}
+    template <class U> Pointers(U* a, U& b) : k(*a * b) {}
+};
+
+template <class Q> struct Tried {
+    int k = 0;
+    template <class T, class = enable_if_t<!small<T>>> Tried(T) : k(1) {}
+    Tried(Tried&&) noexcept(sizeof(Q) == 4) : k(3) {}
+    Tried(Tried&) try : k(6) {} catch (...) {}
+};
+
+// Members that are read already stand between the head and the constructor.
+struct Several {
+    int k;
+    template <class T, class = enable_if_t<!small<T>>> Several(T) : k(1) {}
+    Several(const Several& o) : k(o.k + 10) {}
+    Several(Several&& o) : k(o.k + 20) { o.k = 0; }
+    Several(int a, int b) : k(a * b) {}
+    operator bool() const { return k; }
+    template <class T, enable_if_t<!small<T> && sizeof(T) >= 8, int> = 0> explicit operator T() const { return T(k) / 2; }
+};
+
+int gone = 0;
+struct Members {
+    int k = 0;
+    template <class T, class = enable_if_t<!small<T>>> void f(T) { k = 7; }
+    ~Members() { gone = k; }
+};
+
+// The block of a lambda ends no member: its initializer goes on.
+int two(int a) { return a * 2; }
+struct Initialized {
+    int k = [](int a) { return a + 1; }(two(3));
+    int m = [] { return 4; }() + two(2);
+    int q{two(5)};
+    int r = two(1);
+};
+
+int main() {
+    Any a = 5;
+    if (a.k != 1) return 50;
+    Any b(static_cast<Any&&>(a));
+    if (b.k != 3 || a.k != 0) return 51;
+
+    Copied c(5.0), d, e;
+    d = c;
+    e = static_cast<Copied&&>(c);
+    if (c.k != 1 || d.k != 3 || e.k != 2) return 52;
+    Copied f(c);
+    if (f.k != 4) return 53;
+
+    Pointers p(5.0), q(&p);
+    int x = 4, y = 3;
+    Pointers r(&x, y);
+    if (p.k != 1 || q.k != 6 || r.k != 12) return 54;
+
+    Tried<int> t(5.0), u(static_cast<Tried<int>&&>(t)), v(t);
+    if (t.k != 1 || u.k != 3 || v.k != 6) return 55;
+
+    { Members m; m.f(5.0); }
+    if (gone != 7) return 56;
+
+    Initialized i;
+    if (i.k != 7 || i.m != 8 || i.q != 10 || i.r != 2) return 57;
+
+    Several s(5.0), copied(s), moved(static_cast<Several&&>(s));
+    if (copied.k != 11 || moved.k != 21 || s.k != 0 || static_cast<double>(copied) != 5.5) return 58;
+    return 42;
+}

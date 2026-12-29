@@ -4386,6 +4386,22 @@ inline bool comma_item_proves_expression(const Node& p, std::size_t i) {
     }
 }
 
+// Is `n` in a class body the body of a function that `next`, the next member, follows, or a member that is read already?
+inline bool ends_a_member_body(const Node& n, const Node* next) {
+    switch (n.kind) {
+        case NodeKind::CtorDecl: case NodeKind::CtorDef: case NodeKind::DtorDecl: case NodeKind::DtorDef: case NodeKind::FuncDecl:
+        case NodeKind::FuncDef: case NodeKind::FieldDecl: case NodeKind::BitFieldDecl: case NodeKind::TemplateDecl:
+        case NodeKind::UsingDecl: case NodeKind::UsingAliasDecl: case NodeKind::TypedefDecl: case NodeKind::StaticAssertDecl:
+            return true;
+        default: break;
+    }
+    if ((n.kind != NodeKind::Block && n.kind != NodeKind::TryStmt) || !next || next == &n) return false;
+    return is_punct(next, PunctuatorId::Tilde)
+        || (next->kind != NodeKind::TokenPunct && next->kind != NodeKind::ParenGroup
+            && next->kind != NodeKind::ParenExpr && next->kind != NodeKind::BracketGroup
+            && next->kind != NodeKind::InitList);
+}
+
 // Is the slot at `i` of a CLASS body inside a member's initializer —
 // after the `=` of a default member initializer or a static member's
 // initializer, in a bit-field width, or in a template argument list —
@@ -4412,6 +4428,7 @@ inline bool in_class_member_initializer(const Node& p, std::size_t i) {
     bool in_class_init = false;
     int angle = 0;
     bool comma_pending = false;
+    const Node* next = peek(p, i);
     for (std::size_t k = i; k > 0; --k) {
         const Node* prev = peek(p, k, -1);
         if (!prev) continue;
@@ -4419,6 +4436,11 @@ inline bool in_class_member_initializer(const Node& p, std::size_t i) {
             in_class_init = in_class_init || !comma_pending;
             break;
         }
+        // `template <class T, class = E<!B<T>>> A(T t) {} A(A&& o) {}`: the
+        // body of a member whose template head is still raw, not the block
+        // of a lambda, behind which its expression goes on.
+        if (ends_a_member_body(*prev, next)) break;
+        next = prev;
         // A bit-field width is an expression too: the first declarator's
         // (`int a : N`, a type before the name) or a later one's (`int
         // a : 3, b : N`, a `,` before it). Past a top-level comma the slot
