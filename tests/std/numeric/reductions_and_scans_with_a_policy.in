@@ -1,0 +1,46 @@
+// [numeric.ops]: the reductions and the scans with an execution policy. Half of the overloads were missing:
+// `std::reduce(std::execution::par, first, last)` was refused.
+#include <execution>
+#include <functional>
+#include <numeric>
+#include <string>
+#include <vector>
+
+int main() {
+    using std::execution::par;
+    using V = std::vector<int>;
+    const V v{1, 2, 3, 4};
+    if (std::reduce(par, v.begin(), v.end()) != 10) return 50;
+    if (std::reduce(std::execution::seq, v.begin(), v.end(), 5) != 15) return 51;
+    if (std::reduce(std::execution::par_unseq, v.begin(), v.end(), 2, std::multiplies<>()) != 48) return 52;
+    if (std::transform_reduce(par, v.begin(), v.end(), v.begin(), 0) != 30) return 53;
+    if (std::transform_reduce(par, v.begin(), v.end(), v.begin(), 1, std::multiplies<>(), std::plus<>()) != 384) return 54;
+    if (std::transform_reduce(par, v.begin(), v.end(), 0, std::plus<>(), [](int x) { return x * x; }) != 30) return 55;
+    V d(4);
+    if (std::adjacent_difference(par, v.begin(), v.end(), d.begin()) != d.end() || d != V{1, 1, 1, 1}) return 56;
+    std::adjacent_difference(par, v.begin(), v.end(), d.begin(), std::plus<>());
+    if (d != V{1, 3, 5, 7}) return 57;
+    std::exclusive_scan(par, v.begin(), v.end(), d.begin(), 10);
+    if (d != V{10, 11, 13, 16}) return 58;
+    std::exclusive_scan(par, v.begin(), v.end(), d.begin(), 1, std::multiplies<>());
+    if (d != V{1, 1, 2, 6}) return 59;
+    std::inclusive_scan(par, v.begin(), v.end(), d.begin());
+    if (d != V{1, 3, 6, 10}) return 60;
+    std::inclusive_scan(par, v.begin(), v.end(), d.begin(), std::multiplies<>());
+    if (d != V{1, 2, 6, 24}) return 61;
+    std::inclusive_scan(par, v.begin(), v.end(), d.begin(), std::plus<>(), 100);
+    if (d != V{101, 103, 106, 110}) return 62;
+    const auto twice = [](int x) { return 2 * x; };
+    std::transform_exclusive_scan(par, v.begin(), v.end(), d.begin(), 1, std::plus<>(), twice);
+    if (d != V{1, 3, 7, 13}) return 63;
+    std::transform_inclusive_scan(par, v.begin(), v.end(), d.begin(), std::plus<>(), twice);
+    if (d != V{2, 6, 12, 20}) return 64;
+    std::transform_inclusive_scan(par, v.begin(), v.end(), d.begin(), std::plus<>(), twice, 1);
+    if (d != V{3, 7, 13, 21}) return 65;
+    // The calls without a policy keep their meaning.
+    if (std::transform_reduce(v.begin(), v.end(), v.begin(), 1, std::plus<>(), std::multiplies<>()) != 31) return 66;
+    if (std::transform_reduce(v.begin(), v.end(), 1, std::plus<>(), twice) != 21) return 67;
+    const std::vector<std::string> s{"a", "b", "c"};
+    if (std::reduce(par, s.begin(), s.end(), std::string("-")) != "-abc") return 68;
+    return 42;
+}
