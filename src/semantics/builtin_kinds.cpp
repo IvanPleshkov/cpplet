@@ -9,6 +9,7 @@
 
 #include "parser/literal_value.h"
 #include "semantics/ast_helpers.h"
+#include "semantics/ast_layout.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -776,9 +777,11 @@ std::int64_t builtin_sizeof_or_alignof(const Node& n, const TargetInfo& ti) {
     if ((n.kind != NodeKind::SizeofExpr && n.kind != NodeKind::SizeofType)
         || n.children.size() != 1 || !n.children[0])
         return -1;
-    return n.keyword_id == KeywordId::Alignof
-               ? builtin_alignof(*n.children[0], ti)
-               : builtin_sizeof(*n.children[0], ti);
+    if (n.keyword_id != KeywordId::Alignof) return builtin_sizeof(*n.children[0], ti);
+    const Node* element = n.children[0].get();
+    while (element && (element->kind == NodeKind::QualifiedType || element->kind == NodeKind::ReferenceType
+                       || element->kind == NodeKind::ArrayType)) element = element->children.empty() ? nullptr : element->children[0].get();
+    return asked_alignment(n, element ? builtin_sizeof(*element, ti) : -1, builtin_alignof(*n.children[0], ti));
 }
 
 bool is_floating_type_keyword(KeywordId k) {

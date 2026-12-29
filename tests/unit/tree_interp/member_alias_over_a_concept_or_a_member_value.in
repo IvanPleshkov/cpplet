@@ -1,0 +1,36 @@
+// #3451 -- a member type named through a specialization that a concept-id or the value of a member of another
+// class chooses, and `decltype((a))` in an init-capture of a lambda in a template.
+template <class A, class B> constexpr int Same = 0;
+template <class A> constexpr int Same<A, A> = 1;
+template <class A, class B> struct Is { static constexpr int v = 2; };
+template <class A> struct Is<A, A> { static constexpr int v = 3; };
+
+template <bool B, class T, class F> struct If { using type = T; };
+template <class T, class F> struct If<false, T, F> {};
+template <class T> concept Ptr = requires (T t) { *t; };
+template <class T, class U = typename If<Ptr<T>, int, long>::type> struct S0 { using t = char; };
+template <class T> struct S1 { using t = typename If<Ptr<T>, int, long>::type; };
+struct C {};
+
+// The argument of an `auto` parameter is the value of a member of a class template.
+template <class T> struct Id { static constexpr int v = sizeof(T); };
+struct D { static constexpr int v = 4; };
+template <auto N> struct S2 { using t = char; };
+template <> struct S2<D::v> { using t = long; };
+
+// The initializer names the `a` around the lambda, not the copy that the lambda holds.
+template <class T> struct K {
+    int g() { return [=](auto&& a) { return [a, v = Same<decltype((a)), const int&>] { return v; }(); }(1); }
+    int h() { return [](auto&& a) { return [a, v = Same<decltype((a)), int&>] { return v; }(); }(1); }
+};
+
+int main() {
+    if (Is<typename S0<C*>::t, char>::v != 3) return 50;
+    if (Is<typename S1<C*>::t, int>::v != 3) return 51;
+    if (Is<typename S1<C*>::t, long>::v != 2) return 52;
+    if (Same<typename S2<Id<char[4]>::v>::t, long> != 1) return 53;
+    if (Same<typename S2<Id<char>::v>::t, char> != 1) return 54;
+    if (K<int>().g() != 0) return 55;
+    if (K<int>().h() != 1) return 56;
+    return 42;
+}

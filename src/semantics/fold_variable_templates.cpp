@@ -1997,6 +1997,7 @@ void evaluate_arg_copies(
     for (int round = 0;; ++round) {
         const long round_cuts = maps.bound_cuts;
         ++maps.evaluating_pick_args;   // #2058 (round 4, G1)
+        if (maps.st) fold_concept_id_args(holder, *maps.st);   // `If<Ptr<C>, int, long>::type`, behind a member alias
         fold_intrinsics(holder, *maps.st);
         maps.next_arg_list = &holder;     // the holder binds `params`
         maps.next_arg_params = params;
@@ -2300,8 +2301,8 @@ bool expose_values_behind_aliases(NodePtr& slot, SymbolTable& st, int depth = 0)
     return changed;
 }
 
-// Is there a call of a function in a template argument in `t`? `S<Fixed("a")>` has the object itself. With `valued`
-// an argument that has a value does not count: `S<E(f())>` keeps the cast as it is written.
+// Is there a call of a function in a template argument in `t`, or in the bound of an array type? `S<Fixed("a")>` has the
+// object itself. With `valued` an argument that has a value does not count: `S<E(f())>` keeps the cast as it is written.
 bool calls_function_in_argument(const Node& t, bool in_argument, const target::TargetInfo* valued) {
     if (t.kind == NodeKind::DecltypeExpr || t.kind == NodeKind::SizeofExpr || t.kind == NodeKind::LambdaExpr) return false;
     if (in_argument && t.kind == NodeKind::CallExpr && !t.children.empty() && t.children[0]) {
@@ -2316,7 +2317,8 @@ bool calls_function_in_argument(const Node& t, bool in_argument, const target::T
         if (callee->kind != NodeKind::BuiltinType && !intrinsic && !(d && d->kind == DeclKind::Type)) return true;
     }
     return std::any_of(t.children.begin(), t.children.end(), [&](const NodePtr& c) {
-        const bool argument = t.kind == NodeKind::TemplateArgList;
+        const bool argument = t.kind == NodeKind::TemplateArgList
+            || (t.kind == NodeKind::ArrayType && t.children.size() == 2 && &c == &t.children[1]);
         return c && !(argument && valued && nttp_value(*c, *valued))
             && calls_function_in_argument(*c, in_argument || argument, valued);
     });
@@ -6848,6 +6850,8 @@ bool has_unresolved_decltype_argument(const Node& n, SymbolTable* st,
     return false;
 }
 
+}  // namespace
+
 // #2760 — `n` mentions `decltype(v)` / `decltype((v))` of a variable
 // whose declared type is still the bare name of a class template
 // (`B b(3);` before `apply_ctad` rewrites the slot into `B<int>`), also
@@ -6875,6 +6879,8 @@ bool mentions_pending_ctad_decltype(const Node& n) {
         if (child && mentions_pending_ctad_decltype(*child)) return true;
     return false;
 }
+
+namespace {
 
 // `cls` in `n` with no argument list after it: the injected-class-name.
 bool names_class_without_arguments(const Node& n, std::string_view cls) {
@@ -7716,6 +7722,18 @@ bool is_explicit_specialization(const Node* tdecl) {
         && tdecl->children[0]->children.empty();
 }
 
+// Is one of the arguments a value that nobody has computed yet?
+bool value_argument_has_no_value(const Node& args, const Node& primary_tdecl, SymbolTable& st) {
+    const Node* const params = primary_tdecl.children.empty() ? nullptr : primary_tdecl.children[0].get();
+    for (std::size_t i = 0; params && !params->children.empty() && i < args.children.size(); ++i) {
+        const Node* const param = params->children[std::min(i, params->children.size() - 1)].get();
+        const Node* const arg = args.children[i].get();
+        if (arg && param && param->kind == NodeKind::TemplateNonTypeParam && !param->children.empty() && param->children[0]
+            && !any_dependent_name_ref(*arg) && argument_awaits_the_backend(*arg, *param->children[0], st)) return true;
+    }
+    return false;
+}
+
 // #2791 — the one object of the specialisation `tid` (concrete
 // arguments) of the object-naming variable template `primary_tdecl`,
 // declared at namespace scope next to the primary under the name
@@ -8395,6 +8413,11 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
                 || (address && ty_sub.tree->kind != NodeKind::ReferenceType))) {
             // A static member of a class template: its instance has the object.
             if (primary && is_member_of_class_pattern(*primary)) return nullptr;
+            // `v<k>` with `constexpr int k = f("b");` is the object `v<2>`: the id stays until the backend has the value.
+            if (value_argument_has_no_value(*use_tid->children[1], *primary_tdecl, *maps.st)) {
+                ++g_arguments_without_a_type;
+                return nullptr;
+            }
             NodePtr obj_init;
             if (init) {
                 SubstitutionResult init_sub =
@@ -10048,6 +10071,7 @@ namespace {
 bool nested_nttp_arg_wants_evaluation(const Node& arg,
                                       const target::TargetInfo& ti, int depth) {
     if (depth > 8 || arg.kind == NodeKind::DecltypeExpr) return false;
+    if (array_bound_wants_evaluation(arg, ti)) return true;   // `char[g(7)]`
     if (arg.kind == NodeKind::TemplateId) {
         if (const Node* tdecl = class_template_decl_of(arg)) {
             const Node& args = *arg.children[1];
@@ -10295,10 +10319,13 @@ bool pick_specialization_evaluating_args(
             }
         }
         if (wants) continue;
-        wants = nttp_arg_wants_evaluation(*requested[i], params, i, st.target_info());
+        wants = nttp_arg_wants_evaluation(*requested[i], params, i, st.target_info())
+            || auto_argument_wants_evaluation(*requested[i], params, i, st.target_info());
         // The match has compared the value of `sizeof(W)` and of a call.
         if (wants) {
-            if (NodePtr value = fold_template_arg(*requested[i], st)) {
+            NodePtr value = fold_template_arg(*requested[i], st);
+            if (!value) value = fold_concept_id_argument(*requested[i], st);   // `If<Ptr<C>, int, long>`
+            if (value) {
                 requested[i] = value.get();
                 reduced.push_back(std::move(value));
                 wants = false;

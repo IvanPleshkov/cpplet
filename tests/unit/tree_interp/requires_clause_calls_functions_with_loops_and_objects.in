@@ -1,0 +1,235 @@
+// #3449: a requires-clause calls a constexpr function with loops, arrays and objects of classes: its value decides.
+// `eq` holds where the clause has the value that g++ and clang++ give, `ne` where it has another.
+#include <string_view>
+#include <compare>
+constexpr std::size_t count(std::string_view s, char c) { std::size_t n = 0; for (char x : s) if (x == c) ++n; return n; }
+constexpr bool is_vowel(char c) { switch (c) { case 'a': case 'e': case 'i': case 'o': case 'u': return true; default: return false; } }
+constexpr int vowels(std::string_view s) { int n = 0; for (std::size_t i = 0; i < s.size(); i++) n += is_vowel(s[i]); return n; }
+constexpr int index_of(const char* s, char c) { int i = 0; while (*s) { if (*s++ == c) return i; ++i; } return -1; }
+struct Acc { int total = 0; int n = 0; constexpr void add(int x) { total += x; ++n; } constexpr int mean() const { return n ? total / n : 0; } };
+constexpr int mean3(int a, int b, int c) { Acc k; k.add(a); k.add(b); k.add(c); return k.mean(); }
+constexpr int fill(int n) { int a[8]{}; for (int i = 0; i < 8; ++i) a[i] = i * n; int s = 0; for (int x : a) s += x; return s; }
+template <class T> requires (count(T::name, 'a') == 2) int f1(T) { return 1; }
+template <class T> int f1(T) { return 0; }
+template <class T> requires (vowels(T::name) == 3) int f2(T) { return 1; }
+template <class T> int f2(T) { return 0; }
+template <class T> requires (index_of(T::c, 'n') == 2) int f3(T) { return 1; }
+template <class T> int f3(T) { return 0; }
+template <class T> requires (mean3(sizeof(T), 5, 9) == 5) int f4(T) { return 1; }
+template <class T> int f4(T) { return 0; }
+template <class T> requires (fill(sizeof(T)) == 28) int f5(T) { return 1; }
+template <class T> int f5(T) { return 0; }
+struct A { static constexpr std::string_view name = "banana split"; static constexpr const char* c = "banana"; };
+struct B { static constexpr std::string_view name = "aa"; static constexpr const char* c = "abc"; int x[2]; };
+struct C { static constexpr std::string_view name = "queue u"; static constexpr const char* c = "xxn"; };
+constexpr int arr1(int k) { int a[4] = {k, 2}; a[3] = a[0] + 1; int s = 0; for (int x : a) s = s * 3 + x; return s; }
+constexpr int arr4(int k) { int a[2][2] = {1, 2, 3, k}; int s = 0; for (auto& r : a) for (int x : r) s = s * 2 + x; return s; }
+constexpr int bub(int k) { int a[5] = {5, 1, k, 2, 3}; for (int i = 0; i < 5; ++i) for (int j = i + 1; j < 5; ++j) if (a[j] < a[i]) { int t = a[i]; a[i] = a[j]; a[j] = t; } int s = 0; for (int x : a) s = s * 10 + x; return s; }
+struct P { int x = 1, y = 2; constexpr int sum() const { return x + y; } constexpr void set(int v) { x = v; } constexpr P& self() { return *this; } };
+constexpr int mem1(int k) { P p; p.set(k); return p.sum(); }
+constexpr int mem2(int k) { P p; P q = p; p.x = k; return q.x * 10 + p.x; }
+constexpr P mk(int k) { P p; p.x = k; return p; }
+constexpr int mem7(int k) { return mk(k).sum() + mk(1).x; }
+struct D : P { int z; constexpr D(int a) : P{a, a + 1}, z(a * 2) {} constexpr int all() const { return sum() + z; } };
+constexpr int der(int k) { D d(k); d.x = 1; return d.all(); }
+constexpr int fact(int k) { return k < 2 ? 1 : k * fact(k - 1); }
+constexpr int nar(int k) { unsigned char c = 250; c += k; return c; }
+constexpr int nar2(int k) { signed char c = 127; c = c + k; return c; }
+constexpr int sh(int k) { long long v = 1; v <<= 33; return (int)(v >> 31) + k; }
+constexpr int dbl(int k) { double d = k / 3.0; return (int)(d * 100); }
+constexpr int flt2(int k) { float f = 0; for (int i = 0; i < 10; ++i) f += 0.1f; return (f == 1.0f) * 10 + (f > 1.0f) + k; }
+constexpr int comma(int k) { int a = 0; int b = (a = k, a + 1); return a * 10 + b; }
+constexpr int post(int k) { int i = k; int j = i++ + i; return i * 10 + j; }
+constexpr int str(int k) { const char* s = "hello"; int n = 0; while (s[n]) ++n; return n * 10 + (s[k] == 'o'); }
+constexpr int brk(int k) { int s = 0; for (int i = 0;; ++i) { if (i == 7) break; if (i % 2) continue; s += i * k; } return s; }
+constexpr int dow(int k) { int s = 0; do { s += k; } while (--k > 0); return s; }
+constexpr int swp(int k) { int a = k, b = 2; { int t = a; a = b; b = t; } return a * 10 + b; }
+struct U { int v; constexpr U operator+(const U& o) const { return {v + o.v}; } constexpr bool operator==(const U&) const = default; constexpr U& operator+=(int k) { v += k; return *this; } };
+constexpr int op1(int k) { U a{k}, b{3}; return (a + b).v + (a == b); }
+constexpr int op2(int k) { U a{k}; a += 2; (a += 3) += 4; return a.v; }
+constexpr int op3(int k) { U a{k}; U b = a += 5; b.v = 1; return a.v * 10 + b.v; }
+struct E2 { int a[2]{}; int n = 0; constexpr void push(int v) { a[n++] = v; } constexpr int back() const { return a[n - 1]; } };
+constexpr int vec(int k) { E2 e; e.push(k); e.push(k * 2); return e.back() + e.a[0] * 100; }
+constexpr int vec2(int k) { E2 e; E2 f = e; f.push(k); return e.n * 10 + f.n; }
+struct Arr { P p[2]; int t; };
+constexpr int ag(int k) { Arr a{k, 5, 6}; return a.p[0].x * 100 + a.p[1].x * 10 + a.p[1].y + a.t; }
+struct Ct { int v; constexpr Ct(int a) : v(a) { if (a > 3) v = 100; else v += 1; } constexpr Ct(int a, int b) : Ct(a) { v += b; } constexpr Ct(const Ct& o) : v(o.v + 1) {} };
+constexpr int ct1(int k) { Ct c(k); Ct d = c; return d.v; }
+constexpr int ct2(int k) { Ct c(1, k); return c.v; }
+constexpr const int& mx(const int& a, const int& b) { return a < b ? b : a; }
+constexpr int whil(int k) { int n = 0; while (k) { n += k & 1; k >>= 1; } return n; }
+constexpr int gcd(int k) { int a = 48, b = k * 9; while (b) { int t = a % b; a = b; b = t; } return a; }
+constexpr int ulw(int k) { unsigned long long x = ~0ull; return (int)(x % 1000) + k; }
+struct VA { int m = 5; constexpr virtual int f() const { return 1; } constexpr int g() const { return f() + m; } };
+struct VB : VA { int z; constexpr VB(int a) : z(a) {} constexpr int f() const override { return z * 10; } };
+constexpr int virt1(int k) { VB b(k); return b.g(); }
+constexpr int callg(const VA& a) { return a.g() + a.f(); }
+constexpr int virt2(int k) { VB b(k); return callg(b); }
+template <class T> requires (arr1(sizeof(T)) == 131) constexpr int eq_arr1(T) { return 1; }
+template <class T> constexpr int eq_arr1(T) { return 0; }
+template <class T> requires (arr1(sizeof(T)) != 131) constexpr int ne_arr1(T) { return 1; }
+template <class T> constexpr int ne_arr1(T) { return 0; }
+template <class T> requires (arr4(sizeof(T)) == 26) constexpr int eq_arr4(T) { return 1; }
+template <class T> constexpr int eq_arr4(T) { return 0; }
+template <class T> requires (arr4(sizeof(T)) != 26) constexpr int ne_arr4(T) { return 1; }
+template <class T> constexpr int ne_arr4(T) { return 0; }
+template <class T> requires (bub(sizeof(T)) == 12345) constexpr int eq_bub(T) { return 1; }
+template <class T> constexpr int eq_bub(T) { return 0; }
+template <class T> requires (bub(sizeof(T)) != 12345) constexpr int ne_bub(T) { return 1; }
+template <class T> constexpr int ne_bub(T) { return 0; }
+template <class T> requires (mem1(sizeof(T)) == 6) constexpr int eq_mem1(T) { return 1; }
+template <class T> constexpr int eq_mem1(T) { return 0; }
+template <class T> requires (mem1(sizeof(T)) != 6) constexpr int ne_mem1(T) { return 1; }
+template <class T> constexpr int ne_mem1(T) { return 0; }
+template <class T> requires (mem2(sizeof(T)) == 14) constexpr int eq_mem2(T) { return 1; }
+template <class T> constexpr int eq_mem2(T) { return 0; }
+template <class T> requires (mem2(sizeof(T)) != 14) constexpr int ne_mem2(T) { return 1; }
+template <class T> constexpr int ne_mem2(T) { return 0; }
+template <class T> requires (mem7(sizeof(T)) == 7) constexpr int eq_mem7(T) { return 1; }
+template <class T> constexpr int eq_mem7(T) { return 0; }
+template <class T> requires (mem7(sizeof(T)) != 7) constexpr int ne_mem7(T) { return 1; }
+template <class T> constexpr int ne_mem7(T) { return 0; }
+template <class T> requires (der(sizeof(T)) == 14) constexpr int eq_der(T) { return 1; }
+template <class T> constexpr int eq_der(T) { return 0; }
+template <class T> requires (der(sizeof(T)) != 14) constexpr int ne_der(T) { return 1; }
+template <class T> constexpr int ne_der(T) { return 0; }
+template <class T> requires (fact(sizeof(T)) == 24) constexpr int eq_fact(T) { return 1; }
+template <class T> constexpr int eq_fact(T) { return 0; }
+template <class T> requires (fact(sizeof(T)) != 24) constexpr int ne_fact(T) { return 1; }
+template <class T> constexpr int ne_fact(T) { return 0; }
+template <class T> requires (nar(sizeof(T)) == 254) constexpr int eq_nar(T) { return 1; }
+template <class T> constexpr int eq_nar(T) { return 0; }
+template <class T> requires (nar(sizeof(T)) != 254) constexpr int ne_nar(T) { return 1; }
+template <class T> constexpr int ne_nar(T) { return 0; }
+template <class T> requires (nar2(sizeof(T)) == -125) constexpr int eq_nar2(T) { return 1; }
+template <class T> constexpr int eq_nar2(T) { return 0; }
+template <class T> requires (nar2(sizeof(T)) != -125) constexpr int ne_nar2(T) { return 1; }
+template <class T> constexpr int ne_nar2(T) { return 0; }
+template <class T> requires (sh(sizeof(T)) == 8) constexpr int eq_sh(T) { return 1; }
+template <class T> constexpr int eq_sh(T) { return 0; }
+template <class T> requires (sh(sizeof(T)) != 8) constexpr int ne_sh(T) { return 1; }
+template <class T> constexpr int ne_sh(T) { return 0; }
+template <class T> requires (dbl(sizeof(T)) == 133) constexpr int eq_dbl(T) { return 1; }
+template <class T> constexpr int eq_dbl(T) { return 0; }
+template <class T> requires (dbl(sizeof(T)) != 133) constexpr int ne_dbl(T) { return 1; }
+template <class T> constexpr int ne_dbl(T) { return 0; }
+template <class T> requires (flt2(sizeof(T)) == 5) constexpr int eq_flt2(T) { return 1; }
+template <class T> constexpr int eq_flt2(T) { return 0; }
+template <class T> requires (flt2(sizeof(T)) != 5) constexpr int ne_flt2(T) { return 1; }
+template <class T> constexpr int ne_flt2(T) { return 0; }
+template <class T> requires (comma(sizeof(T)) == 45) constexpr int eq_comma(T) { return 1; }
+template <class T> constexpr int eq_comma(T) { return 0; }
+template <class T> requires (comma(sizeof(T)) != 45) constexpr int ne_comma(T) { return 1; }
+template <class T> constexpr int ne_comma(T) { return 0; }
+template <class T> requires (post(sizeof(T)) == 59) constexpr int eq_post(T) { return 1; }
+template <class T> constexpr int eq_post(T) { return 0; }
+template <class T> requires (post(sizeof(T)) != 59) constexpr int ne_post(T) { return 1; }
+template <class T> constexpr int ne_post(T) { return 0; }
+template <class T> requires (str(sizeof(T)) == 51) constexpr int eq_str(T) { return 1; }
+template <class T> constexpr int eq_str(T) { return 0; }
+template <class T> requires (str(sizeof(T)) != 51) constexpr int ne_str(T) { return 1; }
+template <class T> constexpr int ne_str(T) { return 0; }
+template <class T> requires (brk(sizeof(T)) == 48) constexpr int eq_brk(T) { return 1; }
+template <class T> constexpr int eq_brk(T) { return 0; }
+template <class T> requires (brk(sizeof(T)) != 48) constexpr int ne_brk(T) { return 1; }
+template <class T> constexpr int ne_brk(T) { return 0; }
+template <class T> requires (dow(sizeof(T)) == 10) constexpr int eq_dow(T) { return 1; }
+template <class T> constexpr int eq_dow(T) { return 0; }
+template <class T> requires (dow(sizeof(T)) != 10) constexpr int ne_dow(T) { return 1; }
+template <class T> constexpr int ne_dow(T) { return 0; }
+template <class T> requires (swp(sizeof(T)) == 24) constexpr int eq_swp(T) { return 1; }
+template <class T> constexpr int eq_swp(T) { return 0; }
+template <class T> requires (swp(sizeof(T)) != 24) constexpr int ne_swp(T) { return 1; }
+template <class T> constexpr int ne_swp(T) { return 0; }
+template <class T> requires (op1(sizeof(T)) == 7) constexpr int eq_op1(T) { return 1; }
+template <class T> constexpr int eq_op1(T) { return 0; }
+template <class T> requires (op1(sizeof(T)) != 7) constexpr int ne_op1(T) { return 1; }
+template <class T> constexpr int ne_op1(T) { return 0; }
+template <class T> requires (op2(sizeof(T)) == 13) constexpr int eq_op2(T) { return 1; }
+template <class T> constexpr int eq_op2(T) { return 0; }
+template <class T> requires (op2(sizeof(T)) != 13) constexpr int ne_op2(T) { return 1; }
+template <class T> constexpr int ne_op2(T) { return 0; }
+template <class T> requires (op3(sizeof(T)) == 91) constexpr int eq_op3(T) { return 1; }
+template <class T> constexpr int eq_op3(T) { return 0; }
+template <class T> requires (op3(sizeof(T)) != 91) constexpr int ne_op3(T) { return 1; }
+template <class T> constexpr int ne_op3(T) { return 0; }
+template <class T> requires (vec(sizeof(T)) == 408) constexpr int eq_vec(T) { return 1; }
+template <class T> constexpr int eq_vec(T) { return 0; }
+template <class T> requires (vec(sizeof(T)) != 408) constexpr int ne_vec(T) { return 1; }
+template <class T> constexpr int ne_vec(T) { return 0; }
+template <class T> requires (vec2(sizeof(T)) == 1) constexpr int eq_vec2(T) { return 1; }
+template <class T> constexpr int eq_vec2(T) { return 0; }
+template <class T> requires (vec2(sizeof(T)) != 1) constexpr int ne_vec2(T) { return 1; }
+template <class T> constexpr int ne_vec2(T) { return 0; }
+template <class T> requires (ag(sizeof(T)) == 462) constexpr int eq_ag(T) { return 1; }
+template <class T> constexpr int eq_ag(T) { return 0; }
+template <class T> requires (ag(sizeof(T)) != 462) constexpr int ne_ag(T) { return 1; }
+template <class T> constexpr int ne_ag(T) { return 0; }
+template <class T> requires (ct1(sizeof(T)) == 101) constexpr int eq_ct1(T) { return 1; }
+template <class T> constexpr int eq_ct1(T) { return 0; }
+template <class T> requires (ct1(sizeof(T)) != 101) constexpr int ne_ct1(T) { return 1; }
+template <class T> constexpr int ne_ct1(T) { return 0; }
+template <class T> requires (ct2(sizeof(T)) == 6) constexpr int eq_ct2(T) { return 1; }
+template <class T> constexpr int eq_ct2(T) { return 0; }
+template <class T> requires (ct2(sizeof(T)) != 6) constexpr int ne_ct2(T) { return 1; }
+template <class T> constexpr int ne_ct2(T) { return 0; }
+template <class T> requires (whil(sizeof(T)) == 1) constexpr int eq_whil(T) { return 1; }
+template <class T> constexpr int eq_whil(T) { return 0; }
+template <class T> requires (whil(sizeof(T)) != 1) constexpr int ne_whil(T) { return 1; }
+template <class T> constexpr int ne_whil(T) { return 0; }
+template <class T> requires (gcd(sizeof(T)) == 12) constexpr int eq_gcd(T) { return 1; }
+template <class T> constexpr int eq_gcd(T) { return 0; }
+template <class T> requires (gcd(sizeof(T)) != 12) constexpr int ne_gcd(T) { return 1; }
+template <class T> constexpr int ne_gcd(T) { return 0; }
+template <class T> requires (virt1(sizeof(T)) == 45) constexpr int eq_virt1(T) { return 1; }
+template <class T> constexpr int eq_virt1(T) { return 0; }
+template <class T> requires (virt1(sizeof(T)) != 45) constexpr int ne_virt1(T) { return 1; }
+template <class T> constexpr int ne_virt1(T) { return 0; }
+template <class T> requires (virt2(sizeof(T)) == 85) constexpr int eq_virt2(T) { return 1; }
+template <class T> constexpr int eq_virt2(T) { return 0; }
+template <class T> requires (virt2(sizeof(T)) != 85) constexpr int ne_virt2(T) { return 1; }
+template <class T> constexpr int ne_virt2(T) { return 0; }
+template <class T> requires (ulw(sizeof(T)) == 619) constexpr int eq_ulw(T) { return 1; }
+template <class T> constexpr int eq_ulw(T) { return 0; }
+template <class T> requires (ulw(sizeof(T)) != 619) constexpr int ne_ulw(T) { return 1; }
+template <class T> constexpr int ne_ulw(T) { return 0; }
+int main() {
+    if (f1(A{}) != 0 || f1(B{}) != 1 || f1(C{}) != 0) return 50;
+    if (f2(A{}) != 0 || f2(B{}) != 0) return 51;
+    if (f3(A{}) != 1 || f3(B{}) != 0 || f3(C{}) != 1) return 52;
+    if (f4(A{}) != 1 || f4(B{}) != 0) return 53;
+    if (f5(A{}) != 1 || f5(B{}) != 0) return 54;
+    if (eq_arr1(1) != 1 || ne_arr1(1) != 0) return 55;
+    if (eq_arr4(1) != 1 || ne_arr4(1) != 0) return 56;
+    if (eq_bub(1) != 1 || ne_bub(1) != 0) return 57;
+    if (eq_mem1(1) != 1 || ne_mem1(1) != 0) return 58;
+    if (eq_mem2(1) != 1 || ne_mem2(1) != 0) return 59;
+    if (eq_mem7(1) != 1 || ne_mem7(1) != 0) return 60;
+    if (eq_der(1) != 1 || ne_der(1) != 0) return 61;
+    if (eq_fact(1) != 1 || ne_fact(1) != 0) return 62;
+    if (eq_nar(1) != 1 || ne_nar(1) != 0) return 63;
+    if (eq_nar2(1) != 1 || ne_nar2(1) != 0) return 64;
+    if (eq_sh(1) != 1 || ne_sh(1) != 0) return 65;
+    if (eq_dbl(1) != 1 || ne_dbl(1) != 0) return 66;
+    if (eq_flt2(1) != 1 || ne_flt2(1) != 0) return 67;
+    if (eq_comma(1) != 1 || ne_comma(1) != 0) return 68;
+    if (eq_post(1) != 1 || ne_post(1) != 0) return 69;
+    if (eq_str(1) != 1 || ne_str(1) != 0) return 70;
+    if (eq_brk(1) != 1 || ne_brk(1) != 0) return 71;
+    if (eq_dow(1) != 1 || ne_dow(1) != 0) return 72;
+    if (eq_swp(1) != 1 || ne_swp(1) != 0) return 73;
+    if (eq_op1(1) != 1 || ne_op1(1) != 0) return 74;
+    if (eq_op2(1) != 1 || ne_op2(1) != 0) return 75;
+    if (eq_op3(1) != 1 || ne_op3(1) != 0) return 76;
+    if (eq_vec(1) != 1 || ne_vec(1) != 0) return 77;
+    if (eq_vec2(1) != 1 || ne_vec2(1) != 0) return 78;
+    if (eq_ag(1) != 1 || ne_ag(1) != 0) return 79;
+    if (eq_ct1(1) != 1 || ne_ct1(1) != 0) return 80;
+    if (eq_ct2(1) != 1 || ne_ct2(1) != 0) return 81;
+    if (eq_whil(1) != 1 || ne_whil(1) != 0) return 82;
+    if (eq_gcd(1) != 1 || ne_gcd(1) != 0) return 83;
+    if (eq_virt1(1) != 1 || ne_virt1(1) != 0) return 84;
+    if (eq_virt2(1) != 1 || ne_virt2(1) != 0) return 85;
+    if (eq_ulw(1) != 1 || ne_ulw(1) != 0) return 86;
+    return 42;
+}
