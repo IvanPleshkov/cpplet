@@ -1,0 +1,45 @@
+// `v | views::split(p)` with a container `p` as the pattern. `ref_view<R>` took everything ([range.ref.view]/2 asks for
+// an lvalue that converts to `R&`), so the constructor of `split_view` for one element took the pattern: a released
+// object was read, and with a `const` pattern the program was refused.
+#include <ranges>
+#include <string>
+#include <string_view>
+#include <vector>
+
+using Vec = std::vector<int>;
+using View = std::ranges::ref_view<Vec>;
+using ConstView = std::ranges::ref_view<const Vec>;
+static_assert(std::is_constructible_v<View, Vec&> && std::is_constructible_v<ConstView, Vec&>
+              && std::is_constructible_v<ConstView, const Vec&>);
+static_assert(!std::is_constructible_v<View, Vec> && !std::is_constructible_v<View, const Vec&>
+              && !std::is_constructible_v<ConstView, Vec> && !std::is_constructible_v<ConstView, std::ranges::single_view<int>>);
+static_assert(std::is_nothrow_constructible_v<View, Vec&> && std::is_convertible_v<Vec&, View>);
+
+template <class R> int parts(R&& r) {
+    int n = 0;
+    for (auto part : r) {
+        int sum = 0;
+        for (int x : part) sum += x;
+        n = n * 10 + sum;
+    }
+    return n;
+}
+
+int main() {
+    Vec v{1, 0, 9, 2, 3, 0, 9, 4};
+    Vec pattern{0, 9};
+    const Vec fixed{0, 9};
+    if (parts(std::views::split(v, pattern)) != 154) return 50;
+    if (parts(std::views::split(v, fixed)) != 154) return 51;
+    if (parts(std::ranges::split_view(v, pattern)) != 154) return 52;
+    if (parts(std::views::split(v, 0)) != 2 * 0 + 1 * 100 + 14 * 10 + 13) return 53;
+
+    std::string text = "a--bc--d", dashes = "--", out;
+    for (auto part : std::views::split(text, dashes)) out += std::string(part.begin(), part.end()) + '.';
+    if (out != "a.bc.d.") return 54;
+    out.clear();
+    for (auto part : std::string_view("x, y, z") | std::views::split(std::string_view(", ")))
+        out += std::string_view(part.begin(), part.end());
+    if (out != "xyz") return 55;
+    return 42;
+}

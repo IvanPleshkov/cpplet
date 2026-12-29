@@ -251,10 +251,13 @@ public:
 template<class R>
 class ref_view : public view_interface<ref_view<R>> {
     R* r_;
+    static void __takes_lvalue(R&);
+    static void __takes_lvalue(R&&) = delete;
 public:
     template<class T>
-        requires (different_from<T, ref_view>)
-    constexpr ref_view(T&& t) : r_(__builtin_addressof(static_cast<R&>(t))) {}
+        requires (different_from<T, ref_view>) && convertible_to<T, R&> && requires { __takes_lvalue(declval<T>()); }
+    constexpr ref_view(T&& t) noexcept(noexcept(static_cast<R&>(declval<T>())))
+        : r_(__builtin_addressof(static_cast<R&>(static_cast<T&&>(t)))) {}
     constexpr R& base() const { return *r_; }
     constexpr iterator_t<R> begin() const { return ranges::begin(*r_); }
     constexpr sentinel_t<R> end() const { return ranges::end(*r_); }
