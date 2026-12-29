@@ -1,8 +1,10 @@
 #pragma once
 
 // The part of <ranges> that a container needs for its members that take a
-// range: the access to its ends and its size, and `from_range`.
+// range: the access to its ends and its size, `from_range`, and the variable
+// templates that a class specializes to say what kind of range it is.
 
+#include "concepts"
 #include "cstddef"
 #include "type_traits"
 
@@ -17,6 +19,17 @@ inline constexpr from_range_t from_range{};
 }
 
 namespace std::ranges {
+
+// https://en.cppreference.com/w/cpp/ranges/borrowed_range
+template<class T> inline constexpr bool enable_borrowed_range = false;
+// https://en.cppreference.com/w/cpp/ranges/view
+struct view_base {};
+template<class D> class view_interface;
+template<class D> void __is_view_interface(const view_interface<D>&);
+template<class T> inline constexpr bool enable_view = derived_from<T, view_base>
+    || requires(const T& t) { ranges::__is_view_interface(t); };
+// https://en.cppreference.com/w/cpp/ranges/sized_range
+template<class T> inline constexpr bool disable_sized_range = false;
 
 // https://en.cppreference.com/w/cpp/ranges/begin
 // https://en.cppreference.com/w/cpp/ranges/end
