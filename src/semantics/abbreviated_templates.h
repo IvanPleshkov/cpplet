@@ -1,8 +1,9 @@
 #pragma once
 
+#include "parser/ast.h"
+
 #include <memory>
 
-struct Node;
 class SymbolTable;
 
 // C++20 abbreviated function templates: `void f(auto x)` desugars to
@@ -53,6 +54,15 @@ void name_unnamed_parameters(SymbolTable& st, Node& root);
 // The name has the class and the place in the source in it, so that it is the same in every
 // translation unit. Runs before `stamp_tu_order`.
 void name_decltype_bases(SymbolTable& st, Node& root);
+
+// `C T`, `C<X> T` or `ns::C... Ts` in a template head, which the parser takes for a value of the type `C`: the atom
+// `C<T, X>` ([temp.param]/4) that it means if `C` is a concept. Null where no name of a concept can stand there.
+NodePtr type_constraint_of(const Node& parameter);
+// `C` is one: the parameter becomes the type parameter `T`. Gives what is asked of it, for a pack a fold over `atom`.
+NodePtr take_type_constraint(Node& parameter, NodePtr atom);
+// The class of a lambda is declared at the beginning of the program, where no concept is known yet: `[]<C T>(T x)` is
+// written `[]<class T>(T x) requires C<T>` before `lower_lambdas`.
+void constrain_lambda_heads(Node& root);
 
 // #2723 — the other placeholder positions: a `C auto` / `C
 // decltype(auto)` typing a VarDecl or a FuncDef / FuncDecl return is

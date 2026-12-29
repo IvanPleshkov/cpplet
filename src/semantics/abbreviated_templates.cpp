@@ -5,6 +5,7 @@
 #include "semantics/symbol_table.h"
 
 #include <algorithm>
+#include <map>
 #include <set>
 #include <string>
 #include <string_view>
@@ -646,6 +647,138 @@ struct ParameterNamer {
 };
 
 }  // namespace
+
+NodePtr type_constraint_of(const Node& parameter) {
+    if (parameter.kind != NodeKind::TemplateNonTypeParam || parameter.children.size() < 2) return nullptr;
+    const auto names_something = [](const Node& n) {
+        return n.kind == NodeKind::NameRef || n.kind == NodeKind::QualifiedName; };
+    const Node& written = *parameter.children[0];
+    const bool id = written.kind == NodeKind::TemplateId && written.children.size() == 2 && written.children[0]
+        && written.children[1] && written.children[1]->kind == NodeKind::TemplateArgList;
+    const Node& head = id ? *written.children[0] : written;
+    if (parameter.children[1]->kind != NodeKind::NameRef || !names_something(head)) return nullptr;
+    NodePtr atom = make_concept_atom({}, parameter.children[1]->text, parameter);
+    atom->children[0] = deep_copy(head);
+    for (std::size_t i = 0; id && i < written.children[1]->children.size(); ++i)
+        if (written.children[1]->children[i])
+            atom->children[1]->children.push_back(deep_copy(*written.children[1]->children[i]));
+    return atom;
+}
+
+NodePtr take_type_constraint(Node& parameter, NodePtr atom) {
+    if (parameter.is_pack) {   // every element: `(C<Ts> && ...)`
+        auto fold = std::make_unique<Node>();
+        fold->kind = NodeKind::FoldExpr;
+        fold->punct_id = PunctuatorId::LogicalAnd;
+        fold->children.push_back(std::move(atom));
+        atom = std::move(fold);
+    }
+    parameter.kind = NodeKind::TemplateTypeParam;
+    parameter.keyword_id = KeywordId::Typename;
+    parameter.children.erase(parameter.children.begin());
+    return atom;
+}
+
+namespace {
+
+// Is `C` in the head of a lambda, `[]<C T>`, a concept? Read from the tree, before there are scopes.
+class LambdaHeads {
+public:
+    explicit LambdaHeads(Node& root) : root_(root) {}
+    void rewrite() { walk(root_); }
+
+private:
+    struct Declared { std::vector<std::string_view> within; bool is_concept; };
+    Node& root_;
+    bool collected_ = false;
+    std::map<std::string_view, std::vector<Declared>> declared_;
+    std::vector<std::string_view> within_, parameters_;
+
+    static const Node* declared_name(const Node& n) {
+        const std::size_t at = n.kind == NodeKind::TypedefDecl ? 1 : 0;
+        switch (n.kind) {
+        case NodeKind::ConceptDecl: case NodeKind::ClassDecl: case NodeKind::EnumDecl: case NodeKind::UsingAliasDecl:
+        case NodeKind::TypedefDecl: break;
+        default: return nullptr;
+        }
+        const Node* const name = at < n.children.size() ? n.children[at].get() : nullptr;
+        return name && name->kind == NodeKind::NameRef ? name : nullptr;
+    }
+    void collect(const Node& n) {
+        const Node* const name = declared_name(n);
+        if (name) declared_[name->text].push_back({within_, n.kind == NodeKind::ConceptDecl});
+        const std::size_t before = within_.size();
+        if (n.kind == NodeKind::ClassDecl && name) within_.push_back(name->text);
+        if (n.kind == NodeKind::NamespaceDecl && !n.children.empty() && n.children[0]
+            && n.children[0]->kind == NodeKind::NameRef) within_.push_back(n.children[0]->text);
+        for (const NodePtr& c : n.children) if (c) collect(*c);
+        within_.resize(before);
+    }
+    bool names_a_concept(const Node& head) {
+        std::vector<std::string_view> path;
+        if (head.kind == NodeKind::NameRef) path.push_back(head.text);
+        for (std::size_t i = 0; head.kind == NodeKind::QualifiedName && i < head.children.size(); ++i) {
+            if (!head.children[i] || head.children[i]->kind != NodeKind::NameRef) return false;
+            path.push_back(head.children[i]->text);
+        }
+        if (path.empty()) return false;
+        const std::string_view last = path.back();
+        path.pop_back();
+        if (path.empty() && std::find(parameters_.begin(), parameters_.end(), last) != parameters_.end()) return false;
+        if (!collected_) collect(root_);
+        collected_ = true;
+        const auto found = declared_.find(last);
+        if (found == declared_.end()) return false;
+        // `std::ranges::range` is one in `std`, in `ranges`; there may be inline namespaces between them.
+        const auto fits = [&](const Declared& d) {
+            std::size_t next = 0;
+            for (const std::string_view s : d.within) next += next < path.size() && s == path[next];
+            return next == path.size();
+        };
+        std::size_t concepts = 0, types = 0;
+        for (const Declared& d : found->second) if (fits(d)) ++(d.is_concept ? concepts : types);
+        if (concepts + types == 0)   // through an alias of a namespace
+            for (const Declared& d : found->second) ++(d.is_concept ? concepts : types);
+        return concepts != 0 && types == 0;
+    }
+    void walk(Node& n) {
+        const std::size_t before = parameters_.size();
+        Node* params = nullptr;
+        for (const NodePtr& c : n.children)
+            if (c && c->kind == NodeKind::TemplateParamList) params = c.get();
+        // The constraints of a head come in their order, and before the written ones ([temp.constr.decl]/3).
+        NodePtr all;
+        for (std::size_t i = 0; params && i < params->children.size(); ++i) {
+            if (!params->children[i]) continue;
+            Node& p = *params->children[i];
+            NodePtr atom = n.kind == NodeKind::LambdaExpr ? type_constraint_of(p) : nullptr;
+            if (atom && names_a_concept(*atom->children[0])) {
+                atom = take_type_constraint(p, std::move(atom));
+                all = all ? make_logical_and(std::move(all), std::move(atom)) : std::move(atom);
+            }
+            if (const Node* const name = ast_helpers::template_param_name_node(p)) parameters_.push_back(name->text);
+        }
+        if (all) add(n, std::move(all));
+        for (const NodePtr& c : n.children) if (c) walk(*c);
+        parameters_.resize(before);
+    }
+    static void add(Node& lambda, NodePtr constraint) {
+        const auto is = [](NodeKind kind) { return [kind](const NodePtr& c) { return c && c->kind == kind; }; };
+        auto clause = std::find_if(lambda.children.begin(), lambda.children.end(), is(NodeKind::RequiresClause));
+        if (clause == lambda.children.end()) {
+            const auto list = std::find_if(lambda.children.begin(), lambda.children.end(), is(NodeKind::ParamList));
+            if (list != lambda.children.end())
+                lambda.children.insert(list + 1, make_requires_clause(std::move(constraint)));
+            return;
+        }
+        NodePtr& slot = (*clause)->children[0];
+        slot = make_logical_and(std::move(constraint), std::move(slot));
+    }
+};
+
+}  // namespace
+
+void constrain_lambda_heads(Node& root) { LambdaHeads(root).rewrite(); }
 
 void name_unnamed_parameters(SymbolTable& st, Node& root) {
     ParameterNamer namer{st, {}};
