@@ -175,6 +175,8 @@ bool field_shape_of(const ::target::Target& tg, const Field& f,
     // no layout.
     if (f.align_req < 0) return false;
     out.align_req = static_cast<std::uint64_t>(f.align_req);
+    out.packed = f.packed;
+    if (f.bit_width >= 0 && f.align_req > 0) return false;   // GNU's `aligned` on a bit-field
     return true;
 }
 
@@ -206,6 +208,7 @@ const Class::Layout& class_layout(const ::target::Target& tg, const Class* cls) 
     ::target::RecordShape shape;
     shape.is_union = is_union;
     shape.is_dynamic = dynamic;
+    shape.packed = cls->ast_back && cls->ast_back->gnu_packed;
     shape.decl = cls->decl_facts;
     shape.align_req = cls->align_req > 0
                           ? static_cast<std::uint64_t>(cls->align_req) : 0;
@@ -259,6 +262,7 @@ const Class::Layout& class_layout(const ::target::Target& tg, const Class* cls) 
         into.fields.emplace_back();
         groups.push_back(std::make_unique<Class::AnonLayout>());
         groups.back()->shape.is_union = r->is_union;
+        groups.back()->shape.packed = anchor->gnu_packed;
         group_anchor.push_back(anchor);
         group_parent.push_back(parent);
         return static_cast<int>(groups.size() - 1);
@@ -443,6 +447,13 @@ SizeAlign type_layout(const ::target::Target& tg, TypePtr t) {
 }
 
 }  // namespace
+
+bool has_packed_class(const Module& module) {
+    return std::any_of(module.classes.begin(), module.classes.end(), [](const auto& c) {
+        return (c->ast_back && c->ast_back->gnu_packed)
+            || std::any_of(c->fields.begin(), c->fields.end(), [](const Field& f) { return f.packed || (f.anon_anchor && f.anon_anchor->gnu_packed); });
+    });
+}
 
 std::int64_t type_byte_size(const ::target::Target& tg, TypePtr t) {
     return type_layout(tg, t).size;

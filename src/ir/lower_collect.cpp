@@ -755,6 +755,7 @@ void Lowerer::flatten_one_class(Class* cls) {
                     bool saw_mutable = false;
                     std::int64_t member_align = 0;
                     bool member_refused = false;
+                    bool member_packed = false;
                     bool no_unique_addr = false;
                     while (m && m->kind == NodeKind::DeclModifierList) {
                         DeclMods mods = collect_mods(*m);
@@ -773,8 +774,15 @@ void Lowerer::flatten_one_class(Class* cls) {
                                 // attribute the engine does not model:
                                 // the member, hence the class, has no
                                 // layout (`align_req` -1).
-                                if (attribute_list_has_unmodelled_layout(*mk))
-                                    member_refused = true;
+                                LayoutAttributes attributes;
+                                read_layout_attributes(*mk, attributes);
+                                member_packed = member_packed || attributes.packed;
+                                member_refused = member_refused || attributes.unmodelled;
+                                for (const NodePtr& operand : attributes.aligned) {
+                                    const std::int64_t v = alignas_value(*operand);
+                                    if (v < 0) member_refused = true;
+                                    else member_align = std::max(member_align, v);
+                                }
                                 for (const auto& at : mk->children) {
                                     if (at && at->kind == NodeKind::NameRef
                                         && at->text == "no_unique_address") {
@@ -882,6 +890,7 @@ void Lowerer::flatten_one_class(Class* cls) {
                         // class gets no layout, never one that ignores it.
                         f.align_req = member_refused ? -1 : member_align;
                         f.no_unique_address = no_unique_addr;
+                        f.packed = member_packed;
                         f.anon_anchor = anon_cur;
                         f.type_ast = m->children[0].get();
                         // `const C a[2]` is an array of const elements.

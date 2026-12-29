@@ -6218,8 +6218,8 @@ const Node* enum_underlying_type(const Node& ed, NodePtr& storage,
     bool hi_is_u64 = false;
     if (!unfixed_enum_bounds(ed, ti, lo, hi, hi_is_u64)) return nullptr;
     // A GNU `packed` enumeration: the smallest type instead (ast.h
-    // `gnu_packed_enum`).
-    const std::optional<IntKind> k = ed.gnu_packed_enum
+    // `gnu_packed`).
+    const std::optional<IntKind> k = ed.gnu_packed
         ? packed_enum_underlying_kind(lo, hi, hi_is_u64, ti)
         : unfixed_enum_underlying_kind(lo, hi, hi_is_u64, ti);
     if (!k) return nullptr;   // no type holds them all: refuse, never guess

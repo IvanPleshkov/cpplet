@@ -1,13 +1,17 @@
 #pragma once
 
+#include <memory>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 #include "parser/ast.h"
 
 // #2300 T4 (review N1) — the GNU attributes that change a record's layout
 // (`packed`, `aligned`, `ms_struct`, `gcc_struct`, in any spelling:
 // `[[gnu::packed]]`, `[[gnu::aligned(8)]]`, `[[__gnu__::__packed__]]`).
-// The ABI layout engine does not model them, so a class or member that
+// `packed` and `aligned` are read by `read_layout_attributes` below (#3453).
+// The ABI layout engine does not model the others, so a class or member that
 // carries one gets NO layout — both describers (the AST's
 // semantics/ast_layout.cpp and the IR's lower_type.cpp) refuse — rather
 // than a size or offset that ignores the attribute. `#pragma pack` is
@@ -31,19 +35,11 @@ inline bool attribute_entry_is_unmodelled_layout(const Node& e) {
     return is_unmodelled_layout_attribute_name(n->text);
 }
 
-inline bool attribute_list_has_unmodelled_layout(const Node& list) {
-    if (list.kind != NodeKind::AttributeList) return false;
-    for (const auto& e : list.children) {
-        if (e && attribute_entry_is_unmodelled_layout(*e)) return true;
-    }
-    return false;
-}
-
 // wave-d10 — the one layout attribute an ENUMERATION's head models:
 // GNU's `packed` (`[[gnu::packed]]`, `[[__gnu__::__packed__]]`,
 // `[[using gnu: packed]]`, `__attribute__((__packed__))`), which shrinks
 // an enumeration with no fixed underlying type to the smallest integer
-// type holding its values (ast.h `gnu_packed_enum`). Unlike the refusal
+// type holding its values (ast.h `gnu_packed`). Unlike the refusal
 // above this CHANGES a layout, so it is exact about the namespace: in
 // `[[…]]` an unqualified `packed` or another vendor's `foo::packed` is
 // not GNU's attribute, and g++ and clang ignore it ([dcl.attr.grammar]/6
@@ -117,6 +113,94 @@ inline bool attribute_list_has_packed(const Node& list) {
                                         /*bare_is_gnu=*/!list.text.empty());
 }
 
+// What the layout attributes of a class or of a declaration ask for.
+struct LayoutAttributes {
+    bool packed = false;
+    bool unmodelled = false;         // one that gives no layout
+    std::vector<NodePtr> aligned;    // an operand in parentheses each, as that of `alignas`
+};
+
+inline bool is_raw_attribute_group(const Node* n);
+
+// Adds those of `list`, an AttributeList or a `[[...]]` group that is not folded yet (`is_raw_attribute_group`). Its entries
+// are names, calls (`aligned(8)`) or, behind `__attribute__` and in such a group, a name with a parenthesis after it.
+inline void read_layout_attributes(const Node& list, LayoutAttributes& out) {
+    const bool raw = is_raw_attribute_group(&list);
+    if (!raw && list.kind != NodeKind::AttributeList) return;
+    const ChildList& entries = raw ? list.children[0]->children : list.children;
+    const auto is_scope = [](const Node* n) { return n && n->kind == NodeKind::TokenPunct && n->punct_id == PunctuatorId::ScopeResolution; };
+    bool gnu = !raw && !list.text.empty();
+    std::size_t first = 0;
+    if (entries.size() >= 3 && entries[0] && entries[0]->kind == NodeKind::TokenKw && entries[0]->keyword_id == KeywordId::Using
+        && is_attribute_name_token(entries[1].get())) {
+        gnu = is_gnu_attribute_namespace(entries[1]->text);
+        first = 3;
+    }
+    for (std::size_t i = first; i < entries.size(); ++i) {
+        const Node* const entry = entries[i].get();
+        if (!entry) continue;
+        const bool is_word = is_attribute_name_token(entry);
+        if (!attribute_entry_is_unmodelled_layout(*entry) && !(is_word && is_unmodelled_layout_attribute_name(entry->text))) continue;
+        if (is_word && i + 1 < entries.size() && is_scope(entries[i + 1].get())) continue;   // the namespace of the next word
+        const Node* const name = entry->kind == NodeKind::CallExpr ? entry->children[0].get() : entry;
+        const bool qualified = name->kind == NodeKind::QualifiedName;
+        const bool known = qualified ? name->children.size() == 2 && is_attribute_name_token(name->children[0].get())
+                                           && is_gnu_attribute_namespace(name->children[0]->text)
+                           : is_word && i >= first + 2 && is_scope(entries[i - 1].get())
+                               ? is_attribute_name_token(entries[i - 2].get()) && is_gnu_attribute_namespace(entries[i - 2]->text)
+                               : gnu;
+        const std::string_view text = qualified ? name->children.back()->text : name->text;
+        const Node* operands = entry->kind == NodeKind::CallExpr && entry->children.size() == 2 ? entry->children[1].get() : nullptr;
+        // (No comma behind the name: whatever stands there is its operand.)
+        if (const Node* const next = i + 1 < entries.size() ? entries[i + 1].get() : nullptr;
+            next && !operands && next->kind != NodeKind::TokenPunct) operands = next;
+        if (operands && operands->children.empty()) {   // `aligned()`, or an operand without its parentheses
+            out.unmodelled = true;
+            continue;
+        }
+        if (known && is_packed_attribute_name(text) && !operands) {
+            out.packed = true;
+        // The operand in a group that is not folded is no expression yet: `struct [[gnu::aligned(32)]] S` has no layout.
+        } else if (!raw && known && (text == "aligned" || text == "__aligned__") && (!operands || operands->children.size() == 1)) {
+            auto paren = std::make_unique<Node>();
+            paren->kind = NodeKind::ParenExpr;
+            paren->start_loc = entry->start_loc;
+            paren->end_loc = entry->end_loc;
+            if (operands) {
+                paren->children.push_back(deep_copy(*operands->children[0]));
+            } else {   // the greatest alignment of the target, 16 on every one that is known
+                auto most = std::make_unique<Node>();
+                most->kind = NodeKind::IntegerLit;
+                most->text = "16";
+                most->int_value = 16;
+                most->start_loc = entry->start_loc;
+                most->end_loc = entry->end_loc;
+                paren->children.push_back(std::move(most));
+            }
+            out.aligned.push_back(std::move(paren));
+        } else {
+            out.unmodelled = true;
+        }
+    }
+}
+
+// Hangs them on the class-key `key`, as the alignas-spec rule does with an `alignas`: the class-decl rule takes them from there.
+inline void add_layout_attributes(Node& key, LayoutAttributes attributes) {
+    key.gnu_packed = key.gnu_packed || attributes.packed;
+    key.unmodelled_layout_attribute = key.unmodelled_layout_attribute || attributes.unmodelled;
+    for (NodePtr& operand : attributes.aligned) {
+        auto spec = std::make_unique<Node>();
+        spec->kind = NodeKind::TokenKw;
+        spec->keyword_id = KeywordId::Alignas;
+        spec->text = "alignas";
+        spec->start_loc = operand->start_loc;
+        spec->end_loc = operand->end_loc;
+        spec->children.push_back(std::move(operand));
+        key.has_alignment_spec = true;
+        key.children.push_back(std::move(spec));
+    }
+}
+
 // #3007 — a `[[…]]` attribute-specifier the main fixpoint's
 // `attribute-list` rule has not folded yet: a BracketGroup whose one
 // child is a BracketGroup. The skeleton's before-compose split of a
@@ -133,21 +217,4 @@ inline bool raw_attribute_group_has_packed(const Node& g) {
     if (!is_raw_attribute_group(&g)) return false;
     return attribute_run_has_gnu_packed(g.children[0]->children,
                                         /*bare_is_gnu=*/false);
-}
-
-// The same layout question for a raw group, whose entries are still a
-// flat token run (`gnu`, `::`, `packed`, `aligned`, `(8)`): any name of
-// the set anywhere in it counts (one-sided, as above).
-inline bool raw_attribute_group_has_unmodelled_layout(const Node& g) {
-    if (!is_raw_attribute_group(&g)) return false;
-    for (const auto& e : g.children[0]->children) {
-        if (!e) continue;
-        // The skeleton has composed the group's own leaves already
-        // (`gnu :: packed` may be a QualifiedName, `aligned (8)` not
-        // yet a call), so read both the entry shapes and bare names.
-        if (attribute_entry_is_unmodelled_layout(*e)) return true;
-        if (e->kind == NodeKind::TokenId
-            && is_unmodelled_layout_attribute_name(e->text)) return true;
-    }
-    return false;
 }

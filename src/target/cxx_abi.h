@@ -118,6 +118,8 @@ struct FieldShape {
     bool no_unique_address = false;
     // The member's own `alignas(N)` (0: none).
     std::uint64_t align_req = 0;
+    // GNU `packed` on the member itself: no alignment but `align_req`.
+    bool packed = false;
 };
 
 // One direct base, in declaration order.
@@ -167,6 +169,10 @@ struct RecordShape {
     ClassDeclFacts decl;
     // The class's own `alignas(N)` (0: none).
     std::uint64_t align_req = 0;
+    // GNU `packed`: its members and its vptr have no alignment of their own.
+    // A member of a class that is no POD for the purpose of layout keeps
+    // its alignment, and so does a base (g++ and clang++).
+    bool packed = false;
     std::vector<BaseShape> bases;
     std::vector<FieldShape> fields;
 };

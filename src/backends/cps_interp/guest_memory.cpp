@@ -49,9 +49,10 @@ static mem::VirtualAddressSpace::Params space_params(const ::target::TargetInfo&
     return p;
 }
 
-GuestMemory::GuestMemory(const ::target::Target& tg)
+GuestMemory::GuestMemory(const ::target::Target& tg, bool packed)
     : tg_(tg),
       space_(space_params(tg.info)) {
+    packed_ = packed;
     // The byte model addresses octets (TargetInfo::char_bit is asserted
     // 8 here, as its declaration promises).
     if (tg.info.char_bit != 8)
@@ -390,10 +391,16 @@ bool GuestMemory::store_scalar_fast(TypePtr t, GuestAddr at, const Value& v) {
     return true;
 }
 
+// The bytes of a pointer have a place for what it points into only where a pointer is aligned.
+std::uint64_t GuestMemory::needed_alignment(const ScalarDesc& d) const {
+    return packed_ && d.t && !d.t->member_of && (d.t->kind == TypeKind::Int || d.t->kind == TypeKind::Bool || d.t->kind == TypeKind::Float)
+        ? 1 : d.align;
+}
+
 Value GuestMemory::load(TypePtr t, GuestAddr at, const FailFn& fail) {
     if (!codec_scalar(t)) fail("byte load of a non-scalar type");
     const ScalarDesc& d = desc(t);
-    const mem::Resolved r = resolve(at, d.size, d.align, mem::Access::Read, fail);
+    const mem::Resolved r = resolve(at, d.size, needed_alignment(d), mem::Access::Read, fail);
     return decode(*r.block, r.off, t, fail);
 }
 
@@ -515,7 +522,7 @@ void GuestMemory::store(TypePtr t, GuestAddr at, const Value& v,
                         const FailFn& fail) {
     if (!codec_scalar(t)) fail("byte store of a non-scalar type");
     const ScalarDesc& d = desc(t);
-    const mem::Resolved r = resolve(at, d.size, d.align, mem::Access::Write, fail);
+    const mem::Resolved r = resolve(at, d.size, needed_alignment(d), mem::Access::Write, fail);
     encode(*r.block, r.off, t, v, fail);
 }
 
@@ -1262,7 +1269,7 @@ void GuestMemory::read_image(TypePtr t, GuestAddr at, ObjectImage& img,
     const std::int64_t a = type_byte_align(tg_, t);
     if (s <= 0) fail("byte load of an object with no layout");
     const std::uint64_t n = static_cast<std::uint64_t>(s);
-    const mem::Resolved r = resolve(at, n, a > 0 ? static_cast<std::uint64_t>(a) : 1,
+    const mem::Resolved r = resolve(at, n, a > 0 && !packed_ ? static_cast<std::uint64_t>(a) : 1,
                                     mem::Access::Read, fail);
     block_to_image(*r.block, r.off, n, img);
     // The tail padding a derived member may occupy is no part of the
@@ -1285,7 +1292,7 @@ void GuestMemory::write_image(TypePtr t, GuestAddr at, const ObjectImage& img,
     const std::int64_t a = type_byte_align(tg_, t);
     if (len > img.bytes.size()) len = img.bytes.size();
     if (len == 0) return;
-    const mem::Resolved r = resolve(at, len, a > 0 ? static_cast<std::uint64_t>(a) : 1,
+    const mem::Resolved r = resolve(at, len, a > 0 && !packed_ ? static_cast<std::uint64_t>(a) : 1,
                                     mem::Access::Write, fail);
     // Straight into the block: the bytes, their init bits, the
     // provenance (allocation ids).
@@ -1387,7 +1394,7 @@ void GuestMemory::write_block(TypePtr t, GuestAddr at, const mem::Block& sb,
     const std::int64_t a = type_byte_align(tg_, t);
     if (len > sb.size) len = sb.size;
     if (len == 0) return;
-    const mem::Resolved r = resolve(at, len, a > 0 ? static_cast<std::uint64_t>(a) : 1,
+    const mem::Resolved r = resolve(at, len, a > 0 && !packed_ ? static_cast<std::uint64_t>(a) : 1,
                                     mem::Access::Write, fail);
     copy_blocks(*r.block, r.off, sb, 0, len);
 }

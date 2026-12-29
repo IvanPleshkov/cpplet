@@ -262,7 +262,7 @@ std::optional<Match> try_match_impl(Node& p, std::size_t i,
     // must step over it too (#3007) — declining there let the main
     // fixpoint fold the declarators of `enum [[a]] E { X } e, *p;` as a
     // comma expression before enum-decl could hand them the type.
-    // A GNU `packed` among them is kept (`gnu_packed_enum`): it changes
+    // A GNU `packed` among them is kept (`gnu_packed`): it changes
     // the type an enumeration with no fixed underlying type is stored in.
     bool packed = false;
     while (peek(p, cur)
@@ -472,7 +472,7 @@ std::optional<Match> try_match_impl(Node& p, std::size_t i,
     auto rep = fresh(NodeKind::EnumDecl, *k,
                       plain_definition ? *term : *body);
     if (scoped) rep->keyword_id = KeywordId::Class;
-    rep->gnu_packed_enum = packed;
+    rep->gnu_packed = packed;
     std::string_view enum_name;
     if (name_idx != SIZE_MAX) {
         enum_name = p.children[name_idx]->text;

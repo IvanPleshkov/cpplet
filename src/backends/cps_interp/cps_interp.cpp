@@ -5730,7 +5730,7 @@ private:
     // member function hide the namespace `mem::` in this class, #2352.)
     GuestMemory& gmem() {
         if (!shared_->memory)
-            shared_->memory.reset(new GuestMemory(module_->target));
+            shared_->memory.reset(new GuestMemory(module_->target, ir::has_packed_class(*module_)));
         return *shared_->memory;
     }
     bool byte_repr(TypePtr t) const {
@@ -11611,7 +11611,8 @@ inline std::int64_t Machine::sched_clock(bool of_the_day) { return sched_->clock
 std::vector<Value> build_guest_argv(Shared& sh,
                                     const ::target::Target& tg,
                                     const Function& fn,
-                                    const std::vector<std::string>& args) {
+                                    const std::vector<std::string>& args,
+                                    bool packed) {
     const ::target::TargetInfo& ti = tg.info;
     const TypePtr argc_t = fn.params[0] ? fn.params[0]->type : nullptr;
     const TypePtr argv_t = fn.params[1] ? fn.params[1]->type : nullptr;
@@ -11629,7 +11630,7 @@ std::vector<Value> build_guest_argv(Shared& sh,
         throw std::runtime_error("main's `char**` parameter has no object "
                                  "representation on this target");
     {
-        if (!sh.memory) sh.memory.reset(new GuestMemory(tg));
+        if (!sh.memory) sh.memory.reset(new GuestMemory(tg, packed));
         GuestMemory& gm = *sh.memory;
         const FailFn& fail = boom_fail();
         std::vector<GuestAddr> strs;
@@ -11759,7 +11760,7 @@ RunResult CpsInterpBackend::run(const Module& m,
         // that already exists when main's frame binds its parameters.
         std::vector<Value> args;
         if (fn.params.size() == 2)
-            args = build_guest_argv(sched.shared(), module_->target, fn, argv);
+            args = build_guest_argv(sched.shared(), module_->target, fn, argv, ir::has_packed_class(*module_));
         const int main_tid = sched.spawn(fn, args);   // main thread = tid 0
         try {
             const Value result = run_spawned_program(sched, main_tid, out.liveness);

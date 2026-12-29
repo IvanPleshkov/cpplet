@@ -217,14 +217,11 @@ std::optional<Match> try_match_impl(Node& p, std::size_t i,
     // (`is_raw_attribute_group`); the before-compose split must step over
     // it too, or `struct [[a]] S { … } s, *p = &s;` reaches the main
     // fixpoint unsplit and its declarators are folded as expressions.
-    bool layout_attribute = k->unmodelled_layout_attribute;
+    LayoutAttributes attributes;
     while (body_idx != static_cast<std::size_t>(-1)
            && (p.children[body_idx]->kind == NodeKind::AttributeList
                || is_raw_attribute_group(p.children[body_idx].get()))) {
-        if (attribute_list_has_unmodelled_layout(*p.children[body_idx])
-            || raw_attribute_group_has_unmodelled_layout(
-                   *p.children[body_idx]))
-            layout_attribute = true;
+        read_layout_attributes(*p.children[body_idx], attributes);
         body_idx = index_alive_offset(p, body_idx, 1);
     }
     if (body_idx == static_cast<std::size_t>(-1)) return std::nullopt;
@@ -295,8 +292,7 @@ std::optional<Match> try_match_impl(Node& p, std::size_t i,
     std::size_t specifier_end = body_idx;
     std::size_t s_idx = index_alive_offset(p, body_idx, 1);
     while (s_idx != SIZE_MAX && p.children[s_idx]->kind == NodeKind::AttributeList) {
-        layout_attribute = layout_attribute
-            || attribute_list_has_unmodelled_layout(*p.children[s_idx]);
+        read_layout_attributes(*p.children[s_idx], attributes);
         specifier_end = s_idx;
         s_idx = index_alive_offset(p, s_idx, 1);
     }
@@ -430,8 +426,10 @@ std::optional<Match> try_match_impl(Node& p, std::size_t i,
     auto rep = fresh(NodeKind::ClassDecl, *k, declarator_form ? *b : *s);
     rep->keyword_id = k->keyword_id;
     rep->is_final = class_is_final;
+    add_layout_attributes(*p.children[i], std::move(attributes));
     rep->has_alignment_spec = k->has_alignment_spec;   // #1911
-    rep->unmodelled_layout_attribute = layout_attribute;
+    rep->unmodelled_layout_attribute = k->unmodelled_layout_attribute;
+    rep->gnu_packed = k->gnu_packed;
     NodePtr type_ref;
     if (declarator_form) {
         const std::string_view nm = (name_idx != SIZE_MAX)

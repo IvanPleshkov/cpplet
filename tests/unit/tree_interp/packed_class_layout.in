@@ -1,0 +1,49 @@
+// `packed` and `aligned(N)` of a class and of a member: layout, and reads and writes of members at any address (#3453).
+#include <cstddef>
+struct __attribute__((packed)) Head { char kind; int size; short tag; };
+struct [[gnu::packed]] Bits { char c; int a : 5; int b : 30; short s; };
+struct Tail { char c; int i; } __attribute__((packed));
+struct Member { char c; int i __attribute__((packed)); short s; };
+struct Both { char c; long long i __attribute__((packed, aligned(2))); };
+struct __attribute__((packed, aligned(4))) Four { char c; int i; };
+struct __attribute__((aligned(16))) Sixteen { char c; int i; };
+struct [[gnu::packed]] Outer { char c; Head h; Head hs[2]; float f; bool b; };
+template <class T> struct [[gnu::packed]] Pair { char c; T value; };
+union __attribute__((packed)) Any { int i; char x[5]; };
+struct Late { int a : 5 __attribute__((packed)); int b : 30 __attribute__((packed)); };
+static_assert(sizeof(Head) == 7 && alignof(Head) == 1 && offsetof(Head, size) == 1 && offsetof(Head, tag) == 5);
+static_assert(sizeof(Bits) == 8 && alignof(Bits) == 1);
+static_assert(sizeof(Tail) == 5 && sizeof(Member) == 8 && offsetof(Member, i) == 1 && offsetof(Member, s) == 6);
+static_assert(sizeof(Both) == 10 && alignof(Both) == 2 && sizeof(Four) == 8 && offsetof(Four, i) == 1);
+static_assert(sizeof(Sixteen) == 16 && alignof(Sixteen) == 16);
+static_assert(sizeof(Outer) == 27 && sizeof(Pair<int>) == 5 && sizeof(Pair<double>) == 9 && sizeof(Any) == 5);
+static_assert(sizeof(Late) == 5);
+int total(const Head* p, int n) { int s = 0; for (int i = 0; i < n; ++i) s += p[i].size + p[i].tag; return s; }
+int main() {
+    Head h{'a', 0x01020304, -2};
+    const unsigned char* raw = reinterpret_cast<const unsigned char*>(&h);
+    if (raw[0] != 'a' || raw[1] != 4 || raw[4] != 1 || raw[5] != 0xfe) return 50;
+    h.size += 5; ++h.tag;
+    if (h.size != 0x01020309 || h.tag != -1) return 51;
+    Head list[3] = {{'x', 1, 2}, {'y', 3, 4}, {'z', 5, 6}};
+    list[1] = list[2];
+    if (total(list, 3) != 25) return 52;
+    Bits b{'c', -7, 123456789, 77};
+    b.a += 3; b.b = -b.b;
+    if (b.c != 'c' || b.a != -4 || b.b != -123456789 || b.s != 77) return 53;
+    Outer o{};
+    o.h = h; o.hs[1].size = 9; o.f = 1.5f; o.b = true;
+    Outer copy = o;
+    if (copy.h.size != 0x01020309 || copy.hs[0].size != 0 || copy.hs[1].size != 9 || copy.f != 1.5f || !copy.b) return 54;
+    Pair<double> d{'d', 2.5}; d.value *= 2;
+    Pair<long long> l{'l', -1}; l.value -= 1;
+    if (d.value != 5.0 || l.value != -2 || l.c != 'l') return 55;
+    Member m{'m', 7, 8};
+    if (m.i + m.s != 15) return 56;
+    Late late{-3, 1000}; late.b++;
+    if (late.a != -3 || late.b != 1001) return 57;
+    Head* p = new Head[2]{{'p', 11, 12}, {'q', 13, 14}};
+    const int seen = p[1].size + p[0].tag;
+    delete[] p;
+    return seen == 25 ? 42 : 58;
+}
