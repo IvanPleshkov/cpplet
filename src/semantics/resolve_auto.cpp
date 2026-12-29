@@ -2164,8 +2164,8 @@ NodePtr infer_func_def_return(const Node& fd, SymbolTable& st, const Scope* oute
     // own `auto` return isn't deduced yet infers to `auto` — splicing
     // that is a self-confirming no-op that keeps the fixpoint loop
     // reporting progress forever.
-    if (contains_auto_anchor(*inferred)) return nullptr;
-    if (semantics::is_undeduced_class(*inferred, returns[ref].scope)) return nullptr;
+    if (contains_auto_anchor(*inferred) || semantics::is_undeduced_class(*inferred, returns[ref].scope)
+        || semantics::has_undeduced_argument(*inferred, returns[ref].scope)) return nullptr;
     // [dcl.spec.auto.general]/12: in a template, `return mk(b.f());` types
     // as `mk`'s own `R<I>` while its argument has no type yet. That `I` is
     // `mk`'s parameter, not this template's: each instance deduces instead.
@@ -2572,7 +2572,8 @@ bool pointer_placeholder_refuses(const Node& type, const Node& init, SymbolTable
                                                 DecltypeCategoryContext{&st, scope, reg});
     if (!of || mentions_dependent_name(*of)) return false;
     reduce_inferred_alias_ids(of, st);
-    if (contains_auto_anchor(*of) || semantics::is_undeduced_class(*of, scope)) return false;
+    if (contains_auto_anchor(*of) || semantics::is_undeduced_class(*of, scope)
+        || semantics::has_undeduced_argument(*of, scope)) return false;
     std::string spelled;
     const Node* const plain = of->kind == NodeKind::ReferenceType && !of->children.empty() ? of->children[0].get() : of.get();
     if (!canonical::spell(*plain, spelled, st.target_info())) spelled.clear();
