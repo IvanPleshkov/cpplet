@@ -1,0 +1,51 @@
+// The requires-clause of a lambda in a template names a parameter of that template: `__is_same(T, int)` is not false in
+// the template itself, where `T` has no argument, and each instance decides it for its own argument.
+template <class T, class U> constexpr bool same = __is_same(T, U);
+template <class T, class U> concept Same = same<T, U>;
+
+template <class T> int one() {
+    auto l = []<class U>(U) requires same<T, int> { return 1; };
+    if constexpr (requires { l(1); }) return 1; else return 2;
+}
+template <class T> int two() {
+    auto l = []<class U>(U) requires (__is_same(T, int)) { return 1; };
+    return requires { l(1); } ? 1 : 2;
+}
+template <class T, int N> int three() {
+    auto l = []<class U>(U u) requires (N > 2) { return static_cast<int>(u); };
+    auto m = [](auto) requires Same<T, int> || (N == 1) { return 1; };
+    int r = 0;
+    if constexpr (requires { l(1); }) r += 1;
+    if constexpr (requires { m(1); }) r += 2;
+    return r;
+}
+template <class T> int nested() {
+    auto outer = []<class V>(V) -> int {
+        auto l = []<class U>(U) requires (__is_same(T, int) && __is_same(V, char)) { return 1; };
+        if constexpr (requires { l(1); }) return 1; else return 2;
+    };
+    return outer(5) * 10 + outer('a');
+}
+template <class A, class B> struct Both : A, B { using A::operator(); using B::operator(); };
+template <class A, class B> Both(A, B) -> Both<A, B>;
+template <class T> int chosen(T) {
+    return Both{[]<class U>(U) requires Same<U, T> { return 1; }, [](...) { return 2; }}(5);
+}
+template <class T> struct Box {
+    T v;
+    template <class F> int each(F f) { if constexpr (requires { f(v); }) return f(v); else return 7; }
+    int go() { return each([]<class U>(U) requires Same<T, int> { return 3; }); }
+};
+template <class T> auto made() { return []<class U>(U) requires (__is_same(T, int)) { return 1; }; }
+template <class F> concept Takes = requires(F f) { f(1); };
+
+int main() {
+    if (one<int>() != 1 || one<char>() != 2) return 50;
+    if (two<int>() != 1 || two<char>() != 2) return 51;
+    if (three<int, 3>() != 3 || three<char, 1>() != 2 || three<char, 2>() != 0) return 52;
+    if (nested<int>() != 21 || nested<char>() != 22) return 53;
+    if (chosen(1) != 1 || chosen('a') != 2) return 54;
+    if (Box<int>{1}.go() != 3 || Box<char>{'a'}.go() != 7) return 55;
+    if (!Takes<decltype(made<int>())> || Takes<decltype(made<char>())>) return 56;
+    return 42;
+}
