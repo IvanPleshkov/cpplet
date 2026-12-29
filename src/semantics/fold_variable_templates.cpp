@@ -2141,6 +2141,16 @@ const Declaration* member_type_template(const Declaration& cls, std::string_view
     return nullptr;
 }
 
+// Is there an id `W<1>::type::cat<L>` in `n` that waits for the class `W<1>`?
+bool names_member_of_class_to_come(const Node& n, SymbolTable& st) {
+    const Node* const path = n.kind == NodeKind::QualifiedName && n.children.size() == 2 && n.children[0]->kind == NodeKind::TemplateId
+        ? n.children[0]->children[0].get() : nullptr;   // or for `cat<L>` in it
+    if (path && path->kind == NodeKind::QualifiedName && path->children.size() > 1 && !path->resolved_decl
+        && path->children[0]->kind == NodeKind::TemplateId && holds_member_type_of_class_to_be_made(n, st)) return true;
+    return owner_of_member_template_not_made(n, st)
+        || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && names_member_of_class_to_come(*c, st); });
+}
+
 // The unpinned name `tr` of a member template named through a class, with the
 // class before it in `cls`; null when `n` is no such name. The parser writes
 // `O<int>::tr<int>` as a template-id whose head is the qualified name
@@ -2220,20 +2230,23 @@ HeadPin pin_member_template_heads(Node& n, const TargetMaps& maps,
             return std::max(verdict, pin_member_template_heads(n, maps, pinned, path_only));
         };
         const Declaration* const owner = class_of_path(*cls, st);
-        if (!owner && several && !pinned && cls->kind == NodeKind::TemplateId) {
-            // No class yet: the alias template it declares, in a copy.
+        // The alias template that the class declares, read in a copy with the arguments of the class.
+        const auto expand_in_class = [&] {
             Node id;
             id.kind = NodeKind::TemplateId;
             id.start_loc = n.start_loc;
             id.end_loc = n.end_loc;
             id.children.push_back(std::make_unique<Node>());
             id.children[0]->kind = NodeKind::QualifiedName;
-            id.children[0]->children.push_back(std::move(cls));
+            if (cls->kind == NodeKind::QualifiedName)
+                for (const NodePtr& c : cls->children) id.children[0]->children.push_back(deep_copy(*c));
+            else id.children[0]->children.push_back(deep_copy(*cls));
             id.children[0]->children.push_back(deep_copy(*name));
             id.children.push_back(deep_copy(*(k ? *n.children[k] : n).children[1]));
-            if (NodePtr target = expand_member_alias_template(id, st)) return replace_by(std::move(target));
-            cls = std::move(id.children[0]->children[0]);
-        }
+            return expand_member_alias_template(id, st);
+        };
+        if (!owner && several && !pinned && cls->kind == NodeKind::TemplateId)   // no class yet
+            if (NodePtr target = expand_in_class()) return replace_by(std::move(target));
         if (!owner) {
             // A namespace before the name is no class to wait for.
             if (names_template_id(*cls)) verdict = std::max(verdict, unknown);
@@ -2247,8 +2260,10 @@ HeadPin pin_member_template_heads(Node& n, const TargetMaps& maps,
         }
         if (!several) continue;
         // An alias template of the class: in a copy, what it stands for.
-        NodePtr target = member && !pinned
-            ? expand_alias_template_pattern(k ? *n.children[k] : n, *member) : nullptr;
+        // (`W<1>::type` with `using type = List<int>;` is the template `List` while no `List<int>` is made.)
+        NodePtr target = !member || pinned ? nullptr
+            : owner->is_template ? expand_in_class()
+                                 : expand_alias_template_pattern(k ? *n.children[k] : n, *member);
         if (target) return replace_by(std::move(target));
         verdict = HeadPin::Guess;
     }
@@ -3041,6 +3056,12 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
         }
         // `same<F<int>::Pre<List<char>>::type, List<char>>`.
         if (before_the_instances && a_member_type_is_not_known(requested)) {
+            if (decided) *decided = false;
+            return FoldSpecPick::Undecided;
+        }
+        // `same<typename W<1>::type::template cat<L>::type, L>` in the instance that is the first to name `W<1>`.
+        if (std::any_of(requested.begin(), requested.end(), [&](const Node* r) { return r && names_member_of_class_to_come(*r, *maps.st); })) {
+            ++g_arguments_without_a_type;
             if (decided) *decided = false;
             return FoldSpecPick::Undecided;
         }
@@ -6900,6 +6921,10 @@ NodePtr inline_type_alias_target(const Node& head, const Node& loc_from,
     // Bail out if any requested arg still references a dependent
     // template param — see `any_dependent_name_ref` rationale above.
     bool waits = false;
+    // `typename W<N>::type::template cat<List<int>>::type` in a template: whose `cat` that is, each instance says.
+    if (!head.children.empty() && head.children[0] && head.children[0]->kind == NodeKind::QualifiedName
+        && head.children[0]->children.size() > 2 && head.children[0]->children[0]
+        && head.children[0]->children[0]->kind == NodeKind::TemplateId && any_dependent_name_ref(*head.children[0])) return nullptr;
     if (head.children.size() >= 2 && head.children[1]) {
         for (const auto& c : head.children[1]->children) {
             if (!c || !any_dependent_name_ref(*c)) continue;
@@ -7096,6 +7121,11 @@ NodePtr try_inline_alias_template(const Node& tid, const TargetMaps& maps) {
     // `ptr` of another class.
     if (maps.st && member_alias_template_of_class_template(tid, *maps.st))
         return expand_member_alias_template(tid, *maps.st);
+    // `W<1>::type::push<int>`: whose `push` that is, the class `W<1>` says.
+    if (maps.st && owner_of_member_template_not_made(tid, *maps.st)) {
+        ++g_arguments_without_a_type;
+        return nullptr;
+    }
     std::string_view nm = template_id_name(tid);
     auto it = maps.collected->alias_templates.find(nm);
     if (it == maps.collected->alias_templates.end()) {

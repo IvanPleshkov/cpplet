@@ -462,6 +462,12 @@ NodePtr member_of_made_class(const Node& qname, SymbolTable& st) {
         named_owner = deep_copy(*owner);
         if (name_the_owner(*named_owner->children[0], st)) owner = named_owner.get();
     }
+    if (!tree_is_fully_reduced(*owner, &st)) {   // `Seq<0>::cat<typename Mk<2>::type>`
+        if (owner != named_owner.get()) named_owner = deep_copy(*owner);
+        reduce_inferred_alias_ids(named_owner, st);
+        if (!named_owner || named_owner->kind != NodeKind::TemplateId) return nullptr;
+        owner = named_owner.get();
+    }
     if (!tree_is_fully_reduced(*owner, &st)) return nullptr;
     const Declaration* const cls = class_decl_for_type(*owner, st, &st.root(), st.instance_registry());
     const auto* const found = cls && !cls->is_template && cls->introduced_scope ? cls->introduced_scope->find_direct(leaf->text) : nullptr;
