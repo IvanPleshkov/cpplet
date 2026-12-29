@@ -750,7 +750,7 @@ int instantiate_all(SymbolTable& st,
             collect_deferred_pointee_ids(*inst->tree,
                                          template_name_of(*req.template_id),
                                          req.template_id->children[1].get(),
-                                         may_end ? 0 : req.depth, deferred_pointees);
+                                         may_end ? 0 : req.depth, st.target_info(), deferred_pointees);
         }
         inst->scan_again_below = deferred_pointees.empty() ? 0
             : req.depth >= kPointeeDeferDepth ? kPointeeDeferDepth : kMemberFunctionDeferDepth;

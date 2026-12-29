@@ -2089,6 +2089,10 @@ void reread_function_typed_declaration(SymbolTable& st, const Node& member,
             if (res.is_ambiguous || res.candidates.size() != 1) return;
             const Declaration* a = res.candidates.front();
             if (!a || !a->ast_node || !a->owning_scope) return;
+            // `F f;` in `template <class F> struct H` beside `using F = int(int);`: the parameter hides the alias.
+            if (hop == 0 && name->kind == NodeKind::NameRef
+                && std::any_of(g_open_template_heads.begin(), g_open_template_heads.end(),
+                               [&](const Scope* head) { return head->by_name.count(name->text) != 0; })) return;
             const Node& ad = *a->ast_node;
             const Node* tgt = nullptr;
             if (ad.kind == NodeKind::UsingAliasDecl && ad.children.size() == 2) {

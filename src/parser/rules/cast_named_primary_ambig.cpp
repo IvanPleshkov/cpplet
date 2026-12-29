@@ -312,6 +312,16 @@ bool cast_named_primary_defers_to_pending_call(const Node& p,
     for (const Node* g = rhs; g && g->kind == NodeKind::ParenGroup && g->children.size() == 1 && g->children[0]
              && (g->children[0]->kind == NodeKind::BuiltinType || is_named_type_spelling(g->children[0]->kind));)
         g = peek(p, i, ++operand);
+    // `(I)(long)(a);`, `(I)(long)(a + b);`: a group behind the name of a builtin type is its operand.
+    for (long k = 1; k <= operand; ++k) {
+        const Node* const type = peek(p, i, k);
+        const Node* const x = peek(p, i, k + 1);
+        if (type && type->kind == NodeKind::ParenGroup && type->children.size() == 1 && type->children[0]
+            && type->children[0]->kind == NodeKind::BuiltinType && type->children[0]->keyword_id != KeywordId::Auto && x
+            && (x->kind == NodeKind::ParenExpr || (x->kind == NodeKind::ParenGroup && x->children.size() == 1
+                                                   && x->children[0] && is_expr_kind(x->children[0]->kind))))
+            return i == 0 || paren_group_may_start_cast(p, i);
+    }
     if (const Node* const x = operand > 1 ? peek(p, i, operand) : nullptr;
         x && (is_expr_kind(x->kind) || begins_unary_expression(*x))) {
         return i == 0 || paren_group_may_start_cast(p, i);

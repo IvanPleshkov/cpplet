@@ -3,6 +3,7 @@
 #include "parser/literal_value.h"
 #include "semantics/fold_constants.h"
 #include "semantics/ast_helpers.h"
+#include "semantics/ast_layout.h"
 
 #include "ir/arith_conv.h"
 #include "ir/callable_select.h"
@@ -3491,6 +3492,10 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 bytes = type_byte_align(module_->target, at);
                 if (bytes <= 0)
                     return placeholder(n, "alignof: type alignment unknown");
+                const Type* element = at;
+                while (element->kind == TypeKind::Array && element->array.elem) element = element->array.elem;
+                if (element->kind == TypeKind::Int || element->kind == TypeKind::Float)
+                    bytes = semantics::asked_alignment(n, sizeof_of_type(element), bytes);
             }
             auto out = make_node(IrKind::IntConst, n);
             out->int_value = bytes;
@@ -3529,6 +3534,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             // fall through to the FuncAddr / placeholder path below.
             {
                 bool satisfied = false;
+                const long calls_left = semantics::calls_left_to_the_backend();
                 if (evaluate_concept_id_to_bool(n, st_, current_scope_,
                                                  satisfied)) {
                     auto out = make_node(IrKind::BoolConst, n);
@@ -3546,6 +3552,8 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                                                [&](const NodePtr& c) { return c && holds_call(*c); }));
                     };
                     if (holds_call(n)) return placeholder(n, "concept-id: an argument has no value");
+                    if (semantics::calls_left_to_the_backend() != calls_left)
+                        return placeholder(n, "concept-id: a call in the concept has no value");
                     report_lowering_error(diag_loc(n),
                         "cannot determine the value of this concept-id");
                 }

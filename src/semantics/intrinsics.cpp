@@ -1511,6 +1511,7 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
     };
     KeywordId access = default_member_access(*body);
     bool declares_ctor = false, declares_default_ctor = false;
+    std::vector<const Node*> default_ctors;
     for (const auto& child : body->children) {
         if (!child) continue;
         if (child->kind == NodeKind::AccessSpec) { access = child->keyword_id; continue; }
@@ -1532,7 +1533,7 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
                 || std::all_of((*params)->children.begin(), (*params)->children.end(),
                        [](const NodePtr& p) { return p && p->children.size() >= 3; }))) {
                 declares_default_ctor = true;
-                if (!fn->is_defaulted || fn->is_deleted) result.default_ctor_trivial = false;
+                default_ctors.push_back(fn);
             }
         }
         if (uses_an_assignment(*fn)) {
@@ -1639,6 +1640,34 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
         state.decl = fn;
         result.operations[static_cast<std::size_t>(op)].push_back(state);
     }
+    // The default constructor that is chosen, `S() requires C = default;` beside `S() {}` ([special]/6): one whose
+    // clause does not hold is none, and one whose clause holds is better than one without.
+    if (default_ctors.size() > 1) {
+        std::vector<const Node*> with_clause;
+        for (std::size_t i = 0; i < default_ctors.size();) {
+            const auto& parts = default_ctors[i]->children;
+            const auto clause = std::find_if(parts.begin(), parts.end(), [](const NodePtr& c) {
+                return c && c->kind == NodeKind::RequiresClause && !c->children.empty() && c->children[0]; });
+            if (clause != parts.end()) {
+                const ConstraintResult cr = evaluate_constraint(*(*clause)->children[0], {}, {}, st, scope);
+                if (!cr.satisfied && !cr.undecided) {
+                    default_ctors.erase(default_ctors.begin() + static_cast<std::ptrdiff_t>(i));
+                    continue;
+                }
+                if (cr.satisfied && !cr.undecided) with_clause.push_back(default_ctors[i]);
+            }
+            ++i;
+        }
+        if (!with_clause.empty()) {
+            const Scope* const at = scope ? scope : &st.root();
+            default_ctors.clear();
+            for (const Node* const a : with_clause)
+                if (std::none_of(with_clause.begin(), with_clause.end(), [&](const Node* b) {
+                        return b != a && member_more_constrained(*b, *a, st, at); })) default_ctors.push_back(a);
+        }
+    }
+    for (const Node* const fn : default_ctors)
+        if (!fn->is_defaulted || fn->is_deleted) result.default_ctor_trivial = false;
     // #2910 — a class may declare several PROSPECTIVE destructors
     // ([class.dtor]/4); the selected one is viable and more constrained
     // than every other viable one, and a constrained declaration is more
@@ -3307,6 +3336,17 @@ static NodePtr fold_intrinsic_call(const Node& call, SymbolTable& st, std::strin
                                    Diagnostics* diagnostics, const Node* enclosing_class,
                                    const std::vector<LocalTypeAlias>* local_aliases, Scope* enclosing_scope);
 
+namespace {
+// Would the evaluation of `e` change an object or call a function?
+bool has_side_effect(const Node& e) {
+    if (e.kind == NodeKind::CallExpr || e.kind == NodeKind::PostfixUnaryOp
+        || (e.kind == NodeKind::BinaryOp && rules::is_assign_punct(e.punct_id))
+        || (e.kind == NodeKind::UnaryOp
+            && (e.punct_id == PunctuatorId::PlusPlus || e.punct_id == PunctuatorId::MinusMinus))) return true;
+    return std::any_of(e.children.begin(), e.children.end(), [](const NodePtr& c) { return c && has_side_effect(*c); });
+}
+}  // namespace
+
 NodePtr try_fold_intrinsic_call(const Node& call,
                                   SymbolTable& st,
                                   std::string_view file_name,
@@ -4313,6 +4353,15 @@ static NodePtr fold_intrinsic_call(const Node& call, SymbolTable& st, std::strin
         u->end_loc = call.end_loc;
         u->children.push_back(deep_copy(*args.children[0]));
         return u;
+    }
+    // `__builtin_constant_p(x)` never evaluates `x`. A constant is one; what else can be one where
+    // constants are evaluated, `n` of a `constexpr` function, is left to the function of that name
+    // (gnu_builtins.cpp), and what changes something or calls something is none.
+    if (name == "__builtin_constant_p" && args.children.size() == 1 && args.children[0]) {
+        const Node& arg = *ast_helpers::peel_parens(args.children[0].get());
+        if (arg.kind == NodeKind::StringLit || arg.kind == NodeKind::FloatLit
+            || try_fold_constant(arg, st, enclosing_scope, /*enumerators=*/true)) return make_int_lit(1, call);
+        return in_final_fold() && has_side_effect(arg) ? make_int_lit(0, call) : nullptr;
     }
     // `__builtin_unreachable()` / `__builtin_trap()` are NOT folded
     // here: they are compiler-builtin FUNCTIONS (scope_builder.cpp's
@@ -6182,7 +6231,12 @@ static NodePtr fold_intrinsic_call(const Node& call, SymbolTable& st, std::strin
         }
         if (!undecided && value && ctor_args.empty()) {
             bool waits = false;
-            if (type_lacks_default_init(*target, st, enclosing_scope, 0, false, false, nullptr, &waits))
+            // `const int()` is value-initialized ([meta.unary.prop]/9): only a `const` object with no initializer needs
+            // a constructor that is user-provided.
+            const Node* value_type = peel_type_alias_global(target.get());
+            while (value_type && value_type->kind == NodeKind::QualifiedType && !value_type->children.empty())
+                value_type = peel_type_alias_global(value_type->children[0].get());
+            if (type_lacks_default_init(value_type ? *value_type : *target, st, enclosing_scope, 0, false, false, nullptr, &waits))
                 return make_bool_lit(false, call);
             if (waits && !t_final_fold) return nullptr;
         }

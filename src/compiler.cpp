@@ -1,4 +1,5 @@
 #include "compiler.h"
+#include "gnu_builtins.h"
 #include "text_format.h"
 
 #include <unordered_set>
@@ -21,6 +22,7 @@
 #include "semantics/fold_variable_templates.h"
 #include "semantics/types_over_calls.h"
 #include "semantics/canonical_name.h"
+#include "semantics/deferred_members.h"
 #include "semantics/instantiate.h"
 #include "semantics/intrinsics.h"
 #include "semantics/merge_program.h"
@@ -304,242 +306,6 @@ ParserOptions parser_options(std::FILE* step_trace,
         opts.max_parse_passes = static_cast<std::size_t>(max_parse_passes);
     return opts;
 }
-
-// #2562 — the GCC / Clang LIBRARY builtins: `__builtin_X` is the C
-// library function `X`, callable with no header and no declaration
-// (gcc "Other Builtins"; clang "Library Builtins"). ONE table, one row
-// per builtin: its name and its definition, written in C++ over what
-// cpplet already implements — the copying / filling ones over the
-// interpreter's `__cpplet_memcpy` / `__cpplet_memmove` / `__cpplet_memset`
-// (the intrinsics std/cstring's `memcpy` / `memmove` / `memset` are), the
-// rest the same
-// byte loops as std/cstring's, with the C signatures (`strchr` takes
-// `const char*` and returns `char*`). `run_pipeline` parses the rows a
-// TU NAMES (`library_builtin_prelude`) and puts them in front of the TU's
-// own declarations, so a TU that never spells one is unchanged.
-struct LibraryBuiltin {
-    const char* name;
-    const char* definition;
-};
-constexpr const char* kLibraryBuiltinSupport =
-    "extern \"C\" void __cpplet_memcpy(void*, const void*, decltype(sizeof 0));\n"
-    "extern \"C\" void __cpplet_memmove(void*, const void*, decltype(sizeof 0));\n"
-    "extern \"C\" void __cpplet_memset(void*, int, decltype(sizeof 0));\n";
-
-// #1773 — the GCC / Clang bit-scan builtins, one row each, at every width
-// they come in. They are no library function, but they are called the
-// same way and need the same thing: a definition the TU need not
-// declare. Each is a `constexpr` loop over the operand's own bits, so it
-// folds where a constant expression needs it and runs in the interpreter
-// otherwise. The widths are the C types the builtins are declared over
-// (`unsigned long` is 32 bits on i386). `ctz` / `clz` of 0 is undefined
-// ([gcc] "the result is undefined"; Clang rejects it in a constant
-// expression), so it reaches `__builtin_trap()` instead of returning a
-// width; `ffs` / `popcount` / `parity` / `clrsb` are defined at 0.
-#define CPPLET_BITSCAN_WIDTH(UT) "int(sizeof(" UT ") * __CHAR_BIT__)"
-#define CPPLET_BITSCAN_CTZ_CLZ(SUF, UT)                                       \
-    {"__builtin_ctz" SUF,                                                      \
-     "constexpr int __builtin_ctz" SUF "(" UT " __x) {"                        \
-     " if (__x == 0) __builtin_trap(); int __n = 0;"                           \
-     " while ((__x & 1u) == 0) { __x = __x >> 1; ++__n; } return __n; }\n"},  \
-    {"__builtin_clz" SUF,                                                      \
-     "constexpr int __builtin_clz" SUF "(" UT " __x) {"                        \
-     " if (__x == 0) __builtin_trap();"                                        \
-     " const " UT " __top = (" UT ")1 << (" CPPLET_BITSCAN_WIDTH(UT) " - 1);"   \
-     " int __n = 0;"                                                           \
-     " while ((__x & __top) == 0) { __x = __x << 1; ++__n; } return __n; }\n"}
-#define CPPLET_BITSCAN(SUF, UT, ST)                                            \
-    CPPLET_BITSCAN_CTZ_CLZ(SUF, UT),                                           \
-    {"__builtin_popcount" SUF,                                                 \
-     "constexpr int __builtin_popcount" SUF "(" UT " __x) {"                   \
-     " int __n = 0;"                                                           \
-     " while (__x != 0) { __n += int(__x & 1u); __x = __x >> 1; }"             \
-     " return __n; }\n"},                                                      \
-    {"__builtin_parity" SUF,                                                   \
-     "constexpr int __builtin_parity" SUF "(" UT " __x) {"                     \
-     " int __n = 0;"                                                           \
-     " while (__x != 0) { __n ^= int(__x & 1u); __x = __x >> 1; }"             \
-     " return __n; }\n"},                                                      \
-    {"__builtin_ffs" SUF,                                                      \
-     "constexpr int __builtin_ffs" SUF "(" ST " __v) {"                        \
-     " " UT " __x = (" UT ")__v; if (__x == 0) return 0; int __n = 1;"         \
-     " while ((__x & 1u) == 0) { __x = __x >> 1; ++__n; } return __n; }\n"},  \
-    {"__builtin_clrsb" SUF,                                                    \
-     "constexpr int __builtin_clrsb" SUF "(" ST " __v) {"                      \
-     " " UT " __x = __v < 0 ? (" UT ")~__v : (" UT ")__v;"                     \
-     " const int __w = " CPPLET_BITSCAN_WIDTH(UT) ";"                          \
-     " const " UT " __top = (" UT ")1 << (__w - 1);"                           \
-     " int __n = 0;"                                                           \
-     " while (__n < __w && (__x & __top) == 0) { __x = __x << 1; ++__n; }"     \
-     " return __n - 1; }\n"}
-
-// `__builtin_nan(p)` where `p` is no literal: the `nan` of the C library, whose payload is
-// `strtoull(p, 0)` when all of `p` is that number ([std/cmath] `nan_payload`), else 0. `BITS` are
-// the low bits of a quiet NaN of the type, `MASK` those of the payload.
-#define CPPLET_NAN(SUF, FT, BITS, MASK)                                       \
-    {"__builtin_nan" SUF,                                                      \
-     "inline " FT " __builtin_nan" SUF "(const char* __s) {"                   \
-     " unsigned __b = 10; if (*__s == '0') { __b = 8; ++__s;"                  \
-     " if (*__s == 'x' || *__s == 'X') { __b = 16; ++__s; } }"                 \
-     " unsigned long long __v = 0; bool __sat = false;"                        \
-     " for (; *__s; ++__s) { const char __c = *__s; unsigned __d = 99;"        \
-     " if (__c >= '0' && __c <= '9') __d = __c - '0';"                         \
-     " else if (__c >= 'a' && __c <= 'f') __d = __c - 'a' + 10;"               \
-     " else if (__c >= 'A' && __c <= 'F') __d = __c - 'A' + 10;"               \
-     " if (__d >= __b) { __v = 0; break; }"                                    \
-     " __sat = __sat || __v > (~0ull - __d) / __b; __v = __v * __b + __d; }"   \
-     " if (__sat && !*__s) __v = ~0ull;"                                       \
-     " " FT " __r = __builtin_nan" SUF "(\"\"); " BITS " __u;"                 \
-     " __cpplet_memcpy(&__u, &__r, sizeof __u); __u |= __v & " MASK ";"        \
-     " __cpplet_memcpy(&__r, &__u, sizeof __u); return __r; }\n"}
-
-constexpr LibraryBuiltin kLibraryBuiltins[] = {
-    CPPLET_NAN("", "double", "unsigned long long", "0x7ffffffffffffull"),
-    CPPLET_NAN("f", "float", "unsigned int", "0x3fffffu"),
-    CPPLET_NAN("l", "long double", "unsigned long long",
-               "(__LDBL_MANT_DIG__ == 64 ? 0x3fffffffffffffffull : ~0ull)"),
-    CPPLET_BITSCAN("", "unsigned int", "int"),
-    CPPLET_BITSCAN("l", "unsigned long", "long"),
-    CPPLET_BITSCAN("ll", "unsigned long long", "long long"),
-    // Clang's `unsigned short` ctz / clz (no ffs / popcount / parity /
-    // clrsb at that width in either compiler).
-    CPPLET_BITSCAN_CTZ_CLZ("s", "unsigned short"),
-    {"__builtin_memcpy",
-     "inline void* __builtin_memcpy(void* __d, const void* __s, decltype(sizeof 0) __n)"
-     " { __cpplet_memcpy(__d, __s, __n); return __d; }\n"},
-    {"__builtin_memmove",
-     "inline void* __builtin_memmove(void* __d, const void* __s, decltype(sizeof 0) __n)"
-     " { __cpplet_memmove(__d, __s, __n); return __d; }\n"},
-    {"__builtin_memset",
-     "inline void* __builtin_memset(void* __d, int __c, decltype(sizeof 0) __n)"
-     " { __cpplet_memset(__d, __c, __n); return __d; }\n"},
-    {"__builtin_memcmp",
-     "inline int __builtin_memcmp(const void* __a, const void* __b, decltype(sizeof 0) __n) {"
-     " const unsigned char* __p = (const unsigned char*)__a;"
-     " const unsigned char* __q = (const unsigned char*)__b;"
-     " for (decltype(sizeof 0) __i = 0; __i < __n; ++__i)"
-     " { if (__p[__i] != __q[__i]) return __p[__i] < __q[__i] ? -1 : 1; }"
-     " return 0; }\n"},
-    {"__builtin_memchr",
-     "inline void* __builtin_memchr(const void* __s, int __c, decltype(sizeof 0) __n) {"
-     " const unsigned char* __p = (const unsigned char*)__s;"
-     " for (decltype(sizeof 0) __i = 0; __i < __n; ++__i)"
-     " { if (__p[__i] == (unsigned char)__c) return (void*)(__p + __i); }"
-     " return nullptr; }\n"},
-    {"__builtin_strlen",
-     "inline decltype(sizeof 0) __builtin_strlen(const char* __s)"
-     " { decltype(sizeof 0) __n = 0; while (__s[__n] != '\\0') ++__n; return __n; }\n"},
-    {"__builtin_strcmp",
-     "inline int __builtin_strcmp(const char* __a, const char* __b) {"
-     " decltype(sizeof 0) __i = 0;"
-     " while (__a[__i] != '\\0' && __a[__i] == __b[__i]) ++__i;"
-     " if ((unsigned char)__a[__i] == (unsigned char)__b[__i]) return 0;"
-     " return (unsigned char)__a[__i] < (unsigned char)__b[__i] ? -1 : 1; }\n"},
-    {"__builtin_strncmp",
-     "inline int __builtin_strncmp(const char* __a, const char* __b, decltype(sizeof 0) __n) {"
-     " for (decltype(sizeof 0) __i = 0; __i < __n; ++__i) {"
-     " if ((unsigned char)__a[__i] != (unsigned char)__b[__i])"
-     " return (unsigned char)__a[__i] < (unsigned char)__b[__i] ? -1 : 1;"
-     " if (__a[__i] == '\\0') return 0; }"
-     " return 0; }\n"},
-    {"__builtin_strchr",
-     "inline char* __builtin_strchr(const char* __s, int __c) {"
-     " for (;; ++__s) { if (*__s == (char)__c) return (char*)__s;"
-     " if (*__s == '\\0') return nullptr; } }\n"},
-    {"__builtin_strrchr",
-     "inline char* __builtin_strrchr(const char* __s, int __c) {"
-     " const char* __r = nullptr;"
-     " for (;; ++__s) { if (*__s == (char)__c) __r = __s;"
-     " if (*__s == '\\0') return (char*)__r; } }\n"},
-    {"__builtin_strcpy",
-     "inline char* __builtin_strcpy(char* __d, const char* __s) {"
-     " decltype(sizeof 0) __i = 0;"
-     " for (; __s[__i] != '\\0'; ++__i) __d[__i] = __s[__i];"
-     " __d[__i] = '\\0'; return __d; }\n"},
-    {"__builtin_strncpy",
-     "inline char* __builtin_strncpy(char* __d, const char* __s, decltype(sizeof 0) __n) {"
-     " decltype(sizeof 0) __i = 0;"
-     " for (; __i < __n && __s[__i] != '\\0'; ++__i) __d[__i] = __s[__i];"
-     " for (; __i < __n; ++__i) __d[__i] = '\\0';"
-     " return __d; }\n"},
-    {"__builtin_strcat",
-     "inline char* __builtin_strcat(char* __d, const char* __s) {"
-     " decltype(sizeof 0) __e = 0; while (__d[__e] != '\\0') ++__e;"
-     " decltype(sizeof 0) __i = 0;"
-     " for (; __s[__i] != '\\0'; ++__i) __d[__e + __i] = __s[__i];"
-     " __d[__e + __i] = '\\0'; return __d; }\n"},
-    {"__builtin_strncat",
-     "inline char* __builtin_strncat(char* __d, const char* __s, decltype(sizeof 0) __n) {"
-     " decltype(sizeof 0) __e = 0; while (__d[__e] != '\\0') ++__e;"
-     " decltype(sizeof 0) __i = 0;"
-     " for (; __i < __n && __s[__i] != '\\0'; ++__i) __d[__e + __i] = __s[__i];"
-     " __d[__e + __i] = '\\0'; return __d; }\n"},
-};
-
-// #2469 — [basic.stc.dynamic.general]/2: the replaceable global
-// allocation and deallocation functions are implicitly declared in global
-// scope in every translation unit, `<new>` or not. Declared here (the forms
-// without `std::align_val_t`, which a TU without `<new>` cannot name) for a
-// TU that spells an `operator new` / `operator delete` (a call, a
-// replacement, a class's own that forwards to `::operator new`) and does
-// not include std/new, which declares all of them itself (`nothrow_t` is
-// its mark). A call of one the program does not define is served by the
-// executor (`callable_select::is_executor_served_allocation_fn`).
-constexpr const char* kImplicitAllocationFunctions =
-    "void* operator new(decltype(sizeof 0));\n"
-    "void* operator new[](decltype(sizeof 0));\n"
-    "void operator delete(void*) noexcept;\n"
-    "void operator delete[](void*) noexcept;\n"
-    "void operator delete(void*, decltype(sizeof 0)) noexcept;\n"
-    "void operator delete[](void*, decltype(sizeof 0)) noexcept;\n";
-
-// The definitions of every library builtin `tokens` names, or "" when
-// it names none; and the implicit allocation-function declarations
-// (#2469) when the TU needs them.
-std::string library_builtin_prelude(const std::vector<Token>& tokens) {
-    constexpr std::size_t kCount = std::size(kLibraryBuiltins);
-    std::vector<bool> named(kCount, false);
-    bool any = false;
-    bool names_alloc_fn = false, has_std_new = false;
-    for (std::size_t k = 0; k < tokens.size(); ++k) {
-        const Token& t = tokens[k];
-        if (t.kind == TokenKind::Keyword && k + 1 < tokens.size()
-            && tokens[k + 1].kind == TokenKind::Keyword) {
-            const auto* a = std::get_if<KeywordId>(&t.payload);
-            const auto* b = std::get_if<KeywordId>(&tokens[k + 1].payload);
-            if (a && b && *a == KeywordId::Operator
-                && (*b == KeywordId::New || *b == KeywordId::Delete))
-                names_alloc_fn = true;
-            continue;
-        }
-        if (t.kind != TokenKind::Identifier) continue;
-        if (const auto* id = std::get_if<std::string_view>(&t.payload);
-            id && *id == "nothrow_t") {
-            has_std_new = true;
-            continue;
-        }
-        const auto* id = std::get_if<std::string_view>(&t.payload);
-        if (!id || id->size() < 10 || id->substr(0, 10) != "__builtin_") continue;
-        // `__builtin_nan("5")` is a constant (intrinsics.cpp), in `<limits>` and `<cmath>` as well.
-        if (id->substr(10, 3) == "nan" && k + 2 < tokens.size() && tokens[k + 2].kind == TokenKind::StringLiteral)
-            continue;
-        for (std::size_t i = 0; i < kCount; ++i) {
-            if (*id == kLibraryBuiltins[i].name) { named[i] = true; any = true; }
-        }
-    }
-    std::string src;
-    if (names_alloc_fn && !has_std_new) src = kImplicitAllocationFunctions;
-    if (!any) return src;
-    src += kLibraryBuiltinSupport;
-    for (std::size_t i = 0; i < kCount; ++i)
-        if (named[i]) src += kLibraryBuiltins[i].definition;
-    return src;
-}
-
-#undef CPPLET_NAN
-#undef CPPLET_BITSCAN
-#undef CPPLET_BITSCAN_CTZ_CLZ
-#undef CPPLET_BITSCAN_WIDTH
 
 }  // namespace
 
@@ -1435,7 +1201,7 @@ int Compiler::run_pipeline(Stage stop) {
         // #2562 — the library builtins this TU names, defined in front of
         // its first declaration. Parsed on their own (the TU's token
         // indices key `anon_ids`), at line 0: before every line of the TU.
-        if (std::string prelude = library_builtin_prelude(tokens);
+        if (std::string prelude = library_builtin_prelude(tokens, target_->info);
             !prelude.empty() && tu->root) {
             const std::string bpath = "<cpplet-library-builtins>";
             tu->builtin_preprocessor = std::make_unique<Preprocessor>(
@@ -2016,7 +1782,7 @@ int Compiler::run_pipeline(Stage stop) {
                 }
                 break;
             }
-            if (has_object_call_requests(st)
+            if ((has_object_call_requests(st) || (entries_after != entries_before && some_classes_are_deferred()))
                 && request_rounds < max_instantiation_depth_) {
                 ++request_rounds;
             }
@@ -2198,6 +1964,9 @@ int Compiler::run_pipeline(Stage stop) {
         if (semantics::fold_instance_template_args_with_backend(registry, *module, evaluator))
             any_folded = true;
     });
+    timed("compute_calls_left_to_the_backend", [&] {
+        if (semantics::compute_calls_left_to_the_backend(*module, evaluator)) any_folded = true;
+    });
     timed("enforce_consteval_calls", [&] {
         any_folded = semantics::enforce_consteval_calls(*root, st, *module, evaluator, diagnostics_) || any_folded;
     });
@@ -2243,6 +2012,7 @@ int Compiler::run_pipeline(Stage stop) {
         module->tu_paths = tu_paths;
         timed("load_module#2", [&] { evaluator.load(*module); });
         any_folded = semantics::fold_unread_constants_with_backend(*root, registry, *module, evaluator);
+        if (semantics::compute_calls_left_to_the_backend(*module, evaluator)) any_folded = true;
     }
 
     semantics::record_immediate_calls_in_instances(*root, st, *module);

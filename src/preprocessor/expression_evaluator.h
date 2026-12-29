@@ -13,10 +13,13 @@
 // Evaluates a constant integer expression used by `#if` and `#elif`.
 //
 // Pipeline ([cpp.cond]/4):
-//   1) Each `defined NAME` / `defined(NAME)`, `__has_include(...)`, and
-//      `__has_cpp_attribute(...)` is replaced by a pp-number BEFORE macro
-//      expansion (their arguments are NOT macro-expanded).
-//   2) Remaining identifiers go through the supplied macro-expand callback.
+//   1) Each `defined NAME` / `defined(NAME)`, `__has_include(...)`,
+//      `__has_cpp_attribute(...)`, `__has_builtin(...)` and `__has_embed(...)`
+//      is replaced by a pp-number BEFORE macro expansion (their arguments are
+//      NOT macro-expanded).
+//   2) Remaining identifiers go through the supplied macro-expand callback;
+//      what it leaves of the queries, `#define HAS(x) __has_builtin(x)`, is
+//      replaced then.
 //   3) Any identifier still present after expansion is replaced by 0.
 //   4) The resulting token sequence is parsed as a constant integer
 //      expression and evaluated at int64_t precision.
@@ -54,6 +57,8 @@ public:
         // the standard version value, or 0 if unknown.
         std::function<std::int64_t(std::string_view attribute_name)>
             has_cpp_attribute;
+        // Resolves `__has_builtin(name)`, 1 or 0.
+        std::function<std::int64_t(std::string_view name)> has_builtin;
         // Resolves `__has_embed`. Same header-name resolution as
         // `__has_include`; returns `__STDC_EMBED_NOT_FOUND__` (0),
         // `__STDC_EMBED_FOUND__` (1), or `__STDC_EMBED_EMPTY__` (2).
@@ -85,8 +90,10 @@ private:
         const std::vector<PreprocessingToken>& input) const;
     std::vector<PreprocessingToken> substitute_has_include(
         const std::vector<PreprocessingToken>& input) const;
-    std::vector<PreprocessingToken> substitute_has_cpp_attribute(
-        const std::vector<PreprocessingToken>& input) const;
+    // `query(name)`, for `__has_cpp_attribute` and `__has_builtin`.
+    std::vector<PreprocessingToken> substitute_has_name(
+        const std::vector<PreprocessingToken>& input, std::string_view query,
+        const std::function<std::int64_t(std::string_view)>& answer) const;
     std::vector<PreprocessingToken> substitute_has_embed(
         const std::vector<PreprocessingToken>& input) const;
     std::vector<PreprocessingToken> expand_macros(

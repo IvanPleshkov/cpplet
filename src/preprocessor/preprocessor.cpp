@@ -1,5 +1,6 @@
 #include "preprocessor/preprocessor.h"
 
+#include "gnu_builtins.h"
 #include "lexer/lexer.h"
 #include "lexer/preprocessing_token_lexer.h"
 #include "preprocessor/expression_evaluator.h"
@@ -172,6 +173,9 @@ void Preprocessor::init_predefined_macros(const target::Target& target) {
         target.info.predefine_macros(sink);
         define_builtin_macros(std::move(sink.text));
     }
+    // The orders of `__atomic_load_n` and the others: numbers of a `std::memory_order`.
+    define_builtin_macros("__ATOMIC_RELAXED 0\n__ATOMIC_CONSUME 1\n__ATOMIC_ACQUIRE 2\n"
+                          "__ATOMIC_RELEASE 3\n__ATOMIC_ACQ_REL 4\n__ATOMIC_SEQ_CST 5\n");
     // `__has_embed` result constants per [cpp.embed].
     add("__STDC_EMBED_NOT_FOUND__", "0", PreprocessingTokenKind::PreprocessingNumber);
     add("__STDC_EMBED_FOUND__",     "1", PreprocessingTokenKind::PreprocessingNumber);
@@ -558,13 +562,20 @@ void Preprocessor::skip_to_end_of_directive() {
     }
 }
 
+// [cpp.cond]/2, /5: the queries that a condition may contain are defined, and
+// so is GCC's and Clang's `__has_builtin`.
+bool Preprocessor::is_defined(std::string_view name) {
+    record_macro_query(name);
+    return macros_.find(name) != macros_.end() || name == "__has_include" || name == "__has_cpp_attribute"
+        || name == "__has_embed" || name == "__has_builtin";
+}
+
 void Preprocessor::process_ifdef(bool invert) {
     Source& s = top();
     bool local_taken = false;
     if (s.position < s.tokens.size()
         && s.tokens[s.position].kind == PreprocessingTokenKind::Identifier) {
-        record_macro_query(s.tokens[s.position].lexeme);
-        const bool defined = macros_.find(s.tokens[s.position].lexeme) != macros_.end();
+        const bool defined = is_defined(s.tokens[s.position].lexeme);
         local_taken = invert ? !defined : defined;
     }
     conditional_stack_.push_back({local_taken, local_taken, /*seen_else=*/false});
@@ -638,9 +649,7 @@ void Preprocessor::process_elifdef(bool invert) {
     bool local_taken = false;
     if (s.position < s.tokens.size()
         && s.tokens[s.position].kind == PreprocessingTokenKind::Identifier) {
-        record_macro_query(s.tokens[s.position].lexeme);
-        const bool defined =
-            macros_.find(s.tokens[s.position].lexeme) != macros_.end();
+        const bool defined = is_defined(s.tokens[s.position].lexeme);
         local_taken = invert ? !defined : defined;
     }
     frame.branch_taken = local_taken;
@@ -707,10 +716,7 @@ bool Preprocessor::evaluate_directive_expression() {
     }
 
     ExpressionEvaluator::Callbacks callbacks;
-    callbacks.is_macro_defined = [this](std::string_view name) {
-        record_macro_query(name);
-        return macros_.find(name) != macros_.end();
-    };
+    callbacks.is_macro_defined = [this](std::string_view name) { return is_defined(name); };
     callbacks.expand_at =
         [this](const std::vector<PreprocessingToken>& tokens,
                std::size_t& position,
@@ -726,6 +732,9 @@ bool Preprocessor::evaluate_directive_expression() {
                        ? 1 : 0;
         };
     callbacks.has_cpp_attribute = &Preprocessor::has_cpp_attribute_value;
+    callbacks.has_builtin = [this](std::string_view name) -> std::int64_t {
+        return ::has_builtin(name, target_info_) ? 1 : 0;
+    };
     callbacks.has_embed =
         [this](std::string_view name, bool is_quoted_form) -> std::int64_t {
             const std::string_view including_path = top().path;
@@ -1400,11 +1409,7 @@ void Preprocessor::process_embed(std::vector<PreprocessedToken>& out) {
             param_tokens.begin() + inner_end);
         if (pname == "limit") {
             ExpressionEvaluator::Callbacks cb;
-            cb.is_macro_defined =
-                [this](std::string_view nm) {
-                    record_macro_query(nm);
-                    return macros_.find(nm) != macros_.end();
-                };
+            cb.is_macro_defined = [this](std::string_view nm) { return is_defined(nm); };
             cb.expand_at =
                 [this](const std::vector<PreprocessingToken>& tokens,
                        std::size_t& position,

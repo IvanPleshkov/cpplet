@@ -450,10 +450,25 @@ namespace {
 // What `type` stands for in `G<int>::Pre<List<char>>::type`, read in the class once that is made: where a partial
 // specialization of the member template has it, the text of the templates does not say it.
 NodePtr member_of_made_class(const Node& qname, SymbolTable& st) {
-    const Node* const owner = qname.kind == NodeKind::QualifiedName && qname.children.size() == 2 ? qname.children[0].get() : nullptr;
+    const Node* owner = qname.kind == NodeKind::QualifiedName && qname.children.size() == 2 ? qname.children[0].get() : nullptr;
     const Node* const leaf = owner ? qname.children[1].get() : nullptr;
     if (!owner || owner->kind != NodeKind::TemplateId || !leaf || leaf->kind != NodeKind::NameRef || !st.instance_registry()
-        || !args_are_concrete(*owner) || !tree_is_fully_reduced(*owner, &st)) return nullptr;
+        || !args_are_concrete(*owner)) return nullptr;
+    // `Mk<1>::type::cat<Seq<0>>`: the class is known as `Seq<0>::cat<Seq<0>>`.
+    NodePtr named_owner;
+    if (const Node* const head = owner->children.empty() ? nullptr : owner->children[0].get();
+        head && head->kind == NodeKind::QualifiedName && head->children.size() > 2 && head->children[0]
+        && head->children[0]->kind == NodeKind::TemplateId) {
+        named_owner = deep_copy(*owner);
+        if (name_the_owner(*named_owner->children[0], st)) owner = named_owner.get();
+    }
+    if (!tree_is_fully_reduced(*owner, &st)) {   // `Seq<0>::cat<typename Mk<2>::type>`
+        if (owner != named_owner.get()) named_owner = deep_copy(*owner);
+        reduce_inferred_alias_ids(named_owner, st);
+        if (!named_owner || named_owner->kind != NodeKind::TemplateId) return nullptr;
+        owner = named_owner.get();
+    }
+    if (!tree_is_fully_reduced(*owner, &st)) return nullptr;
     const Declaration* const cls = class_decl_for_type(*owner, st, &st.root(), st.instance_registry());
     const auto* const found = cls && !cls->is_template && cls->introduced_scope ? cls->introduced_scope->find_direct(leaf->text) : nullptr;
     const Declaration* const alias = found && found->size() == 1 ? found->front() : nullptr;

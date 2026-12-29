@@ -798,6 +798,46 @@ static bool class_is_or_base_of(const Declaration* p, const Declaration* c, Symb
 
 }  // namespace
 
+// `S(const S&) requires C = default; S(const S&);`: where the clause holds, the constructor with it is better for every
+// call than another one with the same parameters ([over.match.best.general]/2.6). An explicit one is no candidate
+// everywhere, so it hides explicit ones only.
+static void drop_outranked_constructors(std::vector<const Declaration*>& ctors, SymbolTable& st, const Scope* scope) {
+    const auto params = [](const Declaration& d) -> const Node* {
+        const Node* const n = d.ast_node;
+        return !d.is_template && n && (n->kind == NodeKind::CtorDef || n->kind == NodeKind::CtorDecl) && n->children.size() > 1
+            && n->children[1] && n->children[1]->kind == NodeKind::ParamList ? n->children[1].get() : nullptr;
+    };
+    const auto same = [&](const Node& a, const Node& b) {
+        if (a.children.size() != b.children.size()) return false;
+        for (std::size_t i = 0; i < a.children.size(); ++i) {
+            const Node* const p = a.children[i].get();
+            const Node* const q = b.children[i].get();
+            if (!p || !q || p->kind != q->kind) return false;
+            if (p->kind == NodeKind::ParamDecl
+                && (p->children.empty() || q->children.empty() || !p->children[0] || !q->children[0]
+                    || !types_equal_with_identity(*p->children[0], *q->children[0], st.target_info()))) return false;
+        }
+        return true;
+    };
+    std::vector<const Declaration*> outranked;
+    for (const Declaration* const best : ctors) {
+        const Node* const own = best && best->associated_constraints() ? params(*best) : nullptr;
+        if (!own) continue;
+        std::vector<const Declaration*> worse;
+        for (const Declaration* const other : ctors)
+            if (other && other != best && other->owning_scope == best->owning_scope && (!best->is_explicit || other->is_explicit))
+                if (const Node* const theirs = params(*other); theirs && same(*own, *theirs)
+                    && is_more_constrained(best->associated_constraints(), {}, {}, other->associated_constraints(), {}, {}, st,
+                                           best->owning_scope)) worse.push_back(other);
+        if (worse.empty()) continue;
+        const ConstraintResult holds = evaluate_associated_constraints(best->associated_constraints(), {}, {}, st, scope);
+        if (holds.satisfied && !holds.undecided) outranked.insert(outranked.end(), worse.begin(), worse.end());
+    }
+    if (outranked.empty()) return;
+    ctors.erase(std::remove_if(ctors.begin(), ctors.end(), [&](const Declaration* d) {
+        return std::find(outranked.begin(), outranked.end(), d) != outranked.end(); }), ctors.end());
+}
+
 // #2954 r2 — [namespace.udecl]/14: a constructor a using-declarator
 // inherits is hidden by a constructor of the class itself with the same
 // parameter-type-list (top-level cv dropped, [dcl.fct]/5; an alias
@@ -1135,6 +1175,7 @@ bool probe_construct(const Node& target_type,
         *undecided = true;
         return false;
     }
+    drop_outranked_constructors(ctor_set, st, scope);
     drop_inherited_ctors_hidden_by_own(ctor_set, *cls_decl, st, arg_types.size(), arg_types.size() == 1 && arg_types[0]
         ? class_decl_for_type(*unwrap_type_for_probe(arg_types[0]), st, scope, st.instance_registry()) : nullptr);
     // The implicit default constructor is better than one that is inherited ([over.match.best.general]/2.7).

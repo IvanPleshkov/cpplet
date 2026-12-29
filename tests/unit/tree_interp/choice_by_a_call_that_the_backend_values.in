@@ -1,0 +1,65 @@
+// #3451 -- a call that only the backend can value (a local reference, `new`, a string literal walked by a
+// pointer) decides which specialization, overload or object a program means. The choice waits for the value.
+template <bool B, class T = void> struct enable_if {};
+template <class T> struct enable_if<true, T> { using type = T; };
+template <bool B, class T = void> using enable_if_t = typename enable_if<B, T>::type;
+
+constexpr int g(int n) { int k = n; int& r = k; return r + 1; }
+constexpr int vn(int k) { int* p = new int(3 + k); int r = *p; delete p; return r; }
+constexpr int len(const char* s) { int n = 1; while (*s) { n += *s == 'b' ? 1 : 2; ++s; } return n; }
+template <int N> constexpr int gt() { int k = N; int& r = k; return r + 1; }
+
+// The bound of an array in an argument.
+template <class T> struct Q { static constexpr int v = 1; };
+template <> struct Q<char[8]> { static constexpr int v = 2; };
+using Eight = char[g(7)];
+
+// A concept, on a parameter, on a partial specialization, as a value and on a constructor.
+template <class T> concept Big = sizeof(T) > g(3);
+template <Big T> int cn(T) { return 1; }
+template <class T> int cn(T) { return 2; }
+template <class T> struct P { static constexpr int v = 3; };
+template <Big T> struct P<T> { static constexpr int v = 4; };
+template <bool B> struct Flag { static constexpr int v = 5; };
+template <> struct Flag<true> { static constexpr int v = 6; };
+struct X {
+    template <class T> requires (sizeof(T) > g(3)) X(T) : v(1) {}
+    template <class T> X(T) : v(2) {}
+    int v;
+};
+
+// `enable_if`, in a partial specialization and in a parameter of a function template.
+template <int N, class = void> struct En { static constexpr int v = 2; };
+template <int N> struct En<N, enable_if_t<(vn(N) > 5)>> { static constexpr int v = 3; };
+template <int N, enable_if_t<(vn(N) > 5), int> = 0> int ef() { return 1; }
+template <int N, enable_if_t<!(vn(N) > 5), int> = 0> int ef() { return 2; }
+
+// The value of an instance of a function template, and of a string literal.
+template <int N> requires (gt<N>() > 3) int fg() { return 1; }
+template <int N> int fg() { return 2; }
+template <int N> requires (len("bb") == N) int fs() { return 1; }
+template <int N> int fs() { return 2; }
+
+// One object of a variable template, whatever names the argument.
+template <int N> int obj = N;
+constexpr int kTwo = len("b");
+constexpr int kFour = g(3);
+
+int main() {
+    if (Q<char[g(7)]>::v != 2) return 50;
+    if (Q<Eight>::v != 2) return 51;
+    if (Q<char[g(6)]>::v != 1) return 52;
+    if (cn(1.0) != 1 || cn('c') != 2) return 53;
+    if (P<double>::v != 4 || P<char>::v != 3) return 54;
+    if (Flag<Big<double>>::v != 6 || Flag<Big<char>>::v != 5) return 55;
+    if (X(1.0).v != 1 || X('a').v != 2) return 56;
+    if (En<2>::v != 2 || En<4>::v != 3) return 57;
+    if (ef<2>() != 2 || ef<4>() != 1) return 58;
+    if (fg<2>() != 2 || fg<4>() != 1) return 59;
+    if (fs<3>() != 1 || fs<4>() != 2) return 60;
+    obj<kTwo> = 5;
+    if (obj<2> != 5) return 61;
+    obj<kFour> = 9;
+    if (obj<4> != 9 || obj<g(3)> != 9 || obj<2> != 5) return 62;
+    return 42;
+}

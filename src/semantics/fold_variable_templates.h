@@ -59,6 +59,8 @@ void note_argument_without_a_type();
 // Does the value of `n` depend on what an unevaluated operand names (`noexcept(e)`, `requires { e; }`)?
 // In a template that is for each instance to say, whatever the names in it are.
 bool holds_an_operand(const Node& n);
+// Does `n` name `decltype(v)` of a variable whose class template arguments are still to be deduced?
+bool mentions_pending_ctad_decltype(const Node& n);
 
 // While the instance of a template has no closure classes of its own yet
 // (`synthesize_pack_capture_closures`), a `decltype` that names one has no answer: that is the

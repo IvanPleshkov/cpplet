@@ -56,6 +56,12 @@ std::int64_t ast_sizeof(const Node& type, SymbolTable& st, const Scope* scope,
                         AstLayoutRefusal* refusal = nullptr);
 std::int64_t ast_alignof(const Node& type, SymbolTable& st, const Scope* scope,
                          AstLayoutRefusal* refusal = nullptr);
+// The alignment that `query` asks for of a scalar type of `size` with the alignment `align`, or of an array
+// of it: `__alignof__(double)` is 8 on i386, where `alignof(double)` is 4.
+std::int64_t asked_alignment(const Node& query, std::int64_t size, std::int64_t align);
+// `ast_alignof` as `query` asks for it.
+std::int64_t ast_alignof_asked(const Node& query, const Node& type, SymbolTable& st, const Scope* scope,
+                               AstLayoutRefusal* refusal = nullptr);
 
 // The record engine's empty-class property, when the type can be
 // described exactly. Non-record / unavailable layouts return nullopt.

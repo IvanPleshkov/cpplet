@@ -104,10 +104,11 @@ struct ClassAround {
 // The type `n`, written in the classes `around` (the innermost first), as it is written
 // outside: a member's name becomes `path::name`, the class's own `path`.
 void qualify_member_names(NodePtr& n, const std::vector<ClassAround>& around,
-                          const SubstitutionMap& params, const SubstitutionPackMap& packs) {
+                          const SubstitutionMap& params, const SubstitutionPackMap& packs,
+                          const std::unordered_set<std::string_view>& hidden = {}) {
     if (!n) return;
     if (n->kind == NodeKind::QualifiedName || n->kind == NodeKind::MemberAccess) {
-        if (!n->children.empty()) qualify_member_names(n->children[0], around, params, packs);
+        if (!n->children.empty()) qualify_member_names(n->children[0], around, params, packs, hidden);
         return;
     }
     if (n->kind != NodeKind::NameRef) {
@@ -117,11 +118,17 @@ void qualify_member_names(NodePtr& n, const std::vector<ClassAround>& around,
             && std::none_of(around.begin(), around.end(), [&](const ClassAround& c) {
                    return c.members->find_direct(n->children[0]->text);
                });
+        std::unordered_set<std::string_view> inner;
+        if (n->kind == NodeKind::RequiresExpr || n->kind == NodeKind::LambdaExpr) {
+            inner = hidden;
+            ast_helpers::add_parameter_names(*n, inner);
+        }
+        const auto& hidden_in = inner.empty() ? hidden : inner;
         for (std::size_t i = id ? 1 : 0; i < n->children.size(); ++i)
-            qualify_member_names(n->children[i], around, params, packs);
+            qualify_member_names(n->children[i], around, params, packs, hidden_in);
         return;
     }
-    if (params.count(n->text) || packs.count(n->text)) return;
+    if (params.count(n->text) || packs.count(n->text) || hidden.count(n->text)) return;
     for (const ClassAround& c : around) {
         if (c.members->owning_decl && n->text == c.members->owning_decl->name) {
             n = deep_copy(*c.path);
@@ -330,9 +337,38 @@ const Declaration* member_alias_template_from(const Node& tid, const SymbolTable
 }  // namespace
 }  // namespace instantiate_internal
 
+namespace {
+
+// `W<1>::type::push<int>`: the path to a member template of what a member type of a class is an alias of.
+bool path_over_member_type(const Node& tid) {
+    const Node* const head = tid.kind == NodeKind::TemplateId && tid.children.size() > 1 ? tid.children[0].get() : nullptr;
+    return head && head->kind == NodeKind::QualifiedName && head->children.size() > 2 && head->children[0]
+        && !head->resolved_decl && head->children.back() && !head->children.back()->resolved_decl
+        && head->children[0]->kind == NodeKind::TemplateId;
+}
+
+// `List<char>::push<int>` for it, with `using type = List<char>;` in `W<1>`. Null for any other id.
+NodePtr id_with_named_owner(const Node& tid, SymbolTable& st) {
+    if (!path_over_member_type(tid) || !instantiate_internal::args_are_concrete(*tid.children[0]->children[0])) return nullptr;
+    NodePtr path = deep_copy(*tid.children[0]);
+    if (!instantiate_internal::name_the_owner(*path, st) || path->children.size() == tid.children[0]->children.size()) return nullptr;
+    NodePtr id = deep_copy(tid);
+    id->children[0] = std::move(path);
+    return id;
+}
+
+}  // namespace
+
+bool owner_of_member_template_not_made(const Node& tid, SymbolTable& st) {
+    return path_over_member_type(tid)
+        && (!instantiate_internal::args_are_concrete(*tid.children[0]->children[0])
+            || !instantiate_internal::name_the_owner(*deep_copy(*tid.children[0]), st));
+}
+
 const Declaration* member_alias_template_of_class_template(const Node& tid, const SymbolTable& st) {
     std::vector<const Declaration*> asked;
-    return member_alias_template_from(tid, st, asked);
+    const NodePtr named = id_with_named_owner(tid, const_cast<SymbolTable&>(st));
+    return member_alias_template_from(named ? *named : tid, st, asked);
 }
 
 namespace instantiate_internal {
@@ -472,6 +508,7 @@ struct OutsideOfClass {
 }  // namespace instantiate_internal
 
 NodePtr expand_member_alias_template(const Node& tid, SymbolTable& st) {
+    if (const NodePtr named = id_with_named_owner(tid, st)) return expand_member_alias_template(*named, st);
     const Declaration* alias = member_alias_template_of_class_template(tid, st);
     if (!alias) return nullptr;
     const NodePtr copy = deep_copy(tid);

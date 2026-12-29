@@ -2311,6 +2311,42 @@ bool prospective_destructor_selected(const Node& dtor_ast, const Class& owning,
     }
     return true;
 }
+
+// `Q() requires Big<T>; Q();`, `Q(const Q&) requires …; Q(const Q&);`: of two constructors with the same parameters the
+// more constrained one is better for every call ([over.match.best.general]/2.6), so the other is never chosen and the
+// class is made without it. `is_explicit` is asked of a DeclModifierList: an explicit one is no candidate everywhere.
+template <class IsExplicit>
+bool outranked_constructor(const Node& ctor, const MemberConstraint& own, bool own_explicit, const Class& owning,
+                           SymbolTable& st, const IsExplicit& is_explicit) {
+    if (own.dependent || !owning.ast_back) return false;
+    const Node* body = nullptr;
+    for (const auto& c : owning.ast_back->children)
+        if (c && c->kind == NodeKind::ClassBody) { body = c.get(); break; }
+    if (!body) return false;
+    struct Sibling { const Node* decl; const Node* modifiers; };
+    std::vector<Sibling> siblings;
+    bool declared_here = false;   // not made of a constructor template
+    for (const auto& c : body->children) {
+        if (!c) continue;
+        Sibling m{c.get(), nullptr};
+        if (c->kind == NodeKind::DeclModifierList && !c->children.empty()) m = {c->children.back().get(), c.get()};
+        if (!m.decl || (m.decl->kind != NodeKind::CtorDef && m.decl->kind != NodeKind::CtorDecl)) continue;
+        if (m.decl == &ctor) declared_here = true;
+        else if (has_requires_clause(*m.decl) && m.decl->children.size() > 1) siblings.push_back(m);
+    }
+    if (!declared_here) return false;
+    const Node* const params = ctor.children[1].get();
+    return std::any_of(siblings.begin(), siblings.end(), [&](const Sibling& m) {
+        const Node* const theirs = m.decl->children[1].get();
+        if (!theirs || theirs->kind != NodeKind::ParamList || theirs->children.size() != params->children.size()
+            || !same_param_shapes(params, theirs)) return false;
+        if (!own_explicit && m.modifiers && is_explicit(*m.modifiers)) return false;
+        const Scope* const scope = st.scope_for(m.decl);
+        const MemberConstraint other = check_member_constraint(*m.decl, st, scope);
+        return other.satisfied && !other.dependent
+            && member_more_constrained(*m.decl, ctor, st, scope ? scope : &st.root());
+    });
+}
 } // namespace
 
 namespace {
@@ -3073,6 +3109,8 @@ void Lowerer::collect_one_constructor(const Node& ctor_ast, Class* owning,
         owning->has_unsatisfied_constructor = true;
         return;
     }
+    if (outranked_constructor(ctor_ast, requirement, mods.is_explicit, *owning, st_,
+                              [&](const Node& modifiers) { return collect_mods(modifiers).is_explicit; })) return;
 
     auto fn = std::make_unique<Function>();
     // Use just the class's bare name — IR dump prefixes the

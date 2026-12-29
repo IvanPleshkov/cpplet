@@ -1,0 +1,94 @@
+// `Mat<N - 1> minor() const;` in `Mat<N>` is instantiated when it is called ([temp.inst]/4): a class template with such a
+// member ended with "instantiation depth exceeded", unless it had a specialization to stop at.
+template <class T, int R, int C> struct Mat {
+    T d[R * C]{};
+    T& at(int r, int c) { return d[r * C + c]; }
+    T at(int r, int c) const { return d[r * C + c]; }
+    Mat<T, R - 1, C - 1> minor(int col) const {
+        Mat<T, R - 1, C - 1> m;
+        for (int i = 1; i < R; ++i)
+            for (int j = 0, k = 0; j < C; ++j)
+                if (j != col) m.at(i - 1, k++) = at(i, j);
+        return m;
+    }
+    Mat<T, C, R> transposed() const {
+        Mat<T, C, R> m;
+        for (int i = 0; i < R; ++i)
+            for (int j = 0; j < C; ++j) m.at(j, i) = at(i, j);
+        return m;
+    }
+    T det() const {
+        if constexpr (R == 1) return at(0, 0);
+        else {
+            T s{};
+            for (int c = 0; c < C; ++c)
+                if (at(0, c)) s += (c % 2 ? -1 : 1) * at(0, c) * minor(c).det();
+            return s;
+        }
+    }
+};
+
+// Up, by one and by two; nobody calls `total`.
+template <int N> struct Up {
+    int v = N;
+    Up<N + 1> next() const { return Up<N + 1>{v + 1}; }
+    auto skip() const { return Up<N + 2>{v + 2}; }
+    int total() const { return v + next().total(); }
+};
+
+// The numbers of a buffer that doubles, and of one that grows and shrinks.
+template <int N> struct Buf {
+    char d[N];
+    Buf<N * 2> twice() const {
+        Buf<N * 2> b{};
+        for (int i = 0; i < N; ++i) b.d[i] = b.d[i + N] = d[i];
+        return b;
+    }
+    int size() const { return N; }
+};
+template <class T, unsigned N> struct Vec {
+    T d[N]{};
+    Vec<T, N + 1> push(T v) const {
+        Vec<T, N + 1> r;
+        for (unsigned i = 0; i < N; ++i) r.d[i] = d[i];
+        r.d[N] = v;
+        return r;
+    }
+    Vec<T, N - 1> pop() const {
+        Vec<T, N - 1> r;
+        for (unsigned i = 0; i + 1 < N; ++i) r.d[i] = d[i];
+        return r;
+    }
+    T back() const { return d[N - 1]; }
+};
+
+template <int N> struct Link { Link<N + 1>* next = nullptr; int v = N; };
+
+// A member template, and a function that asks from outside.
+template <int N> struct Go {
+    template <class T> int go(T t) const { if constexpr (N == 0) return t; else return Go<N - 1>{}.go(t) + 1; }
+    int never() const { return Go<N - 1>{}.never(); }
+    Go<N - 1> down() const { return {}; }
+};
+template <int N> int depth(const Go<N>& g) { if constexpr (N <= 1) return N; else return 1 + depth(g.down()); }
+
+int main() {
+    Mat<int, 6, 6> m;
+    for (int i = 0; i < 6; ++i) m.at(i, i) = 2;
+    m.at(0, 5) = 1;
+    if (m.det() != 64 || m.transposed().det() != 64) return 50;
+    Mat<long, 2, 3> x;
+    x.at(1, 2) = 5;
+    if (x.transposed().at(2, 1) != 5) return 51;
+    if (Up<0>{}.next().next().next().next().next().next().next().v != 7) return 52;
+    if (Up<0>{}.skip().skip().skip().skip().v != 8) return 53;
+    Buf<1> b{{7}};
+    auto c = b.twice().twice().twice().twice().twice().twice();
+    if (c.size() != 64 || sizeof(c) != 64 || c.d[63] != 7) return 54;
+    if (Vec<int, 1>{}.push(1).push(2).push(3).push(4).push(5).push(6).pop().pop().back() != 4) return 55;
+    Link<3> l;
+    if (l.next || l.v != 3) return 56;
+    if (Go<30>{}.go(12) != 42) return 57;
+    if (depth(Go<42>{}) != 42) return 58;
+    return 42;
+}

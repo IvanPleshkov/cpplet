@@ -198,33 +198,37 @@ If you ever implement actual function bodies (rather than the `throw 0`
 stubs):
 
 ### Memory
-- ✅ `__builtin_memcpy`, `__builtin_memmove`, `__builtin_memset` and the rest of the
-  library-builtin family (`memcmp`, `memchr`, `strlen`, `strcmp`, `strncmp`, `strchr`,
-  `strrchr`, `strcpy`, `strncpy`, `strcat`, `strncat`) — one table in src/compiler.cpp
-  defines the ones a TU names (#2562)
-- ❌ `__builtin_alloca` — for VLA
+- ✅ `__builtin_memcpy`, `__builtin_memmove`, `__builtin_memset` and the rest of `<cstring>`,
+  `__builtin_malloc` / `calloc` / `realloc` / `free`, `__builtin_object_size` (always "unknown"),
+  `__builtin_assume_aligned`: rows of the table in src/gnu_builtins.cpp
+- ❌ `__builtin_alloca`, `__builtin_frame_address`, `__builtin_return_address`
 - ❌ `operator new` / `operator delete` — usually library functions
 
+**The table of src/gnu_builtins.cpp** (#2562, #3462) holds a definition in C++ of each GNU
+builtin that g++ and clang++ share. The ones a TU names, and what they call, are put in front
+of its declarations, so every backend and every target runs them, and one whose body is
+`constexpr` is a constant where its arguments are. A row makes a family: `{s}` stands for the
+suffixes (none, `l`, `ll`; none, `f`, `l`), `{U}` / `{S}` / `{F}` for the type. `kOwn` lists the
+builtins that the compiler handles itself. `__has_builtin(x)` asks these two lists and nothing
+else, so a new builtin goes there first. Unknown on purpose: the printf / scanf family (it needs
+the engine of `<cstdio>`), and what only one of the two compilers has.
+
 ### Atomic
-- ❌ `__atomic_load_n`, `__atomic_store_n`, `__atomic_exchange_n`
-- ❌ `__atomic_compare_exchange_n`, `__atomic_compare_exchange`
-- ❌ `__atomic_fetch_add`, `__atomic_fetch_sub`, `__atomic_fetch_and`, `__atomic_fetch_or`, `__atomic_fetch_xor`
-- ❌ `__atomic_thread_fence`, `__atomic_signal_fence`
-- ❌ `__atomic_is_lock_free`, `__atomic_always_lock_free`
+- ✅ `__atomic_load_n` / `load` / `store_n` / `store` / `exchange_n` / `exchange`
+- ✅ `__atomic_compare_exchange_n` / `compare_exchange`, `__atomic_fetch_*`, `__atomic_*_fetch`,
+  `__atomic_test_and_set`, `__atomic_clear`, the fences, `__atomic_is_lock_free` /
+  `always_lock_free`, and the older `__sync_*`
 
 ### Bit operations (`<bit>`)
-- ❌ `__builtin_clz`, `__builtin_clzl`, `__builtin_clzll` — count leading zeros
-- ❌ `__builtin_ctz`, `__builtin_ctzl`, `__builtin_ctzll` — count trailing zeros
-- ❌ `__builtin_popcount`, `__builtin_popcountl`, `__builtin_popcountll`
-- ❌ `__builtin_bswap16`, `__builtin_bswap32`, `__builtin_bswap64`
-- ❌ `__builtin_bit_cast(T, x)` — for constexpr `bit_cast`
-- ❌ `__builtin_rotateleft8/16/32/64`, `__builtin_rotateright8/16/32/64`
+- ✅ `__builtin_clz` / `ctz` / `clrsb` / `ffs` / `parity` / `popcount` with their `l` and `ll`
+  forms, `__builtin_bswap16` / `32` / `64`, `__builtin_add_overflow` / `sub` / `mul` and the typed forms
+- ❌ `__builtin_rotateleft8/16/32/64`, `__builtin_rotateright8/16/32/64` (clang only)
 
 ### Math (`<cmath>`)
-- ❌ `__builtin_isnan`, `__builtin_isinf`, `__builtin_isfinite`, `__builtin_isnormal`
-- ❌ `__builtin_signbit`, `__builtin_fpclassify`
-- ❌ `__builtin_sqrt`, `__builtin_pow`, `__builtin_exp`, `__builtin_log`, etc.
-- ❌ `__builtin_fabs`, `__builtin_copysign`
+- ✅ the functions of `<cmath>` in all three widths, `__builtin_powi`
+- ✅ `__builtin_isnan`, `isinf`, `isinf_sign`, `isfinite`, `isnormal`, `signbit`, `fpclassify`,
+  `isgreater` … `isunordered`
+- ❌ `__builtin_issignaling`, `__builtin_exp10`, `__builtin_nexttoward`
 
 ### Stacktrace (`<stacktrace>`)
 - ❌ Platform-specific backtrace API (libunwind, `_Unwind_Backtrace`, etc.)

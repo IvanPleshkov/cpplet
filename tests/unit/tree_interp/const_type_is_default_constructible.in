@@ -1,0 +1,36 @@
+// `const int()` is value-initialized: `is_default_constructible` of a const type asks what it asks of the type without `const`.
+// A const member still needs a value.
+#include <type_traits>
+#include <tuple>
+
+struct Plain { int v; };
+struct User { User() {} int v; };
+struct HasConst { const int v; };
+struct HasValue { const int v = 1; };
+struct NoDefault { NoDefault(int); };
+enum class Color { red };
+using Constant = const int;
+
+template <class T> constexpr int all = std::is_default_constructible_v<T> * 100 + std::is_trivially_default_constructible_v<T> * 10
+    + std::is_nothrow_default_constructible_v<T>;
+
+int main() {
+    if (all<const int> != 111) return 50;
+    if (all<int* const> != 111) return 51;
+    if (all<int Plain::* const> != 111) return 52;
+    if (all<const Color> != 111) return 53;
+    if (all<const volatile int> != 111) return 54;
+    if (all<Constant> != 111) return 55;
+    if (all<const int[3]> != 111) return 56;
+    if (all<const Plain> != 111) return 57;
+    if (all<const User> != 100) return 58;
+    if (all<const HasValue> != 101) return 59;
+    if (all<HasConst> != 0 || all<const HasConst> != 0) return 60;
+    if (all<const NoDefault> != 0) return 61;
+    if (all<const int&> != 0 || all<const void> != 0 || all<const int[]> != 0) return 62;
+    if (!std::is_default_constructible_v<std::tuple<const int>>) return 63;
+    if (std::is_default_constructible_v<std::tuple<int&, int>>) return 64;
+    std::tuple<const int> t;
+    if (std::get<0>(t) != 0) return 65;
+    return 42;
+}

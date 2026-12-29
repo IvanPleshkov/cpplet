@@ -1,0 +1,27 @@
+// `int(k * p)` may be the type of a function with the parameter `k* p`; `int(k * 4)`, `int(4 * k)` and `int(f() * k)` are
+// casts. The whole statement was left unread: "unsupported statement kind".
+constexpr int f() { return 3; }
+constexpr int k = 5;
+constexpr bool yes = true;
+struct S {};
+
+template <int N> int value() { return N; }
+template <int N> struct Value { static constexpr int v = N; };
+template <class T> struct Kind { static constexpr int v = 0; };
+template <class R, class... A> struct Kind<R(A...)> { static constexpr int v = 10 + sizeof...(A); };
+
+template <int N> int dependent() { return value<int(N * 2)>() + Value<int(2 * N)>::v; }
+
+int main() {
+    if (value<int(2 * 4)>() != 8) return 50;
+    if (value<int(f() * 4)>() != 12) return 51;
+    if (value<int(f() * k)>() != 15) return 52;
+    if (Value<int(k * 4)>::v != 20) return 53;
+    if (Value<int(4 * k)>::v != 20) return 54;
+    if (Value<int(k & 4)>::v != 4) return 55;
+    if (Value<int(yes && f() == 3)>::v != 1) return 56;
+    if (dependent<3>() != 12) return 57;
+    if (Kind<int(S* p)>::v != 11 || Kind<int(S*)>::v != 11) return 58;
+    if (Kind<int(S& p, int)>::v != 12 || Kind<int(S* const p)>::v != 11) return 59;
+    return 42;
+}

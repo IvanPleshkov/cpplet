@@ -1,0 +1,60 @@
+// #3449: a requires-clause whose value hangs on an object of a class, a string or a pointer has a value.
+// It had none, and one without a value counted as satisfied, silently.
+#include <string_view>
+#include <cstddef>
+struct P { int a; double b; constexpr bool operator==(const P&) const = default; };
+template <P V> requires (V == P{1, 2.0}) int cq() { return 1; }
+template <P V> int cq() { return 0; }
+constexpr int g1 = 1, g2 = 2;
+constexpr int ar[] = {1, 2, 3};
+template <const int* Q> requires (*Q == 1) int pt() { return 1; }
+template <const int* Q> int pt() { return 0; }
+template <class F> requires (F{}(1) == 2) int la() { return 1; }
+template <class F> int la() { return 0; }
+struct F1 { constexpr int operator()(int x) const { return x + 1; } };
+struct F2 { constexpr int operator()(int x) const { return x + 2; } };
+struct Abc { static constexpr const char* c = "abc"; static constexpr std::string_view s = "abc"; };
+struct Abcd { static constexpr const char* c = "abcd"; static constexpr std::string_view s = "abcd"; };
+template <class T> requires (std::string_view(T::c).size() == 3) int len(T) { return 3; }
+template <class T> int len(T) { return 4; }
+template <class T> requires (T::s == std::string_view("abc")) int same(T) { return 3; }
+template <class T> int same(T) { return 4; }
+struct Small { char c[2]; };
+struct Big { char c[9]; };
+struct Plus { int k; constexpr int operator()(int x) const { return x + k; } };
+inline constexpr Plus plus{3};
+template <class T> requires (plus(sizeof(T)) <= 8) int state(T) { return 1; }
+template <class T> requires (plus(sizeof(T)) > 8) int state(T) { return 2; }
+struct Size { template <class T> constexpr int operator()(const T& x) const { return sizeof(x); } };
+template <class T> requires (Size{}(T{}) <= 4) int size(T) { return 1; }
+template <class T> requires (Size{}(T{}) > 4) int size(T) { return 2; }
+template <std::size_t N> struct Text {
+    char data[N]{};
+    constexpr Text(const char (&s)[N]) { for (std::size_t i = 0; i < N; ++i) data[i] = s[i]; }
+    constexpr std::size_t size() const { return N - 1; }
+    constexpr std::string_view view() const { return {data, N - 1}; }
+    constexpr bool starts(char c) const { return N > 1 && data[0] == c; }
+};
+template <Text T> requires (T.size() > 3) constexpr int t1() { return 1; }
+template <Text T> constexpr int t1() { return 0; }
+template <Text T> requires (T.starts('x')) constexpr int t2() { return 1; }
+template <Text T> constexpr int t2() { return 0; }
+template <Text T> requires (T.view() == "xyz") constexpr int t3() { return 1; }
+template <Text T> constexpr int t3() { return 0; }
+template <Text T> requires (T.view().find('z') != std::string_view::npos) constexpr int t4() { return 1; }
+template <Text T> constexpr int t4() { return 0; }
+int main() {
+    if (cq<P{1, 2.0}>() != 1 || cq<P{2, 2.0}>() != 0) return 50;
+    if (pt<&g1>() != 1 || pt<&g2>() != 0) return 51;
+    if (pt<&ar[0]>() != 1 || pt<&ar[1]>() != 0) return 52;
+    if (la<F1>() != 1 || la<F2>() != 0) return 53;
+    if (len(Abc{}) != 3 || len(Abcd{}) != 4) return 54;
+    if (same(Abc{}) != 3 || same(Abcd{}) != 4) return 55;
+    if (state(Small{}) != 1 || state(Big{}) != 2) return 56;
+    if (size(1) != 1 || size(2.5) != 2) return 57;
+    if (t1<"abcd">() != 1 || t1<"abc">() != 0) return 58;
+    if (t2<"xyz">() != 1 || t2<"abc">() != 0) return 59;
+    if (t3<"xyz">() != 1 || t3<"xya">() != 0) return 60;
+    if (t4<"xyz">() != 1 || t4<"xya">() != 0) return 61;
+    return 42;
+}

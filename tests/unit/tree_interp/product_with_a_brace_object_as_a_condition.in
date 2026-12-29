@@ -1,0 +1,69 @@
+// `if (n * K{2})` is a product where `n` is a variable; it was made the init-statement of an `if` without a condition.
+// `n * ::K{2}` declares nothing at all: a declarator in a block is not qualified.
+struct K { int v; };
+int operator*(int a, K k) { return a * k.v; }
+
+int branches(int n) {
+    int r = 0;
+    if (n * K{2}) r += 1;
+    if (n * ::K{0}) r += 100; else r += 2;
+    switch (n * K{2}) { case 6: r += 4; }
+    switch (n * ::K{3}) { case 9: r += 8; }
+    if (n * K{2}; n > 2) r += 16;
+    if (int m = 4; m * K{2}) r += 32;
+    return r;
+}
+int loops(int n) {
+    int r = 0;
+    while (n * K{2}) { --n; ++r; }
+    for (n = 3; n * K{1}; --n) r += 10;
+    return r;
+}
+int operands(int n) { return (n * K{2}) + (n * ::K{1}); }
+template <class T> int dependent(int n) {
+    while (n * T{2}) { if (n * T{1} == 1) return 4; --n; }
+    return 7;
+}
+struct S {
+    int n;
+    int f() { if (n * K{2}) return 5; return 7; }
+};
+// `X<N - 1>::n * K{2}`: the type is composed late, and `n` is a value all the same.
+int calls;
+struct C { int v; };
+int operator*(int a, C c) { ++calls; return a * c.v; }
+template <int N> struct X { static constexpr int n = N; struct T { int v; }; };
+template <int N> int late() {
+    X<N - 1>::n * C{2};
+    switch (X<N - 1>::n * C{2}) { case 4: return calls; }
+    return 9;
+}
+int early() {
+    int k = 3;
+    k * C{2};
+    X<2>::n * C{2};
+    return calls;
+}
+int member_type() {
+    X<3>::T t{4};
+    X<1 | 2>::T* p{&t};
+    if (X<1 | 2>::T* q{p}) return q->v;
+    return 0;
+}
+int declared(int* p) { if (int* q{p}) return *q; return 8; }
+int declared(K* p) { while (K* q{p}) return q->v; return 9; }
+
+int main() {
+    if (branches(3) != 63) return 50;
+    if (loops(3) != 33) return 51;
+    if (operands(3) != 9) return 52;
+    if (dependent<K>(3) != 4 || dependent<K>(0) != 7) return 53;
+    if (S{3}.f() != 5 || S{0}.f() != 7) return 54;
+    int i = 4;
+    K k{6};
+    if (declared(&i) != 4 || declared(static_cast<int*>(nullptr)) != 8) return 55;
+    if (declared(&k) != 6 || declared(static_cast<K*>(nullptr)) != 9) return 56;
+    if (late<3>() != 2 || early() != 4) return 57;
+    if (member_type() != 4) return 58;
+    return 42;
+}

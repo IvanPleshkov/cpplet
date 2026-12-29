@@ -85,6 +85,8 @@ jobs:
       - name: Unit suite as C, sanitizers
         run: ./cpplet-test --backend=c --suite tests/unit
         env:
+          # gcc takes 15 s for the largest generated file with the sanitizers on, a hosted runner four times that.
+          TIMEOUT: 300
           CPPLET_CC: gcc -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined
       - name: std suite as C
         run: ./cpplet-test --backend=c --suite tests/std

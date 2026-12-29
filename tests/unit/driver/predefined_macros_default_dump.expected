@@ -1,5 +1,11 @@
 #define CPPLET26 1
 #define _LP64 1
+#define __ATOMIC_ACQUIRE 2
+#define __ATOMIC_ACQ_REL 4
+#define __ATOMIC_CONSUME 1
+#define __ATOMIC_RELAXED 0
+#define __ATOMIC_RELEASE 3
+#define __ATOMIC_SEQ_CST 5
 #define __BFLT16_DECIMAL_DIG__ 4
 #define __BFLT16_DENORM_MIN__ 0x1p-133BF16
 #define __BFLT16_DIG__ 2
