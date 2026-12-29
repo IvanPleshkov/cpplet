@@ -814,18 +814,26 @@ public:
     friend constexpr basic_const_iterator operator+(difference_type n, basic_const_iterator i) requires random_access_iterator<I> { i += n; return i; }
     friend constexpr basic_const_iterator operator-(basic_const_iterator i, difference_type n) requires random_access_iterator<I> { i -= n; return i; }
     friend constexpr difference_type operator-(const basic_const_iterator& x, const basic_const_iterator& y) requires sized_sentinel_for<I, I> { return x.current_ - y.current_; }
+    template<sized_sentinel_for<I> S>
+        requires (!same_as<S, basic_const_iterator>)
+    friend constexpr difference_type operator-(const basic_const_iterator& x, const S& y) { return x.current_ - y; }
+    template<sized_sentinel_for<I> S>
+        requires (!same_as<S, basic_const_iterator>)
+    friend constexpr difference_type operator-(const S& x, const basic_const_iterator& y) { return x - y.current_; }
 };
 
 // https://en.cppreference.com/w/cpp/iterator/const_iterator (C++23)
 template<input_iterator I>
 using const_iterator = conditional_t<is_same_v<iter_const_reference_t<I>, iter_reference_t<I>>, I, basic_const_iterator<I>>;
+template<class S> struct __const_sentinel_of { using type = S; };
+template<input_iterator S> struct __const_sentinel_of<S> { using type = const_iterator<S>; };
 template<class S>
-using const_sentinel = S;
+using const_sentinel = typename __const_sentinel_of<S>::type;
 // https://en.cppreference.com/w/cpp/iterator/make_const_iterator (C++23)
 template<input_iterator I>
 constexpr const_iterator<I> make_const_iterator(I i) { return static_cast<I&&>(i); }
 template<class S>
-constexpr S make_const_sentinel(S s) { return s; }
+constexpr const_sentinel<S> make_const_sentinel(S s) { return static_cast<S&&>(s); }
 
 // https://en.cppreference.com/w/cpp/iterator/common_iterator
 //

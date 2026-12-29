@@ -1,0 +1,53 @@
+// `ranges::cbegin(r)` and `r.cbegin()` of a view give constants ([range.access.cbegin], [view.interface]). `cbegin` of a
+// view gave the places of the range itself, silently, and the view had no such member.
+#include <list>
+#include <ranges>
+#include <type_traits>
+#include <vector>
+
+namespace rg = std::ranges;
+namespace rv = std::views;
+
+int kind(int&) { return 1; }
+int kind(const int&) { return 2; }
+
+struct Places {   // gives places even where it is a constant itself
+    int* at;
+    int* begin() const { return at; }
+    int* end() const { return at + 2; }
+};
+struct Both {
+    int a[2]{5, 6};
+    int* begin() { return a; }
+    int* end() { return a + 2; }
+    const int* begin() const { return a; }
+    const int* end() const { return a + 2; }
+};
+
+using Vec = std::vector<int>;
+static_assert(std::is_same_v<decltype(rg::cbegin(std::declval<Vec&>())), Vec::const_iterator>);
+static_assert(std::is_same_v<decltype(rg::cbegin(std::declval<Both&>())), const int*>);
+static_assert(std::is_same_v<decltype(rg::cbegin(std::declval<Places&>())), std::basic_const_iterator<int*>>);
+
+int main() {
+    Vec v{1, 2, 3, 4};
+    int numbers[]{7, 8};
+    const Places places{numbers};
+    auto p = rg::cbegin(places);
+    if (kind(*p) != 2 || p[1] != 8 || rg::cend(places) - p != 2) return 50;
+    Both both;
+    if (kind(*rg::cbegin(both)) != 2 || rg::cend(both) - rg::cbegin(both) != 2) return 51;
+    auto all = rv::all(v);
+    if (kind(*all.begin()) != 1 || kind(*all.cbegin()) != 2 || kind(*rg::cbegin(all)) != 2) return 52;
+
+    std::list<int> l{1, 2, 3};
+    auto back = l | rv::reverse;
+    int n = 0;
+    for (auto c = back.cbegin(); c != back.cend(); ++c) n = n * 10 + *c * kind(*c);
+    if (n != 642) return 53;
+    const auto odd = v | rv::filter([](int i) { return i % 2 == 1; });
+    auto walked = odd;
+    auto o = rg::cbegin(walked);
+    if (kind(*o) != 2 || *++o != 3 || ++o != rg::cend(walked)) return 54;
+    return 42;
+}

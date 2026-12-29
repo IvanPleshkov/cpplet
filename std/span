@@ -149,6 +149,8 @@ template<class T, size_t N> span(array<T, N>&) -> span<T, N>;
 template<class T, size_t N> span(const array<T, N>&) -> span<const T, N>;
 template<class It, class EndOrSize> span(It, EndOrSize) -> span<remove_reference_t<iter_reference_t<It>>>;
 template<class R> span(R&&) -> span<remove_reference_t<iter_reference_t<decltype(declval<R>().begin())>>>;
+// `views::as_const` of a span ([range.as.const.overview]).
+template<class T, size_t N> constexpr span<const T, N> __span_of_constants(const span<T, N>& s) { return span<const T, N>(s); }
 
 template<class T, size_t E>
 span<const byte, E == dynamic_extent ? dynamic_extent : sizeof(T) * E>

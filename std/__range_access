@@ -52,6 +52,10 @@ template<class T> concept __member_empty = requires(T&& t) { static_cast<T&&>(t)
 template<class T> concept __member_data = requires(T&& t) { static_cast<T&&>(t).data(); };
 }
 
+// The iterators of `cbegin` and `cend`, in "__subrange".
+template<class R> constexpr auto __constant_begin(R& r);
+template<class R> constexpr auto __constant_end(R& r);
+
 inline namespace __ranges_acc {
 // https://en.cppreference.com/w/cpp/ranges/begin
 struct __begin_fn {
@@ -84,28 +88,19 @@ struct __end_fn {
     }
 };
 // https://en.cppreference.com/w/cpp/ranges/cbegin
-// Spec: returns ranges::begin(possibly-const(t)). cpplet uses member
-// `.cbegin()` when present, else falls through to begin on a const
-// view.
-// NOTE: the requires-clauses below use the LEADING position (between
-// template<> and the signature) as a stylistic choice. The trailing
-// spelling works too since #569 closed (repeat_view's constrained
-// `end() const requires (...)` below is the in-vivo trailing case).
-template<class T> concept __has_member_cbegin = requires(const T& t) { t.cbegin(); };
-template<class T> concept __has_member_cend = requires(const T& t) { t.cend(); };
-template<class T> concept __has_member_begin_c = requires(const T& t) { t.begin(); };
-template<class T> concept __has_member_end_c = requires(const T& t) { t.end(); };
+// A container has a member that gives it. For every other range `__constant_begin` of "__subrange" makes it: the
+// iterator of the range itself, or a `basic_const_iterator` around it.
+template<class T> concept __has_member_cbegin = requires(T& t) { t.cbegin(); };
+template<class T> concept __has_member_cend = requires(T& t) { t.cend(); };
 struct __cbegin_fn {
     template<class T, size_t N>
     constexpr const T* operator()(const T (&arr)[N]) const noexcept { return arr; }
     template<class T>
         requires __has_member_cbegin<T>
-    constexpr auto operator()(const T& t) const { return t.cbegin(); }
-    // Spec fallback: ranges::begin on the const view — covers types
-    // without a member cbegin (initializer_list, #495).
+    constexpr auto operator()(T&& t) const { return t.cbegin(); }
     template<class T>
-        requires ((!__has_member_cbegin<T>) && __has_member_begin_c<T>)
-    constexpr auto operator()(const T& t) const { return t.begin(); }
+        requires (!__has_member_cbegin<T>) && (__cpo_helpers::__member_begin<T&> || __cpo_helpers::__adl_begin<T&>)
+    constexpr auto operator()(T&& t) const { return ranges::__constant_begin(t); }
 };
 // https://en.cppreference.com/w/cpp/ranges/cend
 struct __cend_fn {
@@ -113,10 +108,10 @@ struct __cend_fn {
     constexpr const T* operator()(const T (&arr)[N]) const noexcept { return arr + N; }
     template<class T>
         requires __has_member_cend<T>
-    constexpr auto operator()(const T& t) const { return t.cend(); }
+    constexpr auto operator()(T&& t) const { return t.cend(); }
     template<class T>
-        requires ((!__has_member_cend<T>) && __has_member_end_c<T>)
-    constexpr auto operator()(const T& t) const { return t.end(); }
+        requires (!__has_member_cend<T>) && (__cpo_helpers::__member_end<T&> || __cpo_helpers::__adl_end<T&>)
+    constexpr auto operator()(T&& t) const { return ranges::__constant_end(t); }
 };
 // https://en.cppreference.com/w/cpp/ranges/rbegin
 struct __rbegin_fn {

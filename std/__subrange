@@ -90,6 +90,20 @@ concept viewable_range = range<T>
 template<class T>
 concept constant_range = input_range<T> && same_as<range_const_reference_t<T>, range_reference_t<T>>;
 
+// [range.access.cbegin]: `const R` is read where it gives constants and `R` does not.
+template<class R> constexpr auto& __possibly_const_range(R& r) {
+    if constexpr (input_range<const R>) {
+        if constexpr (constant_range<const R> && !constant_range<R>) return const_cast<const R&>(r);
+        else return r;
+    } else return r;
+}
+template<class R> constexpr auto __constant_begin(R& r) {
+    return std::make_const_iterator(ranges::begin(ranges::__possibly_const_range(r)));
+}
+template<class R> constexpr auto __constant_end(R& r) {
+    return std::make_const_sentinel(ranges::end(ranges::__possibly_const_range(r)));
+}
+
 // Internal helpers (used by view implementations)
 template<class R>
 concept simple_view = view<R> && range<const R>
@@ -111,6 +125,15 @@ class view_interface {
     constexpr const D& __derived() const noexcept { return static_cast<const D&>(*this); }
     template<class N> static constexpr make_unsigned_t<N> __count(N n) { return static_cast<make_unsigned_t<N>>(n); }
 public:
+    // Templates, so that a view that nobody asks for constants does not make their iterators.
+    template<class R = D> requires input_range<R>
+    constexpr auto cbegin() { return ranges::__constant_begin<R>(__derived()); }
+    template<class R = const D> requires input_range<R>
+    constexpr auto cbegin() const { return ranges::__constant_begin<R>(__derived()); }
+    template<class R = D> requires input_range<R>
+    constexpr auto cend() { return ranges::__constant_end<R>(__derived()); }
+    template<class R = const D> requires input_range<R>
+    constexpr auto cend() const { return ranges::__constant_end<R>(__derived()); }
     constexpr bool empty()
         requires requires(D& d) { ranges::begin(d) == ranges::end(d); }
     { return ranges::begin(__derived()) == ranges::end(__derived()); }

@@ -645,10 +645,14 @@ public:
     constexpr V base() const& { return base_; }
     constexpr V base() && { return static_cast<V&&>(base_); }
     constexpr const Pred& pred() const { return pred_; }
-    constexpr auto begin() { return ranges::begin(base_); }
-    constexpr auto begin() const { return ranges::begin(base_); }
-    constexpr auto end() { return sentinel<false>(ranges::end(base_), __builtin_addressof(pred_)); }
-    constexpr auto end() const { return sentinel<true>(ranges::end(base_), __builtin_addressof(pred_)); }
+    constexpr auto begin() requires (!simple_view<V>) { return ranges::begin(base_); }
+    constexpr auto begin() const requires range<const V> && indirect_unary_predicate<const Pred, iterator_t<const V>> {
+        return ranges::begin(base_);
+    }
+    constexpr auto end() requires (!simple_view<V>) { return sentinel<false>(ranges::end(base_), __builtin_addressof(pred_)); }
+    constexpr auto end() const requires range<const V> && indirect_unary_predicate<const Pred, iterator_t<const V>> {
+        return sentinel<true>(ranges::end(base_), __builtin_addressof(pred_));
+    }
 };
 
 // [range.nonprop.cache]
@@ -1318,10 +1322,10 @@ public:
     constexpr explicit as_const_view(V v) : base_(static_cast<V&&>(v)) {}
     constexpr V base() const& { return base_; }
     constexpr V base() && { return static_cast<V&&>(base_); }
-    constexpr auto begin() { return ranges::begin(base_); }
-    constexpr auto begin() const { return ranges::begin(base_); }
-    constexpr auto end() { return ranges::end(base_); }
-    constexpr auto end() const { return ranges::end(base_); }
+    constexpr auto begin() requires (!simple_view<V>) { return ranges::cbegin(base_); }
+    constexpr auto begin() const requires range<const V> { return ranges::cbegin(base_); }
+    constexpr auto end() requires (!simple_view<V>) { return ranges::cend(base_); }
+    constexpr auto end() const requires range<const V> { return ranges::cend(base_); }
     constexpr auto size() requires sized_range<V> { return ranges::size(base_); }
     constexpr auto size() const requires sized_range<const V> { return ranges::size(base_); }
 };
@@ -2881,9 +2885,24 @@ struct __reverse_fn : range_adaptor_closure<__reverse_fn> {
         return reverse_view<all_t<R>>(views::all(static_cast<R&&>(r)));
     }
 };
+// [range.as.const.overview]: a view of constants made of the parts, where there is one.
+template<class T> inline constexpr bool __is_ref_view = false;
+template<class X> inline constexpr bool __is_ref_view<ref_view<X>> = true;
+template<class T> inline constexpr bool __is_empty_view = false;
+template<class X> inline constexpr bool __is_empty_view<empty_view<X>> = true;
 struct __as_const_fn : range_adaptor_closure<__as_const_fn> {
     template<class R> constexpr auto operator()(R&& r) const {
-        return as_const_view<all_t<R>>(views::all(static_cast<R&&>(r)));
+        using U = remove_cvref_t<R>;
+        if constexpr (constant_range<all_t<R>>) return views::all(static_cast<R&&>(r));
+        else if constexpr (__is_empty_view<U>) return empty_view<const range_value_t<U>>();
+        else if constexpr (requires { __span_of_constants(r); }) return __span_of_constants(r);   // <span>
+        else if constexpr (__is_ref_view<U>) {
+            using X = const remove_reference_t<decltype(r.base())>;
+            if constexpr (constant_range<X>) return ref_view<X>(static_cast<X&>(r.base()));
+            else return as_const_view<U>(r);
+        } else if constexpr (is_lvalue_reference_v<R> && !view<U> && constant_range<const U>)
+            return ref_view<const U>(static_cast<const U&>(r));
+        else return as_const_view<all_t<R>>(views::all(static_cast<R&&>(r)));
     }
 };
 struct __as_rvalue_fn : range_adaptor_closure<__as_rvalue_fn> {
