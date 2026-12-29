@@ -1,0 +1,26 @@
+// `requires { o(x); }` in a generic lambda that captures the set of lambdas `o`: with an argument that none of
+// them takes the answer is no. The pointer to function that a lambda converts to takes nothing more.
+template <class... F> struct Ov : F... { using F::operator()...; };
+template <class... F> Ov(F...) -> Ov<F...>;
+struct Named : decltype([](int*) { return 1; }) {};
+int main() {
+    Ov o{[](int) { return 1; }, [](char) { return 2; }};
+    const auto by_reference = [&](auto x) { if constexpr (requires { o(x); }) return o(x); else return 3; };
+    if (by_reference(1) != 1 || by_reference('c') != 2 || by_reference(nullptr) != 3) return 50;
+    const auto by_copy = [o](auto x) { if constexpr (requires { o(x); }) return o(x); else return 3; };
+    if (by_copy(1) != 1 || by_copy('c') != 2 || by_copy(nullptr) != 3) return 51;
+    auto a = [](int*) { return 4; };
+    auto b = [](const char*, int) { return 5; };
+    Ov<decltype(a), decltype(b)> p{a, b};
+    const auto two = [&](auto... x) { if constexpr (requires { p(x...); }) return p(x...); else return 6; };
+    int v = 0;
+    if (two(&v) != 4 || two("s", 1) != 5 || two(1) != 6 || two("s") != 6 || two() != 6) return 52;
+    int k = 7;
+    Ov q{[k](int) { return k; }, [](auto* x) { return 8; }};
+    const auto mixed = [&](auto x) { if constexpr (requires { q(x); }) return q(x); else return 9; };
+    if (mixed(1) != 7 || mixed(&v) != 8 || mixed(nullptr) != 9) return 53;
+    Named n;
+    const auto named = [&](auto x) { if constexpr (requires { n(x); }) return 1; else return 2; };
+    if (named(&v) != 1 || named(nullptr) != 1 || named(1) != 2) return 54;
+    return 42;
+}

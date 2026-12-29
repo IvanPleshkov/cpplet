@@ -955,6 +955,9 @@ struct ConversionTarget {
     bool const_object = false;   // for a member that is not `const`: not callable
     bool no_null = false;        // instead of `param`: anything but a `nullptr_t`
     bool function = false;       // instead of `param`: a function or a pointer to one
+    // The `operator()`s of the object that is called: the pointer that a closure among its bases converts to takes
+    // the arguments of the closure's own, and adds nothing beside it.
+    const std::vector<Declaration*>* called = nullptr;
     // `param` is initialized from an argument: by no `explicit` function. Not set where a call is diagnosed:
     // the lowering names the function.
     bool argument = false;

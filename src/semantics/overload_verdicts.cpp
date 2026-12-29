@@ -375,6 +375,8 @@ bool class_has_no_conversion_function(const Declaration& cls, int depth,
         const LambdaPointerConversion own = cls.ast_node->lambda_pointer_conversion;
         if (own == LambdaPointerConversion::Unavailable || own == LambdaPointerConversion::ExplicitObjectNoCapture)
             return true;
+        if (to && to->called && std::any_of(to->called->begin(), to->called->end(), [&](const Declaration* d) {
+                return d && d->owning_scope == cls.introduced_scope; })) return true;
         if (!to || to->no_null || to->function || !function_pointer_reaches_not(to->param, to->st, to->scope))
             return false;
         to->refused = true;
@@ -1464,9 +1466,19 @@ bool object_converts_to_nothing(const std::vector<const Declaration*>& found,
         const Declaration* cls = class_instance_for_type(
             *t, st, d->owning_scope ? d->owning_scope : scope,
             st.instance_registry());
-        return cls && (verdict_is_closure_class(cls)
-                       || class_has_no_conversion_function(
-                              *cls, 0, &st, st.instance_registry()));
+        if (!cls || verdict_is_closure_class(cls)
+            || class_has_no_conversion_function(*cls, 0, &st, st.instance_registry())) return cls != nullptr;
+        // `struct Ov : F... { using F::operator()...; }` over closures.
+        std::vector<Declaration*> operators;
+        bool ambiguous = false;
+        if (cls->introduced_scope && cls->introduced_scope->kind == ScopeKind::Class)
+            class_own_member_set(cls->introduced_scope, "operator()", operators);
+        if (operators.empty()) collect_class_base_members(cls, "operator()", operators, ambiguous);
+        ConversionTarget pointer{*t, st, scope};
+        pointer.function = true;
+        pointer.called = &operators;
+        return !ambiguous && !operators.empty()
+            && class_has_no_conversion_function(*cls, 0, &st, st.instance_registry(), &pointer);
     }
     return false;
 }

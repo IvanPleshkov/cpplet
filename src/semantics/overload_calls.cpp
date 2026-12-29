@@ -402,6 +402,9 @@ bool collect_call_operators_of_type(
                                    base_ambiguous);
         if (base_ambiguous) return false;
     }
+    // A question that makes no instances: `using F::operator()...;` names nothing in the template, and the instance has them.
+    if (own_ops.empty() && !registry && st.instance_registry() && t->kind == NodeKind::TemplateId)
+        return collect_call_operators_of_type(st, t, from, st.instance_registry(), functions);
     if (own_ops.empty()) return false;
     for (Declaration* op : own_ops) {
         if (op->kind == DeclKind::Function) functions.push_back(op);
