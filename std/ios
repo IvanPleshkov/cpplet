@@ -6,6 +6,7 @@
 #include "system_error"
 #include "string"
 #include "exception"
+#include "__atomic_ops"
 #include "__locale"
 
 namespace std {
@@ -20,15 +21,16 @@ namespace std {
 template<class State>
 class fpos {
     streamoff off;
+    State st{};
 public:
     fpos(streamoff o = 0) : off(o) {}
-    State state() const { throw 0; }
-    void state(State) { throw 0; }
+    State state() const { return st; }
+    void state(State s) { st = s; }
     operator streamoff() const { return off; }
     fpos& operator+=(streamoff o) { off += o; return *this; }
     fpos& operator-=(streamoff o) { off -= o; return *this; }
-    fpos operator+(streamoff o) const { return fpos(off + o); }
-    fpos operator-(streamoff o) const { return fpos(off - o); }
+    fpos operator+(streamoff o) const { fpos p = *this; return p += o; }
+    fpos operator-(streamoff o) const { fpos p = *this; return p -= o; }
     streamoff operator-(const fpos& other) const { return off - other.off; }
     bool operator==(const fpos& other) const { return off == other.off; }
 };
@@ -87,7 +89,8 @@ public:
     static constexpr seekdir cur = 1;
     static constexpr seekdir end = 2;
 
-    using event_callback = void(*)(int, ios_base&, int);
+    enum event { erase_event, imbue_event, copyfmt_event };
+    using event_callback = void(*)(event, ios_base&, int);
 
     // [fmtflags.state] — the format state. [basic.ios.cons]/3 (`init`)
     // sets `flags() == skipws | dec`, `width() == 0`,
@@ -109,13 +112,19 @@ public:
     locale imbue(const locale& l) {
         const locale old = getloc();
         locale_ = l.__for_streams();
+        if (callbacks_ != nullptr) __call_back(imbue_event);
         return old;
     }
     locale getloc() const { return locale_ ? locale_->of() : locale::classic(); }
-    static int xalloc() { throw 0; }
-    long& iword(int) { throw 0; }
-    void*& pword(int) { throw 0; }
-    void register_callback(event_callback, int) { throw 0; }
+    // [ios.base.storage]: words of the program in every stream, zero until they are written.
+    static int xalloc() {
+        static int next = 0;
+        return static_cast<int>(__cpplet_atomic_fetch(&next, 1, sizeof next, 0, 0));
+    }
+    long& iword(int index) { return __word_at(index).number; }
+    void*& pword(int index) { return __word_at(index).pointer; }
+    // [ios.base.callback]: called in the opposite order of their registration.
+    void register_callback(event_callback fn, int index) { callbacks_ = new __callback{fn, index, callbacks_}; }
     // [ios.members.static]/1–3: returns the previous synchronization
     // state. The standard streams here write through the host's
     // unbuffered stdout / stderr hatches and read one byte at a time
@@ -133,16 +142,85 @@ public:
 
     ios_base(const ios_base&) = delete;
     ios_base& operator=(const ios_base&) = delete;
-    virtual ~ios_base() = default;
+    virtual ~ios_base() {
+        if (callbacks_ != nullptr) __call_back(erase_event);
+        __drop_storage();
+    }
 
 protected:
     ios_base() = default;
+
+    struct __word {
+        long number = 0;
+        void* pointer = nullptr;
+    };
+    struct __callback {
+        event_callback fn;
+        int index;
+        __callback* next;
+    };
+    // A word that cannot be had: the stream is bad, and the program gets one that is zero.
+    virtual void __no_word() {}
+    __word& __word_at(int index);
+    void __call_back(event e) {
+        for (__callback* c = callbacks_; c != nullptr; c = c->next) (*c->fn)(e, *this, c->index);
+    }
+    void __drop_storage() {
+        while (callbacks_ != nullptr) {
+            __callback* const next = callbacks_->next;
+            delete callbacks_;
+            callbacks_ = next;
+        }
+        delete[] words_;
+        words_ = nullptr;
+        word_count_ = 0;
+    }
+    void __copy_storage(const ios_base& from);
+    void __swap_storage(ios_base& other) noexcept {
+        __word* const words = words_; words_ = other.words_; other.words_ = words;
+        const int count = word_count_; word_count_ = other.word_count_; other.word_count_ = count;
+        __callback* const callbacks = callbacks_; callbacks_ = other.callbacks_; other.callbacks_ = callbacks;
+    }
 
     fmtflags flags_ = skipws | dec;
     streamsize precision_ = 6;
     streamsize width_ = 0;
     __stream_locale_ptr locale_;
+    __word* words_ = nullptr;
+    int word_count_ = 0;
+    __callback* callbacks_ = nullptr;
+    __word no_word_;
 };
+inline ios_base::__word& ios_base::__word_at(int index) {
+    if (index >= 0 && index < word_count_) return words_[index];
+    if (index >= 0) {
+        const int count = index < 4 ? 4 : index < 0x10000000 ? index * 2 : index;
+        if (__word* const more = new (nothrow) __word[static_cast<size_t>(count) + 1]) {
+            for (int i = 0; i < word_count_; ++i) more[i] = words_[i];
+            delete[] words_;
+            words_ = more;
+            word_count_ = count + 1;
+            return words_[index];
+        }
+    }
+    no_word_ = __word();
+    __no_word();
+    return no_word_;
+}
+// (The callbacks are called in the order in which they were for `from`.)
+inline void ios_base::__copy_storage(const ios_base& from) {
+    __drop_storage();
+    if (from.word_count_ != 0) {
+        words_ = new __word[static_cast<size_t>(from.word_count_)];
+        word_count_ = from.word_count_;
+        for (int i = 0; i < word_count_; ++i) words_[i] = from.words_[i];
+    }
+    __callback** last = &callbacks_;
+    for (const __callback* c = from.callbacks_; c != nullptr; c = c->next) {
+        *last = new __callback{c->fn, c->index, nullptr};
+        last = &(*last)->next;
+    }
+}
 
 // https://en.cppreference.com/w/cpp/io/io_errc
 // #1981 — error_code's enum constructor uses this ADL customization.
@@ -265,16 +343,19 @@ public:
         clear();
         return old;
     }
-    // [basic.ios.members]/12 — the format state, `tie()` and `fill()`
-    // (never the iostate or the buffer); `exceptions()` last.
+    // [basic.ios.members]/15 — the format state, the storage, `tie()` and
+    // `fill()` (never the iostate or the buffer); `exceptions()` last.
     basic_ios& copyfmt(const basic_ios& rhs) {
         if (this == &rhs) return *this;
+        this->__call_back(erase_event);
+        this->__copy_storage(rhs);
         this->flags_ = rhs.flags_;
         this->width_ = rhs.width_;
         this->precision_ = rhs.precision_;
         this->locale_ = rhs.locale_;
         tie_ = rhs.tie_;
         fill_ = rhs.fill_;
+        this->__call_back(copyfmt_event);
         exceptions(rhs.except_);
         return *this;
     }
@@ -324,6 +405,8 @@ protected:
         this->width_ = rhs.width_;
         this->precision_ = rhs.precision_;
         this->locale_ = rhs.locale_;
+        this->__drop_storage();
+        this->__swap_storage(rhs);
         tie_ = rhs.tie_;
         state_ = rhs.state_;
         except_ = rhs.except_;
@@ -341,8 +424,11 @@ protected:
         state = except_; except_ = rhs.except_; rhs.except_ = state;
         char_type c = fill_; fill_ = rhs.fill_; rhs.fill_ = c;
         this->locale_.swap(rhs.locale_);
+        this->__swap_storage(rhs);
     }
     void set_rdbuf(basic_streambuf<CharT, Traits>* sb) { sb_ = sb; }
+
+    void __no_word() override { setstate(badbit); }
 
     // Which facets are meant, those of `char` or of `wchar_t`.
     static constexpr bool __wide = sizeof(char_type) > 1;

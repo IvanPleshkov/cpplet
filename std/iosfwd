@@ -2,6 +2,7 @@
 
 // https://en.cppreference.com/w/cpp/header/iosfwd
 
+#include "__mbstate_t"
 #include "cstddef"
 
 namespace std {
@@ -12,11 +13,11 @@ template<class State> class fpos;
 // x86_64, `long long` on i386.
 using streamoff = __INT64_TYPE__;
 using streamsize = ptrdiff_t;
-using streampos = fpos<int>;
-using wstreampos = fpos<int>;
-using u8streampos = fpos<int>;
-using u16streampos = fpos<int>;
-using u32streampos = fpos<int>;
+using streampos = fpos<mbstate_t>;
+using wstreampos = fpos<mbstate_t>;
+using u8streampos = fpos<mbstate_t>;
+using u16streampos = fpos<mbstate_t>;
+using u32streampos = fpos<mbstate_t>;
 
 template<class CharT> struct char_traits;
 template<class T> class allocator;

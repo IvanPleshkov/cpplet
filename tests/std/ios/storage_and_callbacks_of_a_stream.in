@@ -1,0 +1,61 @@
+// The storage of the program in a stream and its callbacks ([ios.base.storage], [ios.base.callback]), and the state
+// of a position ([fpos.members]).
+#include <iomanip>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <utility>
+#include <locale>
+#include <cwchar>
+static const int indent_index = std::ios_base::xalloc();
+struct set_indent { long n; };
+std::ostream& operator<<(std::ostream& os, set_indent i) { os.iword(indent_index) = i.n; return os; }
+std::ostream& indent(std::ostream& os) { return os << std::string(os.iword(indent_index), ' '); }
+
+std::string log_;
+static const int owned = std::ios_base::xalloc();
+void callback(std::ios_base::event e, std::ios_base& s, int index) {
+    std::string*& p = reinterpret_cast<std::string*&>(s.pword(index));
+    if (e == std::ios_base::erase_event) { log_ += "e"; delete p; p = nullptr; }
+    else if (e == std::ios_base::copyfmt_event) { log_ += "c"; if (p) p = new std::string(*p + "'"); }
+    else log_ += "i";
+}
+void second(std::ios_base::event e, std::ios_base&, int n) { log_ += static_cast<char>('0' + n + static_cast<int>(e)); }
+int main() {
+    if (owned == indent_index) return 50;
+    std::ostringstream out;
+    if (out.iword(indent_index) != 0 || out.pword(indent_index) != nullptr) return 51;
+    out << indent << "a\n" << set_indent{2} << indent << "b\n" << set_indent{4} << indent << "c\n";
+    if (out.str() != "a\n  b\n    c\n") return 52;
+    int many = 0;
+    for (int i = 0; i < 40; ++i) many = std::ios_base::xalloc();
+    out.iword(many) = 7;
+    if (out.iword(indent_index) != 4 || out.iword(many) != 7 || out.iword(many - 1) != 0) return 53;
+    {
+        std::ostringstream a, b;
+        a.register_callback(callback, owned);
+        a.register_callback(second, 3);
+        a.pword(owned) = new std::string("text");
+        a.imbue(std::locale::classic());
+        if (log_ != "4i") return 54;
+        log_.clear();
+        b.copyfmt(a);
+        if (log_ != "5c") return 55;
+        if (*static_cast<std::string*>(b.pword(owned)) != "text'" || *static_cast<std::string*>(a.pword(owned)) != "text") return 56;
+        log_.clear();
+        std::ostringstream moved(std::move(a));
+        if (*static_cast<std::string*>(moved.pword(owned)) != "text" || !log_.empty()) return 57;
+        std::ostringstream other;
+        other.iword(indent_index) = 1;
+        other.swap(moved);
+        if (moved.iword(indent_index) != 1 || other.pword(owned) == nullptr) return 58;
+    }
+    if (log_ != "3e3e") return 59;
+    if (out.iword(-1) != 0 || !out.bad()) return 60;
+    std::streampos pos(5);
+    std::mbstate_t state{};
+    pos.state(state);
+    if (pos + 2 != std::streampos(7) || !std::mbsinit(&state)) return 61;
+    state = (pos + 1).state();
+    return std::mbsinit(&state) ? 42 : 62;
+}
