@@ -3305,6 +3305,17 @@ static NodePtr fold_intrinsic_call(const Node& call, SymbolTable& st, std::strin
                                    Diagnostics* diagnostics, const Node* enclosing_class,
                                    const std::vector<LocalTypeAlias>* local_aliases, Scope* enclosing_scope);
 
+namespace {
+// Would the evaluation of `e` change an object or call a function?
+bool has_side_effect(const Node& e) {
+    if (e.kind == NodeKind::CallExpr || e.kind == NodeKind::PostfixUnaryOp
+        || (e.kind == NodeKind::BinaryOp && rules::is_assign_punct(e.punct_id))
+        || (e.kind == NodeKind::UnaryOp
+            && (e.punct_id == PunctuatorId::PlusPlus || e.punct_id == PunctuatorId::MinusMinus))) return true;
+    return std::any_of(e.children.begin(), e.children.end(), [](const NodePtr& c) { return c && has_side_effect(*c); });
+}
+}  // namespace
+
 NodePtr try_fold_intrinsic_call(const Node& call,
                                   SymbolTable& st,
                                   std::string_view file_name,
@@ -4311,6 +4322,15 @@ static NodePtr fold_intrinsic_call(const Node& call, SymbolTable& st, std::strin
         u->end_loc = call.end_loc;
         u->children.push_back(deep_copy(*args.children[0]));
         return u;
+    }
+    // `__builtin_constant_p(x)` never evaluates `x`. A constant is one; what else can be one where
+    // constants are evaluated, `n` of a `constexpr` function, is left to the function of that name
+    // (gnu_builtins.cpp), and what changes something or calls something is none.
+    if (name == "__builtin_constant_p" && args.children.size() == 1 && args.children[0]) {
+        const Node& arg = *ast_helpers::peel_parens(args.children[0].get());
+        if (arg.kind == NodeKind::StringLit || arg.kind == NodeKind::FloatLit
+            || try_fold_constant(arg, st, enclosing_scope, /*enumerators=*/true)) return make_int_lit(1, call);
+        return in_final_fold() && has_side_effect(arg) ? make_int_lit(0, call) : nullptr;
     }
     // `__builtin_unreachable()` / `__builtin_trap()` are NOT folded
     // here: they are compiler-builtin FUNCTIONS (scope_builder.cpp's

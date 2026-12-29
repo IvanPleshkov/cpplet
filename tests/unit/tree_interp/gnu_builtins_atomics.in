@@ -1,0 +1,44 @@
+// #3462 — `__atomic_*` and `__sync_*`: templates over the type of the object; a pointer counts in bytes.
+struct alignas(4) Pair { short a, b; };
+static_assert(__atomic_always_lock_free(sizeof(int), 0) && __ATOMIC_SEQ_CST == 5 && __ATOMIC_RELAXED == 0);
+struct SpinLock {
+    bool held = false;
+    void lock() { while (__atomic_test_and_set(&held, __ATOMIC_ACQUIRE)) {} }
+    void unlock() { __atomic_clear(&held, __ATOMIC_RELEASE); }
+};
+int main() {
+    int n = 0;
+    for (int k = 0; k < 5; ++k) __sync_fetch_and_add(&n, k);
+    if (__atomic_load_n(&n, __ATOMIC_ACQUIRE) != 10 || __atomic_add_fetch(&n, 1, __ATOMIC_SEQ_CST) != 11) return 50;    // 50
+    int expected = 10;
+    if (__atomic_compare_exchange_n(&n, &expected, 7, false, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED) || expected != 11) return 51;  // 51
+    if (!__atomic_compare_exchange_n(&n, &expected, 7, true, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED) || n != 7) return 52;  // 52
+    if (!__sync_bool_compare_and_swap(&n, 7, 8) || __sync_val_compare_and_swap(&n, 9, 1) != 8 || n != 8) return 53;     // 53
+    if (__sync_lock_test_and_set(&n, 1) != 8 || n != 1) return 54;                      // 54
+    __sync_lock_release(&n);
+    if (n != 0 || __atomic_fetch_or(&n, 6, 0) != 0 || __atomic_fetch_and(&n, 3, 0) != 6 || n != 2) return 55;           // 55
+    if (__atomic_fetch_nand(&n, 3, 0) != 2 || n != ~2 || __sync_xor_and_fetch(&n, ~0) != 2) return 56;                  // 56
+    int cells[4] = {1, 2, 3, 4};
+    int* p = cells;
+    if (__atomic_fetch_add(&p, 2 * sizeof(int), __ATOMIC_RELAXED) != cells || *p != 3) return 57;    // 57: bytes
+    if (__atomic_sub_fetch(&p, sizeof(int), __ATOMIC_RELAXED) != cells + 1) return 58;  // 58
+    __atomic_store_n(&p, nullptr, __ATOMIC_RELEASE);
+    if (p != nullptr || __atomic_exchange_n(&p, &cells[0], __ATOMIC_ACQ_REL) != nullptr || p != cells) return 59;           // 59
+    Pair pair{1, 2}, other{3, 4}, seen;
+    __atomic_exchange(&pair, &other, &seen, __ATOMIC_SEQ_CST);
+    if (seen.b != 2 || pair.a != 3) return 60;                                          // 60: any class
+    __atomic_store(&pair, &seen, __ATOMIC_SEQ_CST);
+    __atomic_load(&pair, &other, __ATOMIC_SEQ_CST);
+    if (other.a != 1 || other.b != 2) return 61;                                        // 61
+    unsigned long long wide = 1;
+    if (__atomic_fetch_sub(&wide, 2, 5) != 1 || wide != ~0ull) return 62;               // 62: 8 bytes
+    unsigned char narrow = 250;
+    if (__sync_add_and_fetch(&narrow, 10) != 4 || narrow != 4) return 63;               // 63: modulo 256
+    SpinLock lock;
+    lock.lock();
+    __sync_synchronize();
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    if (!lock.held) return 64;                                                          // 64
+    lock.unlock();
+    return lock.held ? 65 : 42;                                                         // 65
+}
