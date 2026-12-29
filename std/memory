@@ -976,102 +976,244 @@ auto inout_ptr(Smart& s, Args&&... args) {
     return inout_ptr_t<Smart, conditional_t<is_void_v<Pointer>, typename __pointer_of<Smart>::type, Pointer>, Args&&...>(s, static_cast<Args&&>(args)...);
 }
 
+// For the constructors that take everything but an `in_place_type_t`.
+template<class T> inline constexpr bool __is_in_place_type = false;
+template<class T> inline constexpr bool __is_in_place_type<in_place_type_t<T>> = true;
+
 #ifdef CPPLET26
+// [indirect], [polymorphic]: an object that belongs to a value. `Owner` makes, copies, moves and frees it.
+template<class Allocator, class Owner>
+class __owned_object {
+    using Traits = allocator_traits<Allocator>;
+    using P = typename Owner::place;
+    static constexpr bool __moves = Traits::propagate_on_container_move_assignment::value, __equal = Traits::is_always_equal::value,
+        __copies = Traits::propagate_on_container_copy_assignment::value, __swaps = Traits::propagate_on_container_swap::value;
+    constexpr void __take(P p) noexcept {
+        if (p_) Owner::free(alloc_, p_);
+        p_ = p;
+    }
+protected:
+    [[no_unique_address]] Allocator alloc_ = Allocator();
+    P p_ = P();
+    constexpr __owned_object() = default;
+    constexpr explicit __owned_object(const Allocator& a) : alloc_(a) {}
+    constexpr __owned_object(const Allocator& a, const __owned_object& other) : alloc_(a) { if (other.p_) p_ = Owner::copy(alloc_, other.p_); }
+    constexpr __owned_object(const Allocator& a, __owned_object&& other) noexcept(__equal) : alloc_(a) {
+        if constexpr (__equal) p_ = std::exchange(other.p_, P());
+        else if (alloc_ == other.alloc_) p_ = std::exchange(other.p_, P());
+        else if (other.p_) p_ = Owner::move(alloc_, other.p_);
+    }
+    constexpr __owned_object(const __owned_object& other) : __owned_object(Traits::select_on_container_copy_construction(other.alloc_), other) {}
+    constexpr __owned_object(__owned_object&& other) noexcept : alloc_(other.alloc_), p_(std::exchange(other.p_, P())) {}
+    constexpr ~__owned_object() { __take(P()); }
+    constexpr __owned_object& operator=(const __owned_object& other) {
+        if (this == __builtin_addressof(other)) return *this;
+        if (!p_ || !other.p_ || alloc_ != other.alloc_ || !Owner::assign(p_, other.p_)) {
+            Allocator a(__copies ? other.alloc_ : alloc_);
+            __take(other.p_ ? Owner::copy(a, other.p_) : P());
+        }
+        if constexpr (__copies) alloc_ = other.alloc_;
+        return *this;
+    }
+    constexpr __owned_object& operator=(__owned_object&& other) noexcept(__moves || __equal) {
+        if (this == __builtin_addressof(other)) return *this;
+        if constexpr (__moves || __equal) __take(std::exchange(other.p_, P()));
+        else if (alloc_ == other.alloc_) __take(std::exchange(other.p_, P()));
+        else __take(other.p_ ? Owner::move(alloc_, other.p_) : P());
+        if constexpr (__moves) alloc_ = other.alloc_;
+        return *this;
+    }
+public:
+    constexpr bool valueless_after_move() const noexcept { return !p_; }
+    constexpr Allocator get_allocator() const noexcept { return alloc_; }
+    constexpr void swap(__owned_object& other) noexcept(__swaps || __equal) {
+        ranges::swap(p_, other.p_);
+        if constexpr (__swaps) ranges::swap(alloc_, other.alloc_);
+    }
+};
 // https://en.cppreference.com/w/cpp/memory/indirect
+template<class T, class Allocator> struct __indirect_owner {
+    using Traits = allocator_traits<Allocator>;
+    using place = typename Traits::pointer;
+    template<class... Args> static constexpr place make(Allocator& a, Args&&... args) {
+        place p = Traits::allocate(a, 1);
+        try {
+            Traits::construct(a, std::to_address(p), static_cast<Args&&>(args)...);
+        } catch (...) {
+            Traits::deallocate(a, p, 1);
+            throw;
+        }
+        return p;
+    }
+    static constexpr place copy(Allocator& a, place p) { return make(a, static_cast<const T&>(*p)); }
+    static constexpr place move(Allocator& a, place p) { return make(a, static_cast<T&&>(*p)); }
+    static constexpr bool assign(place p, place other) { *p = static_cast<const T&>(*other); return true; }
+    static constexpr void free(Allocator& a, place p) noexcept {
+        Traits::destroy(a, std::to_address(p));
+        Traits::deallocate(a, p, 1);
+    }
+};
+template<class T> inline constexpr bool __is_indirect = false;
 template<class T, class Allocator = allocator<T>>
-class indirect {
-    T* p_ = nullptr;
-    [[no_unique_address]] Allocator alloc_;
+class indirect : public __owned_object<Allocator, __indirect_owner<T, Allocator>> {
+    using Owner = __indirect_owner<T, Allocator>;
+    using Base = __owned_object<Allocator, Owner>;
 public:
     using value_type = T;
     using allocator_type = Allocator;
     using pointer = typename allocator_traits<Allocator>::pointer;
     using const_pointer = typename allocator_traits<Allocator>::const_pointer;
+    constexpr explicit indirect() requires is_default_constructible_v<Allocator> { this->p_ = Owner::make(this->alloc_); }
+    constexpr explicit indirect(allocator_arg_t, const Allocator& a) : Base(a) { this->p_ = Owner::make(this->alloc_); }
+    constexpr indirect(const indirect&) = default;
+    constexpr indirect(indirect&&) = default;
+    constexpr indirect(allocator_arg_t, const Allocator& a, const indirect& other) : Base(a, other) {}
+    constexpr indirect(allocator_arg_t, const Allocator& a, indirect&& other) noexcept(allocator_traits<Allocator>::is_always_equal::value)
+        : Base(a, static_cast<indirect&&>(other)) {}
+    template<class U = T> requires (!is_same_v<remove_cvref_t<U>, indirect>) && (!is_same_v<remove_cvref_t<U>, in_place_t>) && is_constructible_v<T, U> && is_default_constructible_v<Allocator>
+    constexpr explicit indirect(U&& u) { this->p_ = Owner::make(this->alloc_, static_cast<U&&>(u)); }
+    template<class... Us> requires is_constructible_v<T, Us...> && is_default_constructible_v<Allocator>
+    constexpr explicit indirect(in_place_t, Us&&... us) { this->p_ = Owner::make(this->alloc_, static_cast<Us&&>(us)...); }
+    template<class I, class... Us> requires is_constructible_v<T, initializer_list<I>&, Us...> && is_default_constructible_v<Allocator>
+    constexpr explicit indirect(in_place_t, initializer_list<I> list, Us&&... us) {
+        this->p_ = Owner::make(this->alloc_, list, static_cast<Us&&>(us)...);
+    }
+    template<class U = T> requires (!is_same_v<remove_cvref_t<U>, indirect>) && (!is_same_v<remove_cvref_t<U>, in_place_t>) && is_constructible_v<T, U>
+    constexpr explicit indirect(allocator_arg_t, const Allocator& a, U&& u) : Base(a) { this->p_ = Owner::make(this->alloc_, static_cast<U&&>(u)); }
+    template<class... Us> requires is_constructible_v<T, Us...>
+    constexpr explicit indirect(allocator_arg_t, const Allocator& a, in_place_t, Us&&... us) : Base(a) { this->p_ = Owner::make(this->alloc_, static_cast<Us&&>(us)...); }
+    template<class I, class... Us> requires is_constructible_v<T, initializer_list<I>&, Us...>
+    constexpr explicit indirect(allocator_arg_t, const Allocator& a, in_place_t, initializer_list<I> list, Us&&... us) : Base(a) {
+        this->p_ = Owner::make(this->alloc_, list, static_cast<Us&&>(us)...);
+    }
+    constexpr indirect& operator=(const indirect&) = default;
+    constexpr indirect& operator=(indirect&&) = default;
+    template<class U = T> requires (!is_same_v<remove_cvref_t<U>, indirect>) && is_constructible_v<T, U> && is_assignable_v<T&, U>
+    constexpr indirect& operator=(U&& u) {
+        if (this->p_) *this->p_ = static_cast<U&&>(u);
+        else this->p_ = Owner::make(this->alloc_, static_cast<U&&>(u));
+        return *this;
+    }
+    constexpr const T& operator*() const& noexcept { return *this->p_; }
+    constexpr T& operator*() & noexcept { return *this->p_; }
+    constexpr T&& operator*() && noexcept { return static_cast<T&&>(*this->p_); }
+    constexpr const T&& operator*() const&& noexcept { return static_cast<const T&&>(*this->p_); }
+    constexpr const_pointer operator->() const noexcept { return this->p_; }
+    constexpr pointer operator->() noexcept { return this->p_; }
+    friend constexpr void swap(indirect& a, indirect& b) noexcept(noexcept(a.swap(b))) { a.swap(b); }
 
-    constexpr indirect() { throw 0; }
-    constexpr explicit indirect(allocator_arg_t, const Allocator&) { throw 0; }
-    constexpr indirect(const indirect&) { throw 0; }
-    constexpr indirect(indirect&&) noexcept { throw 0; }
-    constexpr indirect(allocator_arg_t, const Allocator&, const indirect&) { throw 0; }
-    constexpr indirect(allocator_arg_t, const Allocator&, indirect&&) noexcept { throw 0; }
-    template<class U = T> constexpr explicit indirect(U&&) { throw 0; }
-    template<class... Us> constexpr explicit indirect(in_place_t, Us&&...) { throw 0; }
-    template<class I, class... Us> constexpr explicit indirect(in_place_t, initializer_list<I>, Us&&...) { throw 0; }
-    template<class U = T> constexpr indirect(allocator_arg_t, const Allocator&, U&&) { throw 0; }
-    template<class... Us> constexpr indirect(allocator_arg_t, const Allocator&, in_place_t, Us&&...) { throw 0; }
-    constexpr ~indirect() { throw 0; }
-
-    constexpr indirect& operator=(const indirect&) { throw 0; }
-    constexpr indirect& operator=(indirect&&) noexcept { throw 0; }
-    template<class U = T> constexpr indirect& operator=(U&&) { throw 0; }
-
-    constexpr const T& operator*() const & noexcept { throw 0; }
-    constexpr T& operator*() & noexcept { throw 0; }
-    constexpr T&& operator*() && noexcept { throw 0; }
-    constexpr const T&& operator*() const && noexcept { throw 0; }
-    constexpr const_pointer operator->() const noexcept { throw 0; }
-    constexpr pointer operator->() noexcept { throw 0; }
-
-    constexpr bool valueless_after_move() const noexcept { throw 0; }
-    constexpr allocator_type get_allocator() const noexcept { return alloc_; }
-    constexpr void swap(indirect&) noexcept { throw 0; }
-    friend constexpr void swap(indirect& a, indirect& b) noexcept { a.swap(b); }
-
-    friend constexpr bool operator==(const indirect&, const indirect&) { throw 0; }
-    template<class U> friend constexpr bool operator==(const indirect&, const U&) { throw 0; }
-    friend constexpr auto operator<=>(const indirect&, const indirect&) { throw 0; }
-    template<class U> friend constexpr auto operator<=>(const indirect&, const U&) { throw 0; }
+    template<class U, class AA> friend constexpr bool operator==(const indirect& x, const indirect<U, AA>& y) noexcept(noexcept(*x == *y)) {
+        if (!x.p_ || y.valueless_after_move()) return !x.p_ == y.valueless_after_move();
+        return *x == *y;
+    }
+    template<class U> requires (!__is_indirect<U>)
+    friend constexpr bool operator==(const indirect& x, const U& y) noexcept(noexcept(*x == y)) { return x.p_ && *x == y; }
+    template<class U, class AA> friend constexpr __synth_three_way_result<T, U> operator<=>(const indirect& x, const indirect<U, AA>& y) {
+        if (!x.p_ || y.valueless_after_move()) return bool(x.p_) <=> !y.valueless_after_move();
+        return __synth_three_way(*x, *y);
+    }
+    template<class U> requires (!__is_indirect<U>)
+    friend constexpr __synth_three_way_result<T, U> operator<=>(const indirect& x, const U& y) {
+        if (!x.p_) return strong_ordering::less;
+        return __synth_three_way(*x, y);
+    }
 };
-
+template<class T, class Allocator> inline constexpr bool __is_indirect<indirect<T, Allocator>> = true;
 template<class T> indirect(T) -> indirect<T>;
-template<class Allocator, class T> indirect(allocator_arg_t, Allocator, T) -> indirect<T, Allocator>;
-
-template<class T, class Alloc>
-struct uses_allocator<indirect<T, Alloc>, Alloc> : true_type {};
-
-template<class T, class Alloc>
-struct hash<indirect<T, Alloc>> { size_t operator()(const indirect<T, Alloc>&) const { throw 0; } };
+template<class Allocator, class T>
+indirect(allocator_arg_t, Allocator, T) -> indirect<T, typename allocator_traits<Allocator>::template rebind_alloc<T>>;
+template<class T, class Alloc> struct uses_allocator<indirect<T, Alloc>, Alloc> : true_type {};
+template<class T, class Alloc> requires is_default_constructible_v<hash<T>> struct hash<indirect<T, Alloc>> {
+    size_t operator()(const indirect<T, Alloc>& i) const { return i.valueless_after_move() ? size_t(-1) : hash<T>()(*i); }
+};
 
 // https://en.cppreference.com/w/cpp/memory/polymorphic
+// Only the holder of the object knows its class, which is derived from T.
+template<class T, class Allocator> struct __poly_holder {
+    T* value_ = nullptr;
+    constexpr virtual __poly_holder* __copy(Allocator&) const = 0;
+    constexpr virtual __poly_holder* __move(Allocator&) = 0;
+    constexpr virtual void __free(Allocator&) noexcept = 0;
+};
+template<class T, class Allocator> struct __poly_owner {
+    using place = __poly_holder<T, Allocator>*;
+    template<class U> struct holder final : __poly_holder<T, Allocator> {
+        using Traits = typename allocator_traits<Allocator>::template rebind_traits<holder>;
+        union { U object_; };
+        template<class... Args> constexpr explicit holder(Allocator& a, Args&&... args) {
+            allocator_traits<Allocator>::construct(a, __builtin_addressof(object_), static_cast<Args&&>(args)...);
+            this->value_ = __builtin_addressof(object_);
+        }
+        constexpr ~holder() {}
+        constexpr place __copy(Allocator& a) const override { return make<U>(a, object_); }
+        constexpr place __move(Allocator& a) override { return make<U>(a, static_cast<U&&>(object_)); }
+        constexpr void __free(Allocator& a) noexcept override {
+            allocator_traits<Allocator>::destroy(a, __builtin_addressof(object_));
+            typename Traits::allocator_type own(a);
+            auto p = pointer_traits<typename Traits::pointer>::pointer_to(*this);
+            std::destroy_at(this);
+            Traits::deallocate(own, p, 1);
+        }
+    };
+    template<class U, class... Args> static constexpr place make(Allocator& a, Args&&... args) {
+        using Traits = typename holder<U>::Traits;
+        typename Traits::allocator_type own(a);
+        auto p = Traits::allocate(own, 1);
+        try {
+            return std::construct_at(std::to_address(p), a, static_cast<Args&&>(args)...);
+        } catch (...) {
+            Traits::deallocate(own, p, 1);
+            throw;
+        }
+    }
+    static constexpr place copy(Allocator& a, place p) { return p->__copy(a); }
+    static constexpr place move(Allocator& a, place p) { return p->__move(a); }
+    static constexpr bool assign(place, place) { return false; }
+    static constexpr void free(Allocator& a, place p) noexcept { p->__free(a); }
+};
 template<class T, class Allocator = allocator<T>>
-class polymorphic {
-    T* p_ = nullptr;
-    [[no_unique_address]] Allocator alloc_;
+class polymorphic : public __owned_object<Allocator, __poly_owner<T, Allocator>> {
+    using Owner = __poly_owner<T, Allocator>;
+    using Base = __owned_object<Allocator, Owner>;
+    template<class U, class... Us> static constexpr bool __holds = is_same_v<remove_cvref_t<U>, U> && derived_from<U, T>
+        && is_constructible_v<U, Us...> && is_copy_constructible_v<U>;
 public:
     using value_type = T;
     using allocator_type = Allocator;
     using pointer = typename allocator_traits<Allocator>::pointer;
     using const_pointer = typename allocator_traits<Allocator>::const_pointer;
-
-    constexpr polymorphic() { throw 0; }
-    constexpr explicit polymorphic(allocator_arg_t, const Allocator&) { throw 0; }
-    constexpr polymorphic(const polymorphic&) { throw 0; }
-    constexpr polymorphic(polymorphic&&) noexcept { throw 0; }
-    constexpr polymorphic(allocator_arg_t, const Allocator&, const polymorphic&) { throw 0; }
-    constexpr polymorphic(allocator_arg_t, const Allocator&, polymorphic&&) noexcept { throw 0; }
-    template<class U> constexpr explicit polymorphic(U&&) { throw 0; }
-    template<class U, class... Us> constexpr explicit polymorphic(in_place_type_t<U>, Us&&...) { throw 0; }
-    template<class U, class I, class... Us> constexpr explicit polymorphic(in_place_type_t<U>, initializer_list<I>, Us&&...) { throw 0; }
-    template<class U> constexpr polymorphic(allocator_arg_t, const Allocator&, U&&) { throw 0; }
-    template<class U, class... Us> constexpr polymorphic(allocator_arg_t, const Allocator&, in_place_type_t<U>, Us&&...) { throw 0; }
-    constexpr ~polymorphic() { throw 0; }
-
-    constexpr polymorphic& operator=(const polymorphic&) { throw 0; }
-    constexpr polymorphic& operator=(polymorphic&&) noexcept { throw 0; }
-
-    constexpr const T& operator*() const noexcept { throw 0; }
-    constexpr T& operator*() noexcept { throw 0; }
-    constexpr const_pointer operator->() const noexcept { throw 0; }
-    constexpr pointer operator->() noexcept { throw 0; }
-
-    constexpr bool valueless_after_move() const noexcept { throw 0; }
-    constexpr allocator_type get_allocator() const noexcept { return alloc_; }
-    constexpr void swap(polymorphic&) noexcept { throw 0; }
-    friend constexpr void swap(polymorphic& a, polymorphic& b) noexcept { a.swap(b); }
+    constexpr explicit polymorphic() requires is_default_constructible_v<Allocator> { this->p_ = Owner::template make<T>(this->alloc_); }
+    constexpr explicit polymorphic(allocator_arg_t, const Allocator& a) : Base(a) { this->p_ = Owner::template make<T>(this->alloc_); }
+    constexpr polymorphic(const polymorphic&) = default;
+    constexpr polymorphic(polymorphic&&) = default;
+    constexpr polymorphic(allocator_arg_t, const Allocator& a, const polymorphic& other) : Base(a, other) {}
+    constexpr polymorphic(allocator_arg_t, const Allocator& a, polymorphic&& other) noexcept(allocator_traits<Allocator>::is_always_equal::value)
+        : Base(a, static_cast<polymorphic&&>(other)) {}
+    template<class U = T> requires (!is_same_v<remove_cvref_t<U>, polymorphic>) && (!__is_in_place_type<remove_cvref_t<U>>) && __holds<remove_cvref_t<U>, U> && is_default_constructible_v<Allocator>
+    constexpr explicit polymorphic(U&& u) { this->p_ = Owner::template make<remove_cvref_t<U>>(this->alloc_, static_cast<U&&>(u)); }
+    template<class U, class... Us> requires __holds<U, Us...> && is_default_constructible_v<Allocator>
+    constexpr explicit polymorphic(in_place_type_t<U>, Us&&... us) { this->p_ = Owner::template make<U>(this->alloc_, static_cast<Us&&>(us)...); }
+    template<class U, class I, class... Us> requires __holds<U, initializer_list<I>&, Us...> && is_default_constructible_v<Allocator>
+    constexpr explicit polymorphic(in_place_type_t<U>, initializer_list<I> list, Us&&... us) {
+        this->p_ = Owner::template make<U>(this->alloc_, list, static_cast<Us&&>(us)...);
+    }
+    template<class U = T> requires (!is_same_v<remove_cvref_t<U>, polymorphic>) && (!__is_in_place_type<remove_cvref_t<U>>) && __holds<remove_cvref_t<U>, U>
+    constexpr explicit polymorphic(allocator_arg_t, const Allocator& a, U&& u) : Base(a) { this->p_ = Owner::template make<remove_cvref_t<U>>(this->alloc_, static_cast<U&&>(u)); }
+    template<class U, class... Us> requires __holds<U, Us...>
+    constexpr explicit polymorphic(allocator_arg_t, const Allocator& a, in_place_type_t<U>, Us&&... us) : Base(a) { this->p_ = Owner::template make<U>(this->alloc_, static_cast<Us&&>(us)...); }
+    template<class U, class I, class... Us> requires __holds<U, initializer_list<I>&, Us...>
+    constexpr explicit polymorphic(allocator_arg_t, const Allocator& a, in_place_type_t<U>, initializer_list<I> list, Us&&... us) : Base(a) {
+        this->p_ = Owner::template make<U>(this->alloc_, list, static_cast<Us&&>(us)...);
+    }
+    constexpr polymorphic& operator=(const polymorphic&) = default;
+    constexpr polymorphic& operator=(polymorphic&&) = default;
+    constexpr const T& operator*() const noexcept { return *this->p_->value_; }
+    constexpr T& operator*() noexcept { return *this->p_->value_; }
+    constexpr const_pointer operator->() const noexcept { return pointer_traits<const_pointer>::pointer_to(**this); }
+    constexpr pointer operator->() noexcept { return pointer_traits<pointer>::pointer_to(**this); }
+    friend constexpr void swap(polymorphic& a, polymorphic& b) noexcept(noexcept(a.swap(b))) { a.swap(b); }
 };
-
-template<class T, class Alloc>
-struct uses_allocator<polymorphic<T, Alloc>, Alloc> : true_type {};
+template<class T, class Alloc> struct uses_allocator<polymorphic<T, Alloc>, Alloc> : true_type {};
 #endif
 
 }  // namespace std

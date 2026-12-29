@@ -1,0 +1,20 @@
+// [indirect.general], [indirect.ctor]: what can be made of what, and the constness of the object.
+#include <memory>
+#include <string>
+#include <type_traits>
+using I = std::indirect<int>;
+struct NoDefault { NoDefault(int) {} };
+int main() {
+    static_assert(std::is_same_v<decltype(*std::declval<I&>()), int&> && std::is_same_v<decltype(*std::declval<const I&>()), const int&>);
+    static_assert(std::is_same_v<decltype(*std::declval<I>()), int&&> && std::is_same_v<decltype(*std::declval<const I>()), const int&&>);
+    static_assert(std::is_same_v<I::pointer, int*> && std::is_same_v<I::const_pointer, const int*> && std::is_same_v<I::value_type, int>);
+    static_assert(std::is_constructible_v<I, int> && !std::is_convertible_v<int, I> && !std::is_constructible_v<I, std::string>);
+    static_assert(std::is_nothrow_move_constructible_v<I> && std::is_nothrow_move_assignable_v<I> && std::is_nothrow_swappable_v<I>);
+    static_assert(std::is_constructible_v<std::indirect<NoDefault>, int> && !std::is_assignable_v<I&, std::string>);
+    static_assert(std::uses_allocator_v<I, std::allocator<int>>);
+    std::indirect i(2.5);
+    static_assert(std::is_same_v<decltype(i), std::indirect<double>>);
+    std::indirect j(std::allocator_arg, std::allocator<char>(), 3);
+    static_assert(std::is_same_v<decltype(j), std::indirect<int, std::allocator<int>>>);
+    return *i == 2.5 && *j == 3 ? 42 : 50;
+}

@@ -263,8 +263,6 @@ public:
 template<class> class move_only_function;
 template<class T> struct __is_move_only_function : false_type {};
 template<class S> struct __is_move_only_function<move_only_function<S>> : true_type {};
-template<class T> struct __is_in_place_type : false_type {};
-template<class T> struct __is_in_place_type<in_place_type_t<T>> : true_type {};
 template<class Signature>
 class move_only_function : public __move_only_call<Signature> {
     template<class T> using held = typename move_only_function::template holder<T, typename move_only_function::template invoked<T>>;
@@ -283,7 +281,7 @@ public:
         f.p_ = nullptr;
     }
     template<class F>
-        requires (!is_same_v<remove_cvref_t<F>, move_only_function>) && (!__is_in_place_type<remove_cvref_t<F>>::value)
+        requires (!is_same_v<remove_cvref_t<F>, move_only_function>) && !__is_in_place_type<remove_cvref_t<F>>
             && move_only_function::template callable_from<decay_t<F>>
     move_only_function(F&& f) {
         static_assert(is_constructible_v<decay_t<F>, F>);

@@ -1,0 +1,44 @@
+// [indirect]: an object on the heap that is copied, compared and const like a member.
+#include <memory>
+#include <string>
+#include <utility>
+struct Node { int v; int* alive; Node(int v, int* a) : v(v), alive(a) { ++*a; } Node(const Node& n) : v(n.v), alive(n.alive) { ++*alive; } ~Node() { --*alive; } Node& operator=(const Node&) = default; };
+struct List { int v; std::indirect<List>* next = nullptr; };   // an incomplete T is enough for the type
+int main() {
+    std::indirect<int> a(5), b;
+    if (*a != 5 || *b != 0 || a == b || !(b < a) || a != 5 || !(a > 4)) return 50;
+    std::indirect<int> c = a;
+    *c = 6;
+    if (*a != 5 || *c != 6) return 51;
+    const int* place = std::as_const(c).operator->();
+    std::indirect<int> d = std::move(c);
+    if (!c.valueless_after_move() || d.valueless_after_move() || &*d != place) return 52;
+    if (c == d || !(c < d) || c != c) return 53;
+    c = d;
+    if (*c != 6 || c != d) return 54;
+    c = 7;
+    if (*c != 7 || *d != 6) return 55;
+    swap(c, d);
+    if (*c != 6 || *d != 7) return 56;
+    d = std::move(c);
+    if (*d != 6 || !c.valueless_after_move()) return 57;
+    c = 9;
+    if (*c != 9) return 58;
+    int alive = 0;
+    {
+        std::indirect<Node> n(std::in_place, 3, &alive), m = n;
+        if (alive != 2 || m->v != 3) return 59;
+        m->v = 4;
+        n = m;
+        if (alive != 2 || n->v != 4) return 60;
+        std::indirect<Node> k = std::move(n);
+        n = std::move(k);
+        if (alive != 2 || n->v != 4) return 61;
+    }
+    if (alive != 0) return 62;
+    std::indirect<std::string> s(std::in_place, {'a', 'b'});
+    std::string out = *std::move(s);
+    if (out != "ab") return 63;
+    if (std::hash<std::indirect<int>>()(d) != std::hash<int>()(6)) return 64;
+    return 42;
+}

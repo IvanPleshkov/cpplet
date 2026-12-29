@@ -1,0 +1,41 @@
+// [polymorphic]: an object of a derived class that is copied with its class.
+#include <memory>
+#include <string>
+#include <utility>
+int alive = 0;
+struct Shape {
+    Shape() { ++alive; }
+    Shape(const Shape&) { ++alive; }
+    virtual ~Shape() { --alive; }
+    virtual int area() const { return 0; }
+};
+struct Square : Shape { int a; explicit Square(int a) : a(a) {} int area() const override { return a * a; } };
+struct Other { virtual ~Other() = default; int o = 1; };
+struct Named : Other, Shape { std::string name; Named(std::string n) : name(std::move(n)) {} int area() const override { return int(name.size()); } };
+int main() {
+    {
+        std::polymorphic<Shape> p(Square(3)), q(std::in_place_type<Named>, "abcd"), base;
+        if (p->area() != 9 || q->area() != 4 || base->area() != 0 || alive != 3) return 50;
+        std::polymorphic<Shape> c = p;
+        static_cast<Square&>(*c).a = 5;
+        if (c->area() != 25 || p->area() != 9 || alive != 4) return 51;
+        c = q;
+        if (c->area() != 4 || &*c == &*q || alive != 4) return 52;
+        const Shape* place = &*c;
+        std::polymorphic<Shape> m = std::move(c);
+        if (!c.valueless_after_move() || &*m != place || alive != 4) return 53;
+        swap(m, p);
+        if (m->area() != 9 || p->area() != 4) return 54;
+        p = std::move(m);
+        if (p->area() != 9 || !m.valueless_after_move() || alive != 3) return 55;
+        m = p;
+        c = m;
+        if (c->area() != 9 || alive != 5) return 56;
+        const auto& k = c;
+        static_assert(std::is_same_v<decltype(*k), const Shape&> && std::is_same_v<decltype(k.operator->()), const Shape*>);
+    }
+    if (alive != 0) return 57;
+    static_assert(!std::is_constructible_v<std::polymorphic<Shape>, int> && !std::is_convertible_v<Square, std::polymorphic<Shape>>);
+    static_assert(std::is_constructible_v<std::polymorphic<Shape>, Square> && std::is_nothrow_move_constructible_v<std::polymorphic<Shape>>);
+    return 42;
+}
