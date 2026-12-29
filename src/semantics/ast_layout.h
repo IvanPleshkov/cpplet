@@ -133,12 +133,4 @@ std::optional<std::int64_t> read_alignas(const Node& paren,
 // `introduced_scope == nullptr`).
 const Declaration* canonical_class_decl(const Declaration* d);
 
-// #1909 review — true when `n`, or any TemplateId nested in it, is a
-// specialization of a class template with a PLACEHOLDER non-type
-// parameter (`auto`, `decltype(auto)`, `C auto`), or one whose primary
-// cannot be found: such an argument's identity is its value AND its type
-// ([temp.type]/1.3), which the instance key does not keep apart yet, so
-// a layout question about it is not decided.
-bool names_placeholder_nttp_template(const Node& n, int depth = 0);
-
 }  // namespace semantics
