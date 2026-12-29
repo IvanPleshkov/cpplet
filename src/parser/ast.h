@@ -1294,7 +1294,7 @@ struct NodePayload {
     // the specifier itself, kept as a `(TokenKw alignas (paren))` child.
     bool has_alignment_spec = false;
     // #2300 T4 (review N1) — ClassDecl: the class head carried a GNU layout
-    // attribute (`struct [[gnu::packed]] S`, parser/layout_attributes.h)
+    // attribute (`struct [[gnu::ms_struct]] S`, parser/layout_attributes.h)
     // that the class-decl rule otherwise discards. The layout engine does
     // not model it, so both describers give the class NO layout.
     bool unmodelled_layout_attribute = false;
@@ -1304,7 +1304,9 @@ struct NodePayload {
     // the SMALLEST integer type holding every enumerator (GCC and Clang
     // on every target: `sizeof(E) == 1` for `{ A, B }`), the [dcl.enum]/7
     // choice `semantics::enum_underlying_type` makes from it.
-    bool gnu_packed_enum = false;
+    // ClassDecl (and the class-key that the alignas-spec rule re-emits): no
+    // padding between the members, `struct __attribute__((packed)) S`.
+    bool gnu_packed = false;
     // #2214: numeric UDL spelling is valid for raw/pack protocols even when
     // its integer value exceeds uint64_t; the cooked protocol must reject it.
     bool literal_magnitude_overflow = false;

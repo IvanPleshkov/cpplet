@@ -627,7 +627,7 @@ struct ProbeCandidates {
 
 bool probe_assign(const Node& target_type, const Node& source_type, SymbolTable& st,
                   const Scope* scope, bool require_trivial, bool require_nothrow,
-                  bool* undecided);
+                  bool* undecided = nullptr, bool* by_implicit_of_base = nullptr);
 bool implicit_copy_nothrow(const Declaration* cls, bool assignment, bool move,
                            SymbolTable& st, bool* undecided);
 
@@ -959,6 +959,24 @@ bool inherited_constructor_deleted(const Declaration& ctor, const Declaration& c
 // `T` handle via conversion_rank. Class `T` walks ctors. Aggregate
 // classes (no user-written ctors) accept empty args (default-init).
 
+// Is the constructor template `d` explicit whatever its arguments are, `explicit` and not `explicit(...)`? No candidate of
+// a copy-initialisation ([over.match.copy]/1): neither its guard nor its parameters are asked.
+static bool is_always_explicit(const Declaration& d) {
+    if (!d.is_explicit || !d.template_decl_node) return false;
+    for (const NodePtr& child : d.template_decl_node->children) {
+        for (const Node* mods = child.get(); mods && mods->kind == NodeKind::DeclModifierList;
+             mods = mods->children.empty() ? nullptr : mods->children.back().get()) {
+            for (std::size_t k = 0; k + 2 < mods->children.size(); ++k) {
+                const Node* const word = mods->children[k].get();
+                const Node* const next = mods->children[k + 1].get();
+                if (word && word->kind == NodeKind::TokenKw && word->keyword_id == KeywordId::Explicit
+                    && next && next->kind != NodeKind::TokenKw) return false;
+            }
+        }
+    }
+    return true;
+}
+
 bool probe_construct(const Node& target_type,
                       const std::vector<const Node*>& arg_types,
                       SymbolTable& st,
@@ -1051,7 +1069,7 @@ bool probe_construct(const Node& target_type,
             const Scope* const from_scope = scope ? scope : &st.root();
             const Declaration* const closure = class_instance_for_type(*src, st, from_scope, st.instance_registry());
             if (closure && (!to_shape.is_ref || to_shape.is_rvalue_ref || to_shape.is_const)
-                && closure_converts_to(*src, *arg_types[0], *closure, *t, st, from_scope)) return true;
+                && closure_converts_to(*src, *arg_types[0], *closure, *t, st, from_scope, undecided)) return true;
             const Declaration* conversion = nullptr;
             if (to_shape.is_ref && !to_shape.is_rvalue_ref && !to_shape.is_const) {
                 const Node* referent = target_type.kind == NodeKind::ReferenceType
@@ -1456,7 +1474,8 @@ bool probe_construct(const Node& target_type,
                 SubstitutionPackMap best_packs;
                 for (const Declaration* ctor : *ctors) {
                     if (!ctor || !ctor->is_template || !ctor->template_decl_node
-                        || !ctor->ast_node || !callable_with_one_arg(*ctor)) continue;
+                        || !ctor->ast_node || !callable_with_one_arg(*ctor)
+                        || (copy_init && is_always_explicit(*ctor))) continue;
                     const Node* pl = nullptr;
                     for (const auto& c : ctor->ast_node->children) {
                         if (c && c->kind == NodeKind::ParamList) { pl = c.get(); break; }
@@ -1818,7 +1837,7 @@ bool probe_construct(const Node& target_type,
         std::vector<const Declaration*> candidates;
         for (const Declaration* ctor : *ctors) {
             if (!ctor || ctor->is_compiler_builtin) continue;
-            if (!ctor->is_template && copy_init && ctor->is_explicit) continue;
+            if (copy_init && (ctor->is_template ? is_always_explicit(*ctor) : ctor->is_explicit)) continue;
             if (unrelated && !ctor->is_template && takes_own_class(*ctor)) {
                 const Declaration* conversion = nullptr;
                 NodePtr result;
@@ -2100,7 +2119,8 @@ bool probe_assign(const Node& target_type,
                    const Scope* scope,
                    bool require_trivial,
                    bool require_nothrow,
-                   bool* undecided = nullptr) {
+                   bool* undecided,
+                   bool* by_implicit_of_base) {
     const Node* t = unwrap_type_for_probe(&target_type);
     const Node* u = unwrap_type_for_probe(&source_type);
     if (!t || !u) return false;
@@ -2140,7 +2160,7 @@ bool probe_assign(const Node& target_type,
         const ProbeRefShape shape = probe_ref_shape(source_type);
         if (!source || source->template_decl_node || !source->ast_node || shape.is_volatile
             || source->ast_node->kind != NodeKind::ClassDecl) return false;
-        if (closure_converts_to(*u, source_type, *source, *t, st, at)) return true;
+        if (closure_converts_to(*u, source_type, *source, *t, st, at, undecided)) return true;
         const Declaration* conversion = nullptr;
         bool open = false;
         const bool found = user_conversion_exists(*u, source, *t, nullptr, st, at,
@@ -2587,6 +2607,26 @@ bool probe_assign(const Node& target_type,
     const bool derived_source =
         conversion_rank(*u, *t, st, scope, scope, /*allow_udc=*/false,
                         refbind::Category::Unknown) != kRankIncompat;
+    // `using B::operator=;` brings the implicit operators of `B` as well ([namespace.udecl]/1), which are
+    // no declarations here: they take a `B`, or an object of a class derived from it. `owner`: that `B`.
+    const Declaration* const source = derived_source || !implicit_viable || !st.instance_registry()
+        ? nullptr : probe_resolve_class_decl(*u, st, scope);
+    const Declaration* owner = source ? cls_decl : nullptr;
+    bool barred = false;
+    for (bool directly = false; owner && !directly;) {
+        const NodePtr base =
+            base_whose_assignment_takes(*owner, *source, st, *st.instance_registry(), directly, &barred);
+        owner = base ? class_decl_for_type(*base, st, owner->introduced_scope, st.instance_registry()) : nullptr;
+    }
+    const auto of_class = [&](const Node& param, const Declaration& op) -> const Declaration* {
+        const Node* const named = unwrap_type_for_probe(&param);
+        return named ? probe_resolve_class_decl(*named, st, op.owning_scope) : nullptr;
+    };
+    // How well a parameter of the class of the source binds it, for the choice between those and a declared one.
+    const auto binds = [&](const Node& param, const Declaration& op) {
+        const ProbeRefShape shape = probe_ref_shape(param);
+        return owner && shape.is_ref && of_class(param, op) == source ? std::max(0, probe_bind_score(shape, src_shape)) : 0;
+    };
     // ... to a base that may be ambiguous or not accessible: the operator is viable, and its call ill-formed.
     const auto from_barred_base = [&](const Node& param, const Scope* written) {
         const Scope* const at = scope ? scope : &st.root();
@@ -2631,6 +2671,10 @@ bool probe_assign(const Node& target_type,
                                               scope) == false) return false;
         }
         if (require_trivial && !trivial_operator(op)) return false;
+        if (require_nothrow && !op.is_deleted && !mapping && param && op.owning_scope != body
+            && defaulted_without_exception_spec(a))   // of a base
+            return implicit_copy_nothrow(op.owning_scope->owning_decl, true, probe_ref_shape(*param).is_rvalue_ref, st,
+                                         &op_undecided);
         if (require_nothrow && !op.is_deleted
             && !function_is_nothrow(a, st, op.owning_scope, &op_undecided,
                                     mapping, packs)) {
@@ -2673,7 +2717,9 @@ bool probe_assign(const Node& target_type,
                 if (r == kRankIncompat) continue;
                 bool op_undecided = false;
                 const bool ok = selected_ok(a, *op, &mapping, &packs, op_undecided);
-                cands.add(r, op->is_deleted, ok, op_undecided, /*is_template=*/true, op);
+                const SubstitutionResult made = owner ? substitute(*pt, mapping, packs, st.target_info()) : SubstitutionResult{};
+                cands.add(r + (made.ok && made.tree ? binds(*made.tree, *op) : 0), op->is_deleted, ok, op_undecided,
+                          /*is_template=*/true, op);
                 continue;
             }
             bool op_undecided = false;
@@ -2712,7 +2758,8 @@ bool probe_assign(const Node& target_type,
                                       /*allow_udc=*/false,
                                       refbind::Category::Unknown);
             if (r != kRankIncompat) {
-                cands.add(r, op->is_deleted || probe_inaccessible(*op) || from_barred_base(*dst, op->owning_scope), ok,
+                cands.add(r + binds(*pt, *op),
+                          op->is_deleted || probe_inaccessible(*op) || from_barred_base(*dst, op->owning_scope), ok,
                           op_undecided, /*is_template=*/false, op);
                 continue;
             }
@@ -2771,21 +2818,46 @@ bool probe_assign(const Node& target_type,
                          kRankUserConversion, ok, waits);
         }
     }
-    if (!settle(cands)) {
-        // `using B::operator=;` brings B's implicit operators as well
-        // ([namespace.udecl]/1), which are no declarations here.
-        const Declaration* source = undecided ? probe_resolve_class_decl(*u, st, scope) : nullptr;
-        for (auto& [_, decls] : body->by_name) {
-            for (const Declaration* op : decls) {
-                const Declaration* owner = source && op && op->owning_scope != body && assign_param(op)
-                    ? op->owning_scope->owning_decl : nullptr;
-                if (owner && (source == owner || is_derived_from(source, owner))) *undecided = true;
-            }
-        }
-        return false;
+    int of_base = kProbeNoMatch;   // the best of its implicit operators
+    if (owner) {
+        const auto add_of_base = [&](bool move, bool deleted, bool trivial, bool copy_const) {
+            const int bind = probe_bind_score(ProbeRefShape{true, move, !move && copy_const}, src_shape);
+            bool hidden = bind < 0;   // by one of the same parameter ([namespace.udecl]/14)
+            for (auto& [_, decls] : body->by_name)
+                for (const Declaration* op : decls) {
+                    const Node* const param = op && op->owning_scope == body && !op->is_template ? assign_param(op) : nullptr;
+                    const ProbeRefShape shape = param ? probe_ref_shape(*param) : ProbeRefShape{};
+                    hidden = hidden || (shape.is_ref && shape.is_rvalue_ref == move && shape.is_const == (!move && copy_const)
+                                        && of_class(*param, *op) == owner);
+                }
+            if (hidden) return;
+            bool waits = false;
+            const bool ok = (!require_trivial || trivial)
+                && (!require_nothrow || implicit_copy_nothrow(owner, true, move, st, &waits));
+            const int score = (source == owner ? kRankExact : kRankConversion) + bind;
+            if (!deleted && !barred) of_base = std::min(of_base, score);
+            cands.add(score, deleted || barred, ok, waits);
+        };
+        const semantics::AssignmentOperatorFacts of = semantics::assignment_operator_facts(owner, st);
+        if (of.pending && undecided) *undecided = true;
+        if (of.implicit_copy_declared || !of.known)
+            add_of_base(false, of.implicit_copy_deleted, of.copy_trivial, of.implicit_copy_const);
+        if (of.implicit_move_usable) add_of_base(true, false, of.move_trivial, true);
     }
+    if (!settle(cands)) return false;
+    if (by_implicit_of_base) *by_implicit_of_base = cands.best_usable == of_base && !cands.best_is_template;
     return probe_selected_ok(cands, rank_assign, undecided);
 }
+
+}  // namespace
+
+// See overload_internal.h.
+bool assigned_by_implicit_of_base(const Node& target, const Node& source, SymbolTable& st, const Scope* scope) {
+    bool undecided = false, by_base = false;
+    return probe_assign(target, source, st, scope, false, false, &undecided, &by_base) && by_base && !undecided;
+}
+
+namespace {
 
 // #2955 — [except.spec]/7: the implicitly-declared copy / move
 // constructor or assignment operator of `cls` (or one defaulted on its
@@ -3685,7 +3757,8 @@ bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope*
     if (!implicit.known && selected && selected->is_template
         && class_decl_for_type(*rhs, st, scope, st.instance_registry()) == target)
         return false; // Implicit candidates are outside this proof's supported model.
-    if (selected && deleted_or_inaccessible(selected, access_from, nullptr, st)) return true;
+    if (selected && deleted_or_inaccessible(selected, access_from, nullptr, st))
+        return !st.instance_registry() || !implicit_of_base_is_chosen(expr, st, scope, *st.instance_registry());
     if (!throwing) return false;
     // No implicit operator is better for a value of no class: it takes a constructor of the target.
     const bool declared_wins = implicit.known ? implicit.kind == ImplicitAssignmentPick::None

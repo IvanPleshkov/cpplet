@@ -1760,6 +1760,8 @@ struct Field {
     // its DECLARED type, whose size/alignment is the allocation unit —
     // `type` itself is narrowed to the width (#625). `bit_unnamed`: an
     // unnamed bit-field pads but does not raise the class's alignment.
+    // `packed`: GNU's, on the member itself.
+    bool packed = false;
     // `align_req`: the member's `alignas(N)` (0 = none). Copied BY VALUE
     // with the Field through flattening, like `is_const`.
     // `no_unique_address`: `[[no_unique_address]]` on the member — an
@@ -2604,6 +2606,10 @@ private:
     std::size_t read_ = 0;
     const Function* last_ = nullptr;   // the last one read: gone when functions were taken out
 };
+
+struct Module;
+// Has a class of the module members without padding between them (GNU's `packed`)?
+bool has_packed_class(const Module& module);
 
 struct Module {
     std::vector<std::unique_ptr<Function>>  functions;

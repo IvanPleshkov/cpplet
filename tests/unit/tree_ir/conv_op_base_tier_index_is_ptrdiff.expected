@@ -1,23 +1,23 @@
 (Module
   (Class B
-    (Methods ~B operator long int))
+    (Methods ~B operator Difference))
   (Class D
     (Field B (Struct B))
-    (Methods ~B operator long int operator int ~D))
+    (Methods ~B operator Difference operator short int ~D))
   (Function B::~B
     (Returns (Void))
     (Param this (Pointer (Struct B)))
     (Body
       (Block)))
-  (Function B::operator long int
+  (Function B::operator Difference
     (Returns (Int long))
     (Param this (Pointer (Struct B)))
     (Body
       (Block
         (Return
           (IntConst 1)))))
-  (Function D::operator int
-    (Returns (Int int))
+  (Function D::operator short int
+    (Returns (Int short))
     (Param this (Pointer (Struct D)))
     (Body
       (Block
@@ -27,6 +27,7 @@
     (Returns (Int int))
     (Local a (Array (Int int) 3))
     (Local d (Struct D))
+    (Local __tmp_0 (Struct D))
     (Body
       (Block
         (Block
@@ -54,7 +55,11 @@
           (LValueToRValue
             (Subscript
               (VarRef a)
-              (Placeholder "ambiguous conversion of class `D` at built-in subscript index: more than one conversion function applies ([over.match.conv]) — #1150" @28:12))))
+              (Call operator Difference
+                (UnaryOp AddrOf
+                  (Materialize
+                    (LValueToRValue
+                      (VarRef d))))))))
         (Cleanup
           (ExprStmt
             (Call ~D

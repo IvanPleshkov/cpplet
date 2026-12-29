@@ -1,0 +1,13 @@
+// The parameters of `F<int(int&&)>::operator()` come from a pack of the class: an lvalue is no argument (#3329).
+#include <functional>
+template <class S> struct F;
+template <class R, class... A> struct F<R(A...)> { R operator()(A...) const { return R(); } R call(A...) const { return R(); } };
+int main() {
+    std::function<int(int&&)> f = [](int&& r) { r = 7; return 0; };
+    F<int(int&&, long)> g;
+    int x = 3;
+    f(x);
+    g(x, 1);
+    g.call(x, 1);
+    return x + f(3) + g(3, x) + g.call(3, x);
+}

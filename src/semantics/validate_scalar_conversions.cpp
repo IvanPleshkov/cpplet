@@ -100,7 +100,7 @@ private:
 
     // An object of a class as an index or as a bound converts to an integer, and as a condition to `bool`.
     void index(const Node* e, const Scope* s) {
-        if (e) initialise(semantics::int_kind_type_node(target::IntKind::Long, *e).get(), e, s, /*copy=*/true,
+        if (e) initialise(semantics::int_kind_type_node(st_.target_info().ptrdiff_type, *e).get(), e, s, /*copy=*/true,
                           /*cast=*/true);
     }
 

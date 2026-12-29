@@ -860,9 +860,9 @@ bool user_conversion_exists(const Node& from_type,
 // Does an object of `cls`, a closure without captures and of the type `from` (`written` with its reference and
 // qualifiers), convert to `to`, a pointer to function
 // ([expr.prim.lambda.closure]/8)? The class declares no such function, `user_conversion_exists` has none to name.
-// False for a generic closure, whose signature is not known here.
+// `*waits`: the return type of a generic one is not known before its `operator()` for `to` is made, which is asked for.
 bool closure_converts_to(const Node& from, const Node& written, const Declaration& cls, const Node& to, SymbolTable& st,
-                         const Scope* scope);
+                         const Scope* scope, bool* waits = nullptr);
 
 // [over.match.copy]/1 — the conversion function `fn` of `from_cls` and the
 // converting constructors of `to_cls` are candidates of ONE choice, which
@@ -963,6 +963,8 @@ struct CallOperatorPick {
         Undecided,  // the class (or a fact the ranking read) waits
     };
     Kind kind = None;
+    // None: for want of access, which a member or a friend may have.
+    bool barred = false;
     // Winner only. The parameter types the conversions go to, the
     // deduced template arguments substituted, a pack's one entry per
     // element; null where the parameter is an ellipsis or could not be
@@ -986,7 +988,7 @@ struct CallOperatorPick {
         bool nothrow = false;
         // A conversion function template: `type` is its pattern.
         bool is_template = false;
-        const Declaration* function = nullptr;
+        const Declaration* function = nullptr;   // of a closure, its `operator()`
     };
     std::vector<Conversion> conversions;
 };
@@ -1009,7 +1011,7 @@ bool function_type_refuses(const Node& type, std::vector<const Node*> args, cons
 // reference, `template <class U> M(U&&)`, it is better than `M(const M&)`
 // ([over.ics.rank]/3.2.3), so the implicit move of a class with an `M` in it calls it
 // ([class.copy.ctor]/14, [class.copy.assign]/12) unless `M` has a move of its own.
-// Null: none, or not known. The arguments point into `storage`.
+// Null: none (`*none`), or not known. The arguments point into `storage`.
 struct MovingTemplate {
     const Declaration* function = nullptr;
     SubstitutionMap mapping;
@@ -1022,7 +1024,7 @@ struct MovingTemplate {
     bool unusable_from(const Scope* from) const;
 };
 std::optional<MovingTemplate> template_taking_own_xvalue(const Declaration& cls, bool assign,
-                                                         bool is_const, SymbolTable& st);
+                                                         bool is_const, SymbolTable& st, bool* none = nullptr);
 namespace semantics {
 // The same, or null where a function that is no template is chosen.
 std::optional<MovingTemplate> moving_template(const Declaration* cls, bool assign, bool is_const,
@@ -1035,7 +1037,7 @@ std::optional<MovingTemplate> moving_template(const Declaration* cls, bool assig
 // better than a viable `operator()`). Null: another call, none is best, or not known.
 const Declaration* conversion_for_object_call(const Node& object, const Node& args, SymbolTable& st,
                                               const Scope* scope, const InstanceRegistry* registry);
-// The expression `object.f()` of the conversion function `f`.
+// The expression `object.f()` of the conversion function `f`; for the `operator()` of a closure `object.operator()`.
 NodePtr call_of_conversion_function(NodePtr object, const Declaration& f);
 
 // `declval<T>()` as an expression of type and value category `type`

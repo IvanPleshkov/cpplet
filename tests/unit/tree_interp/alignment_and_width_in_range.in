@@ -1,0 +1,13 @@
+// `alignas(0)` has no effect ([dcl.align]/2), and a bit-field without a name may have the width 0 ([class.bit]/2): #3452.
+struct alignas(0) A { alignas(0) int a; };
+struct B { alignas(8) char b; alignas(2) alignas(4) char c; };
+template <int N> struct alignas(N) C { char c; int x : N; int : N - 4; int y : 2; };
+struct E { int a : 3; int : 0; int b : 2; };
+int main() {
+    alignas(64) int local = 2;
+    if (sizeof(A) != 4 || alignof(A) != 4 || sizeof(B) != 8) return 50;
+    if (sizeof(C<4>) != 8) return 51;
+    if (sizeof(E) != 8 || sizeof(C<16>) != 16) return 52;
+    C<4> c{'a', 7, 1};
+    return c.x + c.y + 34 == 42 && local == 2 ? 42 : 53;
+}

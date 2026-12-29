@@ -1,0 +1,30 @@
+// `int& r = p->x;` with `T = const S*` in a lambda and in a local class of a template instance: the function is an
+// instance, and so is what is written in it (#3313).
+struct S { int x; };
+template <class T> int by_lambda(T p) {
+    auto l = [&] { int& r = p->x; r = 7; return r; };
+    return l();
+}
+template <class T> int by_nested(T p) {
+    auto l = [&] { return [&] { int* r = &p->x; *r = 7; return *r; }(); };
+    return l();
+}
+template <class T> int by_local_class(T p) {
+    struct L { static int k(T q) { int& r = q->x; r = 7; return r; } };
+    return L::k(p);
+}
+template <class T> struct A {
+    T p;
+    int f() { auto l = [&] { int& r = p->x; r = 7; return r; }; return l(); }
+    int unused() { auto l = [&] { int& r = p->x; r = 7; return r; }; return l(); }
+};
+template <class T> int never(T p) {
+    auto l = [&] { if constexpr (sizeof(T) == 1) { int& r = p->x; return r; } else { const int& r = p->x; return r; } };
+    return l();
+}
+int main() {
+    S s{1};
+    const S c{1};
+    return by_lambda(&s) + by_nested(&s) + by_local_class(&s) + A<S*>{&s}.f() + never(&c)
+        + by_lambda(&c) + by_nested(&c) + by_local_class(&c) + A<const S*>{&c}.f();
+}

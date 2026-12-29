@@ -81,13 +81,6 @@ public:
         const bool braced = (body->kind == NodeKind::Block);
         std::size_t body_end = body_idx;
         if (!braced) {
-            while (peek(p, body_end)
-                   && (peek(p, body_end)->kind == NodeKind::CaseLabel
-                       || peek(p, body_end)->kind == NodeKind::DefaultLabel)) {
-                const std::size_t nxt = index_alive_offset(p, body_end, 1);
-                if (nxt == static_cast<std::size_t>(-1)) return {};
-                body_end = nxt;
-            }
             body_end = substatement_end(p, body_end);
             if (body_end == static_cast<std::size_t>(-1)) return {};
         }

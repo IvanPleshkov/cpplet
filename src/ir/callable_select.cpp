@@ -2138,6 +2138,13 @@ int ctor_param_score(const ::target::TargetInfo& ti, const Function& ctor,
             && class_arg_has_converting_ctor(ti, pt->class_def, arg_type)) {
             return 0;
         }
+        // `operator Z&()`: a `Z&` parameter binds what it returns, and is better than a `const Z&`
+        // that does ([over.ics.rank]/3.2.6). A `Z&&` binds no lvalue.
+        if (class_yields_nonconst_lvalue_ref_to(at->class_def, pt->class_def)
+            && pt->class_def != ctor.owning_class && pv.type && pv.type->kind == TypeKind::Reference) {
+            if (nonconst_lvalue_ref) return 1;
+            if (!pv.type->ref_is_rvalue) return 0;
+        }
         // The #2421 half at a `const T&` / `T&&` parameter: the
         // reference binds the materialised result of the ARGUMENT
         // class's conversion function ([dcl.init.ref]/5.3.2 — `R(const

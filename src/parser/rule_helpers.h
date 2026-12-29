@@ -1745,11 +1745,22 @@ inline NodePtr take_substatement(NodePtr body) {
     return block;
 }
 
+// Is `n` a label whose statement comes behind it: `case 4:`, `default:`, or `again: case 4:`?
+inline bool is_open_label(const Node* n) {
+    while (n && n->kind == NodeKind::LabelStmt && !n->children.empty()) n = n->children.back().get();
+    return n && (n->kind == NodeKind::CaseLabel || n->kind == NodeKind::DefaultLabel);
+}
+
 // The last node of the substatement that starts at `i`, or -1 when there is
-// none or it is not complete. A declaration of several declarators is one
+// none or it is not complete. The labels before a statement are a part of it
+// ([stmt.label]/1). A declaration of several declarators is one
 // statement, of which `multi-decl` leaves a node for each, all but the last
 // marked `declaration_continues`.
 inline std::size_t substatement_end(const Node& p, std::size_t i) {
+    if (is_open_label(peek(p, i)))
+        do i = index_alive_offset(p, i, 1);
+        while (i != static_cast<std::size_t>(-1) && peek(p, i)
+               && (is_open_label(peek(p, i)) || peek(p, i)->kind == NodeKind::AttributeList));
     for (std::size_t at = i; at != static_cast<std::size_t>(-1); at = index_alive_offset(p, at, 1)) {
         const Node* n = peek(p, at);
         if (at == i ? !is_substatement(n) : !is_declaration_statement(*n)) break;

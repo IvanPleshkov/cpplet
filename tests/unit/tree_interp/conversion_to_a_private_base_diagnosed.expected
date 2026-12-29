@@ -1,0 +1,11 @@
+<unknown>:21:35: error: cannot convert 'D' to its base class 'B', which is inaccessible here or ambiguous
+<unknown>:9:17: error: cannot convert 'D' to its base class 'B', which is inaccessible here or ambiguous
+<unknown>:9:24: error: cannot convert 'D' to its base class 'B', which is inaccessible here or ambiguous
+<unknown>:9:30: error: cannot convert 'D' to its base class 'B', which is inaccessible here or ambiguous
+<unknown>:11:24: error: cannot convert 'D' to its base class 'B', which is inaccessible here or ambiguous
+<unknown>:15:15: error: cannot convert 'D' to its base class 'B', which is inaccessible here or ambiguous
+<unknown>:16:14: error: cannot convert 'D' to its base class 'B', which is inaccessible here or ambiguous
+<unknown>:17:22: error: cannot convert 'D' to its base class 'B', which is inaccessible here or ambiguous
+<unknown>:18:18: error: cannot convert 'D' to its base class 'B', which is inaccessible here or ambiguous
+<unknown>:19:15: error: cannot convert 'D' to its base class 'B', which is inaccessible here or ambiguous
+<unknown>:20:16: error: cannot convert 'D' to its base class 'B', which is inaccessible here or ambiguous

@@ -1,0 +1,46 @@
+// #3453 — `new M(C1{})` where `C1` converts to `C0&` and `M` has a constructor from `const C0&`: the reference is
+// bound to the object that the conversion function names ([dcl.init.ref]/5.1.2), without a copy. It was refused.
+struct Z { int z = 1; };
+Z o;
+struct ToLvalue { operator Z&() { return o; } };
+struct ToConst { operator const Z&() const { return o; } };
+struct OfRvalue { operator Z&() && { return o; } };
+
+struct Both { int w; Both(Z& z) : w(&z == &o ? 1 : 2) {} Both(const Z& z) : w(&z == &o ? 3 : 4) {} };
+struct Const { int w; Const(const Z& z) : w(&z == &o ? 3 : 4) {} };
+struct Value { int w; Value(Z) : w(5) {} };
+struct Default { int w; explicit Default(Z& z, int k = 3) : w(&z == &o ? k : 9) {} };
+struct Derived : Const { Derived(ToLvalue a) : Const(a) {} };
+struct Member { Const c; Member(ToLvalue a) : c(a) {} };
+struct Move { int w; Move(Z&&) : w(1) {} Move(const Z&) : w(2) {} };
+struct Only { int w; Only(Z&&) : w(1) {} };
+template <class T, class U> constexpr bool made = requires(U u) { T(u); };
+
+int main() {
+    ToLvalue a;
+    ToConst c;
+    Both r(a);
+    if (r.w != 1) return 50;
+    Both r2(c);
+    if (r2.w != 3) return 51;
+    Both r3{a};
+    if (r3.w != 1) return 52;
+    Both* p = new Both(a);
+    if (p->w != 1) return 53;
+    Both* q = new Both{c};
+    if (q->w != 3) return 54;
+    if (Const(a).w != 3 || Const(OfRvalue{}).w != 3) return 55;
+    Const* k = new Const(OfRvalue{});
+    if (k->w != 3) return 56;
+    Value v(a);
+    if (v.w != 5) return 57;
+    Default d(a), d7(a, 7);
+    if (d.w != 3 || d7.w != 7) return 58;
+    if (Derived(a).w != 3 || Member(a).c.w != 3) return 59;
+    // An lvalue of the class itself is no rvalue of it.
+    Move m(a), m2(c);
+    if (m.w != 2 || m2.w != 2) return 60;
+    if (made<Only, ToLvalue>) return 61;
+    delete p; delete q; delete k;
+    return 42;
+}

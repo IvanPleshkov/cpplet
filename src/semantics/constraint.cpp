@@ -5535,7 +5535,7 @@ void append_exact(const Node& n, std::string& out) {
                             n.call_proven_unviable, n.unviable_needs_use_proof, n.operator_proven_ambiguous,
                             n.captured_const_added, n.literal_magnitude_overflow, n.is_parameter_pack_ref,
                             n.declaration_continues, n.is_tuple_like_binding, n.has_alignment_spec,
-                            n.unmodelled_layout_attribute, n.gnu_packed_enum, n.is_defaulted, n.is_deleted, n.is_final,
+                            n.unmodelled_layout_attribute, n.gnu_packed, n.is_defaulted, n.is_deleted, n.is_final,
                             n.is_pure_virtual, n.ends_spilled_local, n.is_out_of_line_static_def,
                             n.iife_return_per_specialization, n.is_explicit_class_instantiation,
                             n.is_concrete_member_specialization, n.is_linkage_spec, n.is_c_linkage_spec})

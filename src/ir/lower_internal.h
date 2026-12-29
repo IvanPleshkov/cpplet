@@ -4041,6 +4041,9 @@ private:
     // An object of `from` initializes or binds as one of its base class `to`, which is private there or no single one.
     // `object`: an object of `to` is made, which another constructor than the copying one may do.
     void report_invalid_base_conversion(const Node& site, const Class& from, const Class& to, bool object = false);
+    // The same for an expression of the type `from`, a class or a pointer to one, that initializes a `to`, and for a
+    // `static_cast` (`down`: also to a derived class).
+    void report_invalid_base_conversion(const Node& site, TypePtr from, TypePtr to, bool object = false, bool down = false);
 
     IrNodePtr build_class_brace_init_block(const Node& var_decl_ast, Variable* v_ptr, const Node& args_holder);
     // #1369 / #1174 — [except.ctor]/3 for the member-wise brace
@@ -4636,7 +4639,7 @@ private:
     IrNodePtr class_operand_for_builtin(IrNodePtr operand, const Node& source, const Node& at,
                                         const std::function<bool(TypePtr)>& fits, AstScalarCat& converted_category,
                                         bool& conversion_unknown, bool lvalue = false);
-    bool class_operands_convert_for_builtin(const Node& n);
+    bool class_operands_convert_for_builtin(const Node& n, std::array<TypePtr, 2>* to = nullptr);
     static StdConv standard_conversion_between(const AstScalarCat& from,
                                                TypePtr from_ir,
                                                const AstScalarCat& to,
@@ -8289,6 +8292,10 @@ private:
         // One "is explicit" error per operator: `p < q` over two such
         // classes is one ill-formed expression, not two.
         bool explicit_reported = false;
+        // What the best built-in candidate takes, where it is known; else the rule of `pick_builtin_operand_conversion`.
+        std::array<TypePtr, 2> chosen{};
+        if (!contextual && ((lt && lt->kind == TypeKind::Struct) || (rt && rt->kind == TypeKind::Struct)))
+            class_operands_convert_for_builtin(src, &chosen);
         auto conv = [&](IrNodePtr& side, const TypePtr& self,
                         const TypePtr& other, std::size_t idx) {
             if (!self || self->kind != TypeKind::Struct
@@ -8312,7 +8319,7 @@ private:
                                           opnd);
                 const TypePtr after = peel(side);
                 if (!after || after->kind != TypeKind::Struct) return;
-            } else if (idx < src.children.size() && src.children[idx]
+            } else if (!chosen[idx] && idx < src.children.size() && src.children[idx]
                        && report_tied_builtin_operand(*self->class_def, other, op, *src.children[idx], src)) {
                 return;
             }
@@ -8345,7 +8352,7 @@ private:
             const bool moves_pointer = other && (other->kind == TypeKind::Pointer || other->kind == TypeKind::Array)
                 && (op == BinOp::Add || (op == BinOp::Sub && idx == 1));
             const TypePtr ptrdiff = module_->types.int_t(module_->target.info.ptrdiff_type);
-            TypePtr dst = pick(moves_pointer && op == BinOp::Add ? ptrdiff : other);
+            TypePtr dst = chosen[idx] ? chosen[idx] : pick(moves_pointer && op == BinOp::Add ? ptrdiff : other);
             if (!dst && !blocked && moves_pointer && op == BinOp::Sub) dst = pick(ptrdiff);
             if (!dst) {
                 if (volatile_blocked && !blocked) {

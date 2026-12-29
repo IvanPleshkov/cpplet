@@ -1950,7 +1950,8 @@ ListConversion list_conversion(const Node& list, const Node& target,
             const Node* pointee = list_type_core(parameter_core->children[0].get(),
                                                  st, ps, registry);
             if (pointee && pointee->kind == NodeKind::FunctionType) {
-                const NodePtr fp = closure_pointer_type(*a, arg, st, scope, registry);
+                NodePtr fp = closure_pointer_type(*a, arg, st, scope, registry);
+                if (!fp) fp = closure_function_pointer(*a, *sc, *p, st, ps);
                 if (!fp) return unknown;
                 ListConversion converted;
                 if (conversion_rank(*fp, *p, st, scope, ps, false, refbind::Category::PRValue) != kRankIncompat)

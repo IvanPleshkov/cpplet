@@ -53,6 +53,16 @@
 namespace ir {
 namespace detail {
 
+static void add_error(Module& module, const DiagnosticLocation& loc, Function* fn, const char* text) {
+    Module::UntypedSite s;
+    s.line = loc.line;
+    s.column = loc.column;
+    s.tu_index = loc.tu_index;
+    s.fn = fn;
+    s.text = text;
+    module.deferred_error_sites.push_back(std::move(s));
+}
+
 void Lowerer::collect_classes(const Node& n) {
     switch (n.kind) {
         case NodeKind::Root:
@@ -755,6 +765,7 @@ void Lowerer::flatten_one_class(Class* cls) {
                     bool saw_mutable = false;
                     std::int64_t member_align = 0;
                     bool member_refused = false;
+                    bool member_packed = false;
                     bool no_unique_addr = false;
                     while (m && m->kind == NodeKind::DeclModifierList) {
                         DeclMods mods = collect_mods(*m);
@@ -773,8 +784,15 @@ void Lowerer::flatten_one_class(Class* cls) {
                                 // attribute the engine does not model:
                                 // the member, hence the class, has no
                                 // layout (`align_req` -1).
-                                if (attribute_list_has_unmodelled_layout(*mk))
-                                    member_refused = true;
+                                LayoutAttributes attributes;
+                                read_layout_attributes(*mk, attributes);
+                                member_packed = member_packed || attributes.packed;
+                                member_refused = member_refused || attributes.unmodelled;
+                                for (const NodePtr& operand : attributes.aligned) {
+                                    const std::int64_t v = alignas_value(*operand);
+                                    if (v < 0) member_refused = true;
+                                    else member_align = std::max(member_align, v);
+                                }
                                 for (const auto& at : mk->children) {
                                     if (at && at->kind == NodeKind::NameRef
                                         && at->text == "no_unique_address") {
@@ -882,6 +900,7 @@ void Lowerer::flatten_one_class(Class* cls) {
                         // class gets no layout, never one that ignores it.
                         f.align_req = member_refused ? -1 : member_align;
                         f.no_unique_address = no_unique_addr;
+                        f.packed = member_packed;
                         f.anon_anchor = anon_cur;
                         f.type_ast = m->children[0].get();
                         // `const C a[2]` is an array of const elements.
@@ -932,6 +951,8 @@ void Lowerer::flatten_one_class(Class* cls) {
                             f.bit_unnamed = !named;
                             if (width) {
                                 const std::int64_t w = bit_field_width(*width);
+                                if (named && w == 0 && unfoldable_bounds_reported_.insert(width).second)
+                                    add_error(*module_, diag_loc(*width), current_fn_, "a bit-field with a name has the width 0");
                                 const std::int64_t most = std::max<std::int64_t>(
                                     64, f.type ? int_value_bits(module_->target.info, f.type) : 0);
                                 if (w >= 0 && w <= most && f.type
@@ -1600,6 +1621,8 @@ std::int64_t Lowerer::alignas_value(const Node& paren) {
             const std::optional<std::int64_t> value = eval_int_constexpr(e, vars, active_calls);
             if (!value)
                 note_unread_constant(e, "the operand of 'alignas' is not an integral constant expression cpplet can evaluate");
+            else if ((*value < 0 || (*value & (*value - 1)) != 0) && unfoldable_bounds_reported_.insert(&e).second)
+                add_error(*module_, diag_loc(e), current_fn_, "the requested alignment is not a power of two");
             return value;
         });
     return v ? *v : -1;
@@ -1638,7 +1661,11 @@ std::int64_t Lowerer::bit_field_width(const Node& width) {
     if (width.kind == NodeKind::IntegerLit) return width.int_value;
     std::unordered_map<std::string_view, std::int64_t> vars;
     std::unordered_set<const Node*> active_calls;
-    if (auto v = eval_int_constexpr(width, vars, active_calls)) return *v;
+    if (auto v = eval_int_constexpr(width, vars, active_calls)) {
+        if (*v < 0 && unfoldable_bounds_reported_.insert(&width).second)
+            add_error(*module_, diag_loc(width), current_fn_, "the width of a bit-field is negative");
+        return *v;
+    }
     note_unread_constant(width, "the width of a bit-field is not an integral constant expression cpplet can evaluate");
     return -1;
 }

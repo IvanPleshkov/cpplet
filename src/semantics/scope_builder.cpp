@@ -1,5 +1,7 @@
 #include "semantics/scope_builder.h"
 
+#include "semantics/abbreviated_templates.h"
+
 #include "parser/ast.h"
 #include "parser/rule_helpers.h"
 #include "semantics/apply_ctad.h"
@@ -5378,38 +5380,12 @@ std::vector<NodePtr> take_type_constraints(SymbolTable& st, Node& params_mut, co
                     head_atoms.push_back(std::move(atom));
                 continue;
             }
-            if (nm_n.kind != NodeKind::NameRef) continue;
             // #2707 — the type-constraint's concept name is a bare
             // `C`, a qualified `ns::C`, or either with written
             // arguments (`C<X>`, `ns::C<X>`: the constraint is
-            // `C<T, X>`, [temp.param]/4). Only the bare spelling was
-            // recognised, so a qualified or argument-taking concept
-            // left the parameter a non-type one with NO constraint.
-            const Node* concept_head = nullptr;
-            const Node* written_args = nullptr;
-            auto is_concept_name = [](const Node& n) {
-                return n.kind == NodeKind::NameRef
-                    || n.kind == NodeKind::QualifiedName;
-            };
-            if (is_concept_name(ty)) {
-                concept_head = &ty;
-            } else if (ty.kind == NodeKind::TemplateId
-                       && ty.children.size() == 2 && ty.children[0]
-                       && ty.children[1]
-                       && is_concept_name(*ty.children[0])
-                       && ty.children[1]->kind == NodeKind::TemplateArgList) {
-                concept_head = ty.children[0].get();
-                written_args = ty.children[1].get();
-            }
-            if (!concept_head) continue;
-            // Synthesise the `C<T, written-args...>` atom *before*
-            // mutating — the reshape below drops the type slot.
-            auto atom = synth_concept_id({}, nm_n.text, *p);
-            atom->children[0] = deep_copy(*concept_head);
-            if (written_args) {
-                for (const auto& arg : written_args->children)
-                    if (arg) atom->children[1]->children.push_back(deep_copy(*arg));
-            }
+            // `C<T, X>`, [temp.param]/4).
+            NodePtr atom = type_constraint_of(*p);
+            if (!atom) continue;
             // The atom lives outside the source tree resolve_names
             // walks, so pin the concept identity on its head now — a
             // qualified head is unreachable to the evaluator's plain
@@ -5422,25 +5398,7 @@ std::vector<NodePtr> take_type_constraints(SymbolTable& st, Node& params_mut, co
                 && !atom->children[0]->children.empty()
                 && atom->children[0]->children.back())
                 atom->children[0]->children.back()->resolved_decl = cd;
-            // `template<C... Ts>` constrains every element: the
-            // constraint is the fold `(C<Ts> && ...)`, [temp.param]/4.
-            if (p->is_pack) {
-                auto fold = std::make_unique<Node>();
-                fold->kind = NodeKind::FoldExpr;
-                fold->punct_id = PunctuatorId::LogicalAnd;
-                fold->children.push_back(std::move(atom));
-                atom = std::move(fold);
-            }
-            head_atoms.push_back(std::move(atom));
-            // Reshape into TemplateTypeParam(NameRef name [, default]).
-            p->kind = NodeKind::TemplateTypeParam;
-            p->keyword_id = KeywordId::Typename;
-            auto name_owned = std::move(p->children[1]);
-            NodePtr default_owned;
-            if (p->children.size() >= 3) default_owned = std::move(p->children[2]);
-            p->children.clear();
-            p->children.push_back(std::move(name_owned));
-            if (default_owned) p->children.push_back(std::move(default_owned));
+            head_atoms.push_back(take_type_constraint(*p, std::move(atom)));
         }
     }
     return head_atoms;
@@ -7281,6 +7239,21 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                         // redefinition diagnostics still see it.
                         break;
                     }
+                }
+            }
+            // `typedef struct S S;` in a block or a class, for the `S` around it: the name in the target is that
+            // one ([basic.scope.pdecl]/1), and a block needs no second name for it.
+            if (const Node* const target = alias_target_of(node);
+                target && current && current->kind != ScopeKind::Namespace && current->kind != ScopeKind::Global
+                && target->kind == NodeKind::NameRef && target->text == nm && !target->is_global_qualified
+                && !current->find_direct(nm)) {
+                const Scope* around = current->parent;
+                while (around && !around->find_direct(nm)) around = around->parent;
+                const auto* const hit = around ? around->find_direct(nm) : nullptr;
+                if (hit && hit->size() == 1 && (*hit)[0] && (*hit)[0]->kind == DeclKind::Type && !(*hit)[0]->is_template
+                    && decl_visible_in_tu((*hit)[0], node.tu_index)) {
+                    if (!scope_pred::is_class(current)) return;
+                    const_cast<Node*>(target)->resolved_decl = (*hit)[0];
                 }
             }
             Declaration* decl = st.make_declaration(nm, DeclKind::Type,

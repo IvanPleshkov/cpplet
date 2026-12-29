@@ -81,27 +81,27 @@ public:
             operands.push_back(e.children[i].get());
         }
         const bool subscript = e.kind == NodeKind::SubscriptExpr;
-        const bool compound = n == 2 && compound_assignment(e.punct_id);
         const bool step = e.punct_id == P::PlusPlus || e.punct_id == P::MinusMinus;
+        BuiltInOperand x[2];
+        for (std::size_t i = 0; i < n; ++i) {
+            x[i].of_class = of[i].kind == Kind::Class;
+            x[i].zero = !x[i].of_class && ast_helpers::is_zero_literal(*operands[i]);
+            if (!offers(of[i], false, x[i].given, false, nullptr, &x[i].uneven)) return false;
+        }
+        if (x[0].of_class && (step || (n == 2 && compound_assignment(e.punct_id))))
+            keep(x[0].given, [](const TypeView& v) { return v.ref == TypeView::LValue && !v.is_const; });
+        if (n == 1 && e.punct_id == P::Star)
+            keep(x[0].given, [](const TypeView& v) {
+                return v.kind != Kind::Arithmetic && v.kind != Kind::Enum && v.kind != Kind::Null; });
+        else if (n == 1 && !step && e.punct_id != P::Plus)
+            keep(x[0].given, [](const TypeView& v) { return v.kind != Kind::Pointer && v.kind != Kind::Null; });
+        if (n == 2 && !choose_operands(subscript ? P::Invalid : e.punct_id, subscript, x[0], x[1])) return false;
         NodePtr yields[2];
         for (std::size_t i = 0; i < n; ++i) {
-            if (of[i].kind != Kind::Class) continue;
-            std::vector<TypeView> given;
-            if (!offers(of[i], false, given)) return false;
-            // What has no candidate at all is out: a number for `*x` and `x[1]`, a pointer for `x * 2`.
-            const Kind other = subscript ? of[1 - i].kind : Kind::None;
-            const bool to_pointer = (n == 1 && e.punct_id == P::Star) || other == Kind::Arithmetic || other == Kind::Enum;
-            const bool moves = step || e.punct_id == P::Plus || (n == 2 && e.punct_id == P::Minus)
-                || (i == 0 && (e.punct_id == P::PlusAssign || e.punct_id == P::MinusAssign));
-            const bool to_number = subscript ? other == Kind::Pointer || other == Kind::Array : !to_pointer && !moves;
-            const bool changed = step || (compound && i == 0);
-            given.erase(std::remove_if(given.begin(), given.end(), [&](const TypeView& v) {
-                return (changed && (v.ref != TypeView::LValue || v.is_const)) || (to_pointer && (v.kind == Kind::Arithmetic || v.kind == Kind::Enum || v.kind == Kind::Null))
-                    || (to_number && (v.kind == Kind::Pointer || v.kind == Kind::Null)); }), given.end());
-            if (given.empty() || !std::all_of(given.begin(), given.end(), [&](const TypeView& v) {
-                    return (v.kind == Kind::Arithmetic || v.kind == Kind::Enum || v.kind == Kind::Pointer) && v.core
-                        && (v.kind == Kind::Enum ? given[0].kind == Kind::Enum && same_named(v, given[0])
-                                                 : same_canonical_type(*v.core, *given[0].core, st_.target_info())); }))
+            const std::vector<TypeView>& given = x[i].given;
+            if (!x[i].of_class) continue;
+            if (given.empty() || !all_alike(given) || !given[0].core
+                || (given[0].kind != Kind::Arithmetic && given[0].kind != Kind::Enum && given[0].kind != Kind::Pointer))
                 return false;
             yields[i] = deep_copy(*given[0].core);
             const auto wrap = [&](NodeKind kind) {
@@ -1244,7 +1244,7 @@ private:
         if (pick.kind == CallOperatorPick::Winner)
             for (std::size_t i = 0; i < given.size() && i < pick.params.size(); ++i)
                 if (pick.params[i] && parameter_refuses(*pick.params[i], scope_, *e.children[1]->children[i])) return true;
-        return (pick.kind == CallOperatorPick::NoOperator || (pick.kind == CallOperatorPick::None && !in_class()))
+        return (pick.kind == CallOperatorPick::NoOperator || (pick.kind == CallOperatorPick::None && (!pick.barred || !in_class())))
             && operators_read(*object.view.named)
             && std::all_of(pick.conversions.begin(), pick.conversions.end(), [&](const auto& c) {
                    if (c.is_template) return true;   // no surrogate ([over.call.object]/2)
@@ -1895,6 +1895,11 @@ private:
     // ([over.match.oper]/3.3, [over.best.ics]/10)? They are those for the promoted types of the operands, as g++
     // has them; the other ones of [over.built] can only add a tie.
     bool built_in_tie(const std::vector<BuiltInOperand>& operands, const std::vector<BuiltInCandidate>& candidates) {
+        return !candidates.empty() && !best_built_in(operands, candidates);
+    }
+    // The conversion function of each operand for the best candidate.
+    std::optional<std::array<std::size_t, 2>> best_built_in(const std::vector<BuiltInOperand>& operands,
+                                                            const std::vector<BuiltInCandidate>& candidates) {
         struct Sequence { std::size_t function = 0; Rank rank = Impossible; bool ambiguous = false; };
         const auto sequence = [&](std::size_t i, const BuiltInCandidate& c) {
             Sequence best;
@@ -1925,21 +1930,26 @@ private:
                 return better;
             });
             if (!best) continue;
-            for (std::size_t i = 0; i < operands.size(); ++i)
-                if (operands[i].of_class && sequence(i, c).ambiguous) return true;
-            return false;
+            std::array<std::size_t, 2> functions{};
+            for (std::size_t i = 0; i < operands.size(); ++i) {
+                const Sequence by = sequence(i, c);
+                if (operands[i].of_class && by.ambiguous) return std::nullopt;
+                functions[i] = by.function;
+            }
+            return functions;
         }
-        return !candidates.empty();
+        return std::nullopt;
     }
     void add_candidate(std::vector<BuiltInCandidate>& to, BuiltInCandidate c) {
         for (const BuiltInCandidate& known : to)
             if (same_parameter(known[0], c[0]) && same_parameter(known[1], c[1])) return;
         to.push_back(std::move(c));
     }
-    bool built_in_binary_tie(PunctuatorId op, bool subscript, const BuiltInOperand& l, const BuiltInOperand& r) {
+    // ... for the operands of `l @ r`, or of `l[r]`. None: not known.
+    std::optional<std::vector<BuiltInCandidate>> built_in_candidates(PunctuatorId op, bool subscript,
+                                                                     const BuiltInOperand& l, const BuiltInOperand& r) {
         using P = PunctuatorId;
-        if ((!l.several() && !r.several()) || !weighable(l) || !weighable(r)
-            || (compound_assignment(op) && l.of_class)) return false;
+        if (!weighable(l) || !weighable(r)) return std::nullopt;
         const bool moves = subscript || op == P::Plus || op == P::Minus || op == P::PlusAssign || op == P::MinusAssign;
         const bool compares = op == P::Equal || op == P::NotEqual || op == P::Less || op == P::Greater
             || op == P::LessEqual || op == P::GreaterEqual || op == P::Spaceship;
@@ -1966,21 +1976,68 @@ private:
                 } else if (enumeration) {
                     continue;
                 } else if (moves && p && q && p->pointer.has_value() != q->pointer.has_value()) {
-                    if (!steps(x) && !steps(y)) return false;
+                    if (!steps(x) && !steps(y)) return std::nullopt;
                     add_candidate(candidates, p->pointer ? BuiltInCandidate{*p, distance} : BuiltInCandidate{distance, *q});
                 } else if (p && q && p->pointer && q->pointer) {
                     const std::optional<BuiltInParameter> both = pointer_for_both(x, y);
-                    if (!both) return false;
+                    if (!both) return std::nullopt;
                     add_candidate(candidates, {*both, *both});
                 } else if (p && p->pointer && (y.kind == Kind::Null || r.zero)) {
                     add_candidate(candidates, {*p, *p});
                 } else if (q && q->pointer && (x.kind == Kind::Null || l.zero)) {
                     add_candidate(candidates, {*q, *q});
                 } else {
-                    return false;
+                    return std::nullopt;
                 }
             }
-        return built_in_tie({l, r}, candidates);
+        return candidates;
+    }
+    bool built_in_binary_tie(PunctuatorId op, bool subscript, const BuiltInOperand& l, const BuiltInOperand& r) {
+        if ((!l.several() && !r.several()) || (compound_assignment(op) && l.of_class)) return false;
+        const auto candidates = built_in_candidates(op, subscript, l, r);
+        return candidates && built_in_tie({l, r}, *candidates);
+    }
+
+    template <class Keeps>
+    static void keep(std::vector<TypeView>& given, Keeps keeps) {
+        given.erase(std::remove_if(given.begin(), given.end(), [&](const TypeView& v) { return !keeps(v); }), given.end());
+    }
+    bool all_alike(const std::vector<TypeView>& given) {
+        return std::all_of(given.begin(), given.end(), [&](const TypeView& v) {
+            return v.kind == given[0].kind && v.core && given[0].core
+                && (v.kind == Kind::Enum ? same_named(v, given[0])
+                                         : same_canonical_type(*v.core, *given[0].core, st_.target_info())); });
+    }
+    // Of what the conversion functions of the operands of `l @ r` or `l[r]` give, leaves what the best built-in
+    // candidate takes ([over.match.oper]/3.3): what no candidate takes is out first. False: none is the best, or
+    // it is not known.
+    bool choose_operands(PunctuatorId op, bool subscript, BuiltInOperand& l, BuiltInOperand& r) {
+        // A `double` is no distance, but converts to the `std::ptrdiff_t` that a candidate takes.
+        const bool either_way = subscript || op == PunctuatorId::Plus;
+        const bool moving = either_way || op == PunctuatorId::Minus || op == PunctuatorId::PlusAssign
+            || op == PunctuatorId::MinusAssign;
+        const auto moves = [&](const TypeView& x, const TypeView& y) {
+            return moving && steps(x) && y.kind == Kind::Arithmetic; };
+        const auto fits = [&](const TypeView& x, const TypeView& y) {
+            return subscript ? (steps(x) && integral(y)) || (integral(x) && steps(y))
+                             : !built_in_refuses(op, x, y, l.zero, r.zero); };
+        const auto taken = [&](const TypeView& x, const TypeView& y) {
+            return fits(x, y) || moves(x, y) || (either_way && moves(y, x)); };
+        const std::vector<TypeView> left = l.given, right = r.given;
+        keep(l.given, [&](const TypeView& x) {
+            return std::any_of(right.begin(), right.end(), [&](const TypeView& y) { return taken(x, y); }); });
+        keep(r.given, [&](const TypeView& y) {
+            return std::any_of(left.begin(), left.end(), [&](const TypeView& x) { return taken(x, y); }); });
+        if (l.given.empty() || r.given.empty()) return false;
+        if (all_alike(l.given) && all_alike(r.given)) return fits(l.given[0], r.given[0]);
+        if (compound_assignment(op) && l.of_class) return false;
+        const auto candidates = built_in_candidates(op, subscript, l, r);
+        const std::optional<std::array<std::size_t, 2>> best =
+            candidates ? best_built_in({l, r}, *candidates) : std::nullopt;
+        if (!best) return false;
+        l.given = {l.given[(*best)[0]]};
+        r.given = {r.given[(*best)[1]]};
+        return fits(l.given[0], r.given[0]);
     }
 
     static bool user_type(const TypeView& t) { return t.kind == Kind::Class || t.kind == Kind::Enum; }

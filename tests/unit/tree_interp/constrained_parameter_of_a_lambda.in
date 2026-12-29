@@ -1,0 +1,40 @@
+// `[]<C T>(T x)`: the type-constraint in the head of a lambda holds for its call operator ([temp.param]/4), in
+// overload resolution, for a conversion to a pointer to function and in requirements.
+#include <concepts>
+#include <ranges>
+#include <vector>
+template <class T> concept Small = sizeof(T) < 4;
+template <class T, class U> concept Wider = (sizeof(T) > sizeof(U));
+namespace n { template <class T> concept Pointer = requires(T t) { *t; }; }
+namespace rg = std::ranges;
+template <class F, class... A> constexpr bool calls(const F& f, A... a) { return requires { f(a...); }; }
+template <class... F> struct All : F... { using F::operator()...; };
+template <class... F> All(F...) -> All<F...>;
+
+template <class T> int inside(T t) {
+    auto one = []<std::same_as<T> U>(U) { return 1; };
+    auto of_parameter = []<T N>() { return static_cast<int>(N); };   // a value of the type `T`
+    return (calls(one, t) ? 1 : 0) + (calls(one, "s") ? 2 : 0) + of_parameter.template operator()<T(4)>();
+}
+
+int main() {
+    auto small = []<Small T>(T x) { return x; };
+    if (!calls(small, 'c') || calls(small, 1.0)) return 50;
+    auto wider = []<Wider<char> T, n::Pointer P>(T, P) { return 1; };
+    if (!calls(wider, 1, "s") || calls(wider, 'c', "s") || calls(wider, 1, 2)) return 51;
+    auto each = []<std::integral... T>(T... x) { return (0 + ... + x); };
+    if (!calls(each, 1, 'c', 2L) || calls(each, 1, 2.5) || each(20, 22) != 42 || each() != 0) return 52;
+    auto both = []<std::integral T, class U = int> requires Small<T> (T x) requires (sizeof(U) == 4) { return x; };
+    if (!calls(both, 'c') || calls(both, 1) || calls(both, 1.0)) return 53;
+    const auto chosen = All{[]<std::integral T>(T) { return 1; }, []<std::floating_point T>(T) { return 2; },
+                            []<rg::range T>(const T&) { return 3; }};
+    if (chosen(1) != 1 || chosen(1.5) != 2 || chosen(std::vector<int>{1}) != 3) return 54;
+    if (inside(3) != 5 || inside('c') != 5) return 55;
+    int (*pointer)(int) = []<std::integral T>(T x) { return x + 1; };
+    static_assert(!std::is_convertible_v<decltype(small), double (*)(double)>);
+    static_assert(std::is_convertible_v<decltype(small), char (*)(char)>);
+    if (pointer(1) != 2) return 56;
+    auto value = []<std::size_t N, auto M>() { return static_cast<int>(N) + M; };
+    if (value.operator()<40, 2>() != 42) return 57;
+    return 42;
+}

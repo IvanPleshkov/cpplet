@@ -277,6 +277,7 @@ struct MemberDecl {
     bool is_virtual = false;      // a virtual function / destructor
     bool no_unique_address = false;
     bool alignas_unknown = false;
+    bool packed = false;
     std::int64_t align_req = 0;
 };
 
@@ -311,10 +312,16 @@ MemberDecl peel_member_decl(const Node* m, const Scope* scope, Ctx& c,
                         break;
                 }
             } else if (mk->kind == NodeKind::AttributeList) {
-                // A GNU layout attribute the engine does not model: no
-                // layout (review N1).
-                if (attribute_list_has_unmodelled_layout(*mk))
-                    out.alignas_unknown = true;
+                // One that the engine does not model gives no layout (review N1).
+                LayoutAttributes attributes;
+                read_layout_attributes(*mk, attributes);
+                out.packed = out.packed || attributes.packed;
+                out.alignas_unknown = out.alignas_unknown || attributes.unmodelled;
+                for (const NodePtr& operand : attributes.aligned) {
+                    const std::optional<std::int64_t> a = alignas_of(*operand, scope, c, depth);
+                    if (!a) out.alignas_unknown = true;
+                    else out.align_req = std::max(out.align_req, *a);
+                }
                 for (const auto& at : mk->children) {
                     if (at && at->kind == NodeKind::NameRef
                         && at->text == "no_unique_address") {
@@ -328,6 +335,9 @@ MemberDecl peel_member_decl(const Node* m, const Scope* scope, Ctx& c,
     out.decl = m;
     return out;
 }
+
+// `struct alignas(8) { … };`, an anonymous member record: not modelled.
+bool has_own_alignment(const Node& record) { return record.has_alignment_spec || record.unmodelled_layout_attribute; }
 
 bool is_anonymous_member(const Node& m) {
     return m.kind == NodeKind::ClassDecl && !m.children.empty()
@@ -368,9 +378,10 @@ bool describe_members(const Node& body, AstRecord& r, const Scope* scope,
             if (!is_anonymous_member(*m)) continue;   // a nested class type
             // [class.union.anon] (and the anonymous struct): a member
             // record of its own, whose members are members of the class.
-            if (md.alignas_unknown || md.align_req) return false;
+            if (md.alignas_unknown || md.align_req || md.packed || has_own_alignment(*m)) return false;
             auto a = std::make_unique<AstRecord>();
             a->shape.is_union = m->keyword_id == KeywordId::Union;
+            a->shape.packed = m->gnu_packed;
             bool inner_virtual = false;
             if (!describe_members(*m->children.front(), *a, scope, c, depth + 1,
                                   inner_virtual)
@@ -410,7 +421,9 @@ bool describe_members(const Node& body, AstRecord& r, const Scope* scope,
             return false;
         fs.no_unique_address = md.no_unique_address;
         fs.align_req = static_cast<std::uint64_t>(md.align_req);
+        fs.packed = md.packed;
         if (m->kind == NodeKind::BitFieldDecl) {
+            if (md.align_req) return false;   // GNU's `aligned` on a bit-field
             // `[Type, Name, Width, Init?]`, or `[Type, Width]` unnamed —
             // whose width may be a NameRef (`int : N;`): the count tells.
             const bool named = m->children.size() >= 3 && m->children[1]
@@ -472,6 +485,7 @@ const AstRecord* class_record(const Declaration* d, Ctx& c, int depth) {
     bool ok = true;
     bool dynamic = false;
     r->shape.is_union = cd.keyword_id == KeywordId::Union;
+    r->shape.packed = cd.gnu_packed;
     // The direct bases, in declaration order.
     auto add_base = [&](const Node& bs) {
         if (bs.children.empty() || !bs.children[0]) { ok = false; return; }

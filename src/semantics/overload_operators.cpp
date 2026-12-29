@@ -2407,14 +2407,20 @@ const Declaration* better_free_operator(SymbolTable& st,
     return nullptr;
 }
 
+}  // namespace
+
 // The base `B` of a `using B::operator=;` in `cls` whose implicit assignment takes an object of
-// `from`: `from` is `B` or derives from it, or the same holds in `B`. As it is written, or null.
+// `from`: `from` is `B` or derives from it (`directly`), or the same holds in `B`. As it is written, or
+// null. `*barred`: the declaration is not public.
 NodePtr base_whose_assignment_takes(const Declaration& cls, const Declaration& from, SymbolTable& st,
-                                    const InstanceRegistry& registry, bool& directly, int depth = 0) {
+                                    const InstanceRegistry& registry, bool& directly,
+                                    bool* barred, int depth) {
     const Node* const body = cls.ast_node && cls.ast_node->kind == NodeKind::ClassDecl
             && !cls.ast_node->children.empty() ? cls.ast_node->children.back().get() : nullptr;
     if (!body || body->kind != NodeKind::ClassBody || depth > 16) return nullptr;
+    const Node* access = nullptr;
     for (const auto& member : body->children) {
+        if (member && member->kind == NodeKind::AccessSpec) access = member.get();
         const Node* const named = member && member->kind == NodeKind::UsingDecl && !member->children.empty()
             ? member->children[0].get() : nullptr;
         if (!named || named->kind != NodeKind::QualifiedName || named->children.size() < 2
@@ -2430,10 +2436,39 @@ NodePtr base_whose_assignment_takes(const Declaration& cls, const Declaration& f
         if (!owner || owner == &cls) continue;
         directly = &from == owner || class_derives(&from, owner, st);
         bool further = false;
-        if (directly || base_whose_assignment_takes(*owner, from, st, registry, further, depth + 1)) return base;
+        if (!directly && !base_whose_assignment_takes(*owner, from, st, registry, further, nullptr, depth + 1)) continue;
+        if (barred && (access ? access->keyword_id != KeywordId::Public : body->keyword_id == KeywordId::Class))
+            *barred = true;
+        return base;
     }
     return nullptr;
 }
+
+// `using B::operator=;` in the class of `x` for `x = y`: is an implicit operator of `B` better than the declared ones?
+bool implicit_of_base_is_chosen(const Node& assignment, SymbolTable& st, const Scope* scope,
+                                const InstanceRegistry& registry) {
+    NodePtr types[2];
+    const Declaration* classes[2] = {};
+    for (std::size_t i = 0; i < 2; ++i) {
+        const Node* const operand = assignment.children.size() == 2 ? assignment.children[i].get() : nullptr;
+        types[i] = operand ? infer_operand_type(*operand, st, scope, &registry) : nullptr;
+        classes[i] = types[i] ? class_decl_for_type(strip_cv_ref(*types[i]), st, scope, &registry) : nullptr;
+        if (!classes[i]) return false;
+        const auto category = arg_category(*operand, types[i].get(), st, scope);
+        if (category == refbind::Category::Unknown) return false;
+        if (types[i]->kind == NodeKind::ReferenceType) types[i] = NodePtr(std::move(types[i]->children[0]));
+        auto reference = std::make_unique<Node>();
+        reference->kind = NodeKind::ReferenceType;
+        reference->punct_id = category == refbind::Category::LValue ? PunctuatorId::Amp : PunctuatorId::LogicalAnd;
+        reference->children.push_back(std::move(types[i]));
+        types[i] = std::move(reference);
+    }
+    bool directly = false;
+    return base_whose_assignment_takes(*classes[0], *classes[1], st, registry, directly)
+        && assigned_by_implicit_of_base(*types[0], *types[1], st, scope);
+}
+
+namespace {
 
 // `using P::operator=;` names the assignment operators that `P` declares implicitly too. They have
 // no declaration, so `q = p` found none; what one of them takes exactly ([namespace.udecl]/14 keeps
@@ -2539,7 +2574,8 @@ void resolve_operator(SymbolTable& st,
                                                &registry, &diagnostics, &member_probe, &member_chosen);
     const bool of_member_template = m && member_chosen && member_chosen->is_template;
     operand_type_memo_invalidate();
-    if (!m && name == "operator=" && op_node.punct_id == PunctuatorId::Assign
+    if (name == "operator=" && op_node.punct_id == PunctuatorId::Assign
+        && (!m || implicit_of_base_is_chosen(op_node, st, scope, registry))
         && assign_to_the_base_of_a_using_declaration(op_node, st, scope, registry)) {
         operand_type_memo_invalidate();
         return;

@@ -2501,6 +2501,27 @@ NodePtr decltype_of_this(const Node& n, const Scope* scope) {
     return type;
 }
 
+// `K<(decltype(v))1>`, `A<decltype(w){1} + 1>`: what computes the value of an argument reads the types of its casts as
+// they are named, so a `decltype` that is an arithmetic or an enumeration type becomes that type.
+void name_types_of_casts(Node* e, SymbolTable& st) {
+    if (!e) return;
+    const bool cast = (e->kind == NodeKind::CastExpr || e->kind == NodeKind::NamedCast || e->kind == NodeKind::CallExpr) && e->children.size() == 2;
+    switch (e->kind) {
+        case NodeKind::CastExpr: case NodeKind::NamedCast: case NodeKind::CallExpr: case NodeKind::ArgList: case NodeKind::InitList:
+        case NodeKind::ParenExpr: case NodeKind::UnaryOp: case NodeKind::BinaryOp: case NodeKind::TernaryExpr: break;
+        default: return;
+    }
+    for (std::size_t i = 0; i < e->children.size(); ++i) {
+        if (!cast || i != 0 || !e->children[0] || e->children[0]->kind != NodeKind::DecltypeExpr) {
+            name_types_of_casts(e->children[i].get(), st);
+            continue;
+        }
+        NodePtr type = reduce_decltype_template_arg(*e->children[0], st);
+        if (type && type->kind == NodeKind::QualifiedType && !type->children.empty()) type = std::move(type->children[0]);   // a value has no cv
+        if (type && (type->kind == NodeKind::BuiltinType || semantics::enumeration_type_decl_named(*type))) e->children[0] = std::move(type);
+    }
+}
+
 // The parameters of the requires-expressions around the node being walked,
 // those already declared, and the parameter list of the innermost one. No
 // scope holds them until the expression is evaluated, but they hide every
@@ -3463,6 +3484,9 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
             mark_walk(st, node, here, parent_kind, index_in_parent, parent_node);
         }
     }
+    if (node.kind == NodeKind::TemplateArgList)
+        for (NodePtr& argument : node.children) name_types_of_casts(argument.get(), st);
+    if (node.kind == NodeKind::TemplateNonTypeParam && node.children.size() > 2) name_types_of_casts(node.children[2].get(), st);
     // A decltype nested-name-specifier denotes a class, just like a
     // written class name. Reduce only after its operand's names are
     // pinned, using the same concrete-type contract as template args.

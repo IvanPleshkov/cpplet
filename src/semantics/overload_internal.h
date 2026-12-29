@@ -224,6 +224,19 @@ constexpr unsigned kCvConst    = 1u;
 constexpr unsigned kCvVolatile = 2u;
 unsigned top_cv_quals(const Node& t);
 bool class_derives(const Declaration* derived, const Declaration* base, SymbolTable& st);
+NodePtr base_whose_assignment_takes(const Declaration& cls, const Declaration& from, SymbolTable& st,
+                                    const InstanceRegistry& registry, bool& directly, bool* barred = nullptr,
+                                    int depth = 0);
+// Does `declval<target>() = declval<source>()` call an implicit operator of such a base, rather than a declared one?
+bool assigned_by_implicit_of_base(const Node& target, const Node& source, SymbolTable& st, const Scope* scope);
+// ... the assignment `x = y`, an expression?
+bool implicit_of_base_is_chosen(const Node& assignment, SymbolTable& st, const Scope* scope,
+                                const InstanceRegistry& registry);
+// The pointer to function a captureless closure gives where a `to` is wanted. A generic one makes it
+// from the parameters of `to` ([expr.prim.lambda.closure]/9), and returns what its body returns for
+// them. `*guessed`: that is not known, and taken to be the wanted type.
+NodePtr closure_function_pointer(const Node& from, const Declaration& cls, const Node& to, SymbolTable& st,
+                                 const Scope* scope, bool* guessed = nullptr);
 bool is_concrete_referent(const Node& t);
 NodePtr array_without_cv(const Node& t, unsigned& cv, SymbolTable& st, const Scope* scope);
 bool class_converts_to_by_name(const Scope& cls_scope, const Node& target,

@@ -3,6 +3,7 @@
 #include "parser/literal_value.h"
 
 #include "diagnostics/diagnostics.h"
+#include "ir/argument_objects.h"
 #include "ir/constant_evaluator.h"
 #include "ir/ir.h"
 #include "ir/softfloat.h"
@@ -6247,8 +6248,8 @@ const Node* enum_underlying_type(const Node& ed, NodePtr& storage,
     bool hi_is_u64 = false;
     if (!unfixed_enum_bounds(ed, ti, lo, hi, hi_is_u64)) return nullptr;
     // A GNU `packed` enumeration: the smallest type instead (ast.h
-    // `gnu_packed_enum`).
-    const std::optional<IntKind> k = ed.gnu_packed_enum
+    // `gnu_packed`).
+    const std::optional<IntKind> k = ed.gnu_packed
         ? packed_enum_underlying_kind(lo, hi, hi_is_u64, ti)
         : unfixed_enum_underlying_kind(lo, hi, hi_is_u64, ti);
     if (!k) return nullptr;   // no type holds them all: refuse, never guess
@@ -11284,6 +11285,10 @@ public:
         if (n.kind == NodeKind::CaseLabel) { constant(n, 0, "a case label"); constant(n, 1, "a case label"); }
         if (n.kind == NodeKind::BitFieldDecl) constant(n, 2, "the width of a bit-field");
         if (n.kind == NodeKind::Enumerator) constant(n, 1, "the value of an enumerator");
+        if (n.kind == NodeKind::EnumDecl)
+            for (std::size_t i = 0; i < n.children.size(); ++i)
+                if (const Node* const e = n.children[i].get(); e && e->kind == NodeKind::Enumerator && e->children.size() > 1)
+                    names_declared_before(*e->children[1], n, i);
         if (n.kind == NodeKind::NoexceptSpec) constant(n, 0, "the condition of a noexcept-specifier");
         if (n.kind == NodeKind::DeclModifierList)
             for (std::size_t i = 1; i < n.children.size(); ++i)
@@ -11306,6 +11311,16 @@ private:
     ir::ConstantEvaluator& backend_;
     Diagnostics& diag_;
     ir::Doubtful doubtful_;
+
+    // An enumerator is declared behind its value ([basic.scope.pdecl]/4): `e`, in the value of the enumerator `at` of
+    // `list`, names none of the later ones.
+    void names_declared_before(const Node& e, const Node& list, std::size_t at) {
+        for (std::size_t i = at; e.kind == NodeKind::NameRef && e.resolved_decl && i < list.children.size(); ++i)
+            if (list.children[i] && list.children[i].get() == e.resolved_decl->ast_node && !diag_.has_error_at(loc_of_node(e)))
+                diag_.error(loc_of_node(e), "'" + std::string(e.text) + "' is not declared yet: its enumerator comes later");
+        for (const auto& c : e.children)
+            if (c) names_declared_before(*c, list, at);
+    }
 
     void constant(const Node& n, std::size_t i, const char* what) {
         const Node* const e = ast_helpers::child_at(n, i);
@@ -11929,7 +11944,57 @@ NodePtr enum_typed_consteval_result(NodePtr lit, const Node& call,
     return cast;
 }
 
-bool constant_operand_for_fold(const Node& a, ir::Module& m, int depth);
+// Whose address is an operand: that of an object with a constant address, or of any variable.
+enum class Addressed { Constant, AnyVariable };
+bool constant_operand_for_fold(const Node& a, ir::Module& m, int depth, Addressed addressed = Addressed::Constant);
+
+// The type of the object that `a` names, a variable or a part of one, which is read by no step to it:
+// `x`, `x.m`, `x[2]`. Null: `a` is something else, or it is not known.
+ir::TypePtr named_object_type(const Node& a, const ir::Module& m) {
+    const Node* const object = a.children.empty() ? nullptr : a.children[0].get();
+    switch (a.kind) {
+        case NodeKind::ParenExpr:
+            return object && a.children.size() == 1 ? named_object_type(*object, m) : nullptr;
+        case NodeKind::NameRef:
+        case NodeKind::QualifiedName: {
+            const Declaration* const d = constant_name_decl(a);
+            if (!d || d->kind != DeclKind::Variable || !d->ast_node) return nullptr;
+            const auto type_of = [&](const auto& variables) -> ir::TypePtr {
+                for (const auto& v : variables)
+                    if (v && v->ast_back == d->ast_node && v->type && v->type->kind != ir::TypeKind::Reference) return v->type;
+                return nullptr;
+            };
+            for (const auto& f : m.functions) {
+                if (!f) continue;
+                if (const ir::TypePtr t = type_of(f->params)) return t;
+                if (const ir::TypePtr t = type_of(f->locals)) return t;
+            }
+            return type_of(m.globals);
+        }
+        case NodeKind::MemberAccess: {
+            const Node* const member = a.children.size() == 2 ? a.children[1].get() : nullptr;
+            if (!object || a.punct_id != PunctuatorId::Dot || !member || member->kind != NodeKind::NameRef) return nullptr;
+            const ir::TypePtr t = named_object_type(*object, m);
+            if (!t || t->kind != ir::TypeKind::Struct || !t->class_def || !t->class_def->flattened) return nullptr;
+            ir::TypePtr found = nullptr;
+            for (const ir::Field& f : t->class_def->fields) {
+                if (f.name != member->text) continue;
+                if (found || !f.type || f.type->kind == ir::TypeKind::Reference) return nullptr;
+                found = f.type;
+            }
+            return found;
+        }
+        case NodeKind::SubscriptExpr: {
+            const Node* const index = a.children.size() == 2 ? a.children[1].get() : nullptr;
+            const ir::TypePtr t = object && index && !a.resolved_decl ? named_object_type(*object, m) : nullptr;
+            return t && t->kind == ir::TypeKind::Array && index->kind == NodeKind::IntegerLit && index->int_value >= 0
+                    && static_cast<unsigned long long>(index->int_value) < static_cast<unsigned long long>(t->array.size)
+                ? t->array.elem : nullptr;
+        }
+        default:
+            return nullptr;
+    }
+}
 
 // Does the name `a` denote a `constexpr` variable — its initialisation was a
 // constant expression, so it may be read or bound by reference inside one
@@ -11975,11 +12040,11 @@ bool has_constexpr_construction(const Declaration* cls) {
 // of any type, a subobject of one, an address, a string literal, a function,
 // a lambda without captures. The value stays unknown, so what a constexpr
 // function or constructor does with its arguments is not judged here.
-bool constant_aggregate_operand(const Node& a, ir::Module& m, int depth) {
+bool constant_aggregate_operand(const Node& a, ir::Module& m, int depth, Addressed addressed) {
     if (depth > 16) return false;
     const auto operands = [&](std::size_t from) {
         for (std::size_t i = from; i < a.children.size(); ++i)
-            if (!a.children[i] || !constant_operand_for_fold(*a.children[i], m, depth + 1))
+            if (!a.children[i] || !constant_operand_for_fold(*a.children[i], m, depth + 1, addressed))
                 return false;
         return a.children.size() > from;
     };
@@ -12009,20 +12074,22 @@ bool constant_aggregate_operand(const Node& a, ir::Module& m, int depth) {
             return operands(1);
         case NodeKind::UnaryOp:
             if (a.punct_id == PunctuatorId::Amp && a.children.size() == 1 && a.children[0]
-                && names_constant_object(*a.children[0], /*address=*/true)) return true;
+                && (names_constant_object(*a.children[0], /*address=*/true)
+                    || (addressed == Addressed::AnyVariable && !a.resolved_decl && named_object_type(*a.children[0], m))))
+                return true;
             return a.punct_id != PunctuatorId::PlusPlus && a.punct_id != PunctuatorId::MinusMinus
                 && operands(0);
         case NodeKind::MemberAccess:   // `q.p`, `r->p`: a member of a constant object
             return !a.children.empty() && a.children[0]
-                && constant_aggregate_operand(*a.children[0], m, depth + 1);
+                && constant_aggregate_operand(*a.children[0], m, depth + 1, addressed);
         case NodeKind::CallExpr: {
             if (a.children.size() < 2 || !a.children[0] || !a.children[1]
-                || !constant_aggregate_operand(*a.children[1], m, depth + 1)) return false;
+                || !constant_aggregate_operand(*a.children[1], m, depth + 1, addressed)) return false;
             const Node& head = *a.children[0];
             const Declaration* d = a.resolved_decl && a.resolved_decl->kind == DeclKind::Function
                 ? a.resolved_decl : constant_name_decl(head);
             if (head.kind == NodeKind::MemberAccess
-                && !constant_aggregate_operand(head, m, depth + 1)) return false;
+                && !constant_aggregate_operand(head, m, depth + 1, addressed)) return false;
             if (d && d->kind == DeclKind::Function) return d->is_constexpr || d->is_consteval;
             return has_constexpr_construction(plain_class_of(&head));
         }
@@ -12031,11 +12098,11 @@ bool constant_aggregate_operand(const Node& a, ir::Module& m, int depth) {
     }
 }
 
-bool constant_operand_for_fold(const Node& a, ir::Module& m, int depth) {
+bool constant_operand_for_fold(const Node& a, ir::Module& m, int depth, Addressed addressed) {
     // The fold lowers the call of any function (#708); not here.
     return (a.kind != NodeKind::CallExpr
             && lower_for_fold(a, m, 0, /*call_operand=*/true) != nullptr)
-        || constant_aggregate_operand(a, m, depth);
+        || constant_aggregate_operand(a, m, depth, addressed);
 }
 
 // Can an object of the type `t` hold no address: neither of memory that a constant evaluation took,
@@ -12063,6 +12130,10 @@ bool immediate_call_with_objects(const Node& call, ir::Module& m) {
     const ir::Function* fn = callee ? find_function_by_ast(m, callee->ast_node) : nullptr;
     bool object_made = fn && fn->return_type && fn->return_type->kind == ir::TypeKind::Struct
         && holds_no_address(fn->return_type);
+    // The address of a variable that is no constant, or a reference to it, may be an argument of a function that
+    // does not look at the variable: `consteval int size(const int (&a)[N])`, `pf(PA{&x})`.
+    bool to_variables = false;
+    std::vector<bool> outer;
     std::size_t index = 0;
     for (const auto& a : call.children[1]->children) {
         if (!a) return false;
@@ -12073,11 +12144,22 @@ bool immediate_call_with_objects(const Node& call, ir::Module& m) {
             ? fn->params[i]->type : nullptr;
         const bool object = pt && (pt->kind == ir::TypeKind::Reference || pt->kind == ir::TypeKind::Pointer
                                    || pt->kind == ir::TypeKind::Struct);
+        outer.push_back(pt && pt->kind == ir::TypeKind::Pointer);
         if (!object && lower_for_fold(*a, m, 0, /*call_operand=*/true)) continue;
-        if (!constant_operand_for_fold(*a, m, 0)) return false;
+        if (!constant_operand_for_fold(*a, m, 0)) {
+            const ir::TypePtr named = pt ? named_object_type(*a, m) : nullptr;
+            const bool leads_to_it = named
+                && ((pt->kind == ir::TypeKind::Reference && !pt->ref_is_rvalue && pt->pointee == named)
+                    || (pt->kind == ir::TypeKind::Pointer && named->kind == ir::TypeKind::Array
+                        && pt->pointee == named->array.elem));
+            if (!leads_to_it && !constant_operand_for_fold(*a, m, 0, Addressed::AnyVariable)) return false;
+            to_variables = true;
+            outer.back() = outer.back() || leads_to_it;
+        }
         object_made = true;
     }
-    return object_made;
+    return object_made
+        && (!to_variables || (holds_no_address(fn->return_type) && ir::LeavesArgumentObjectsAlone()(*fn, outer)));
 }
 
 // `const int q = N + 1; sq(q)` in a template: the value of `q` waits for `N` ([temp.dep.constexpr]/2).

@@ -1,0 +1,4 @@
+<unknown>:4:14: error: 'B' is not declared yet: its enumerator comes later
+<unknown>:5:14: error: 'D' is not declared yet: its enumerator comes later
+<unknown>:6:25: error: 'F' is not declared yet: its enumerator comes later
+<unknown>:10:18: error: 'M' is not declared yet: its enumerator comes later

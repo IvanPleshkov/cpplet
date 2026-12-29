@@ -1,0 +1,47 @@
+// #3471: `using B::operator=;` brings the assignment operators that `B` declares implicitly, for a requirement,
+// for a trait and for the choice beside the operators that the class declares.
+template <class L, class R> concept Assigns = requires(L l, R&& r) { l = static_cast<R&&>(r); };
+template <class L, class R> constexpr int both = Assigns<L, R> + 2 * __is_assignable(L, R) + 4 * __is_nothrow_assignable(L, R);
+
+struct B { int k; };
+struct R : B { using B::operator=; };
+struct Not : B {};
+struct DB : B {};
+struct Int : B { using B::operator=; Int& operator=(int) { k = 9; return *this; } };
+struct Template : B { using B::operator=; template <class U> Template& operator=(U&&) = delete; };
+struct Own : B { using B::operator=; Own& operator=(const B&) = delete; };
+struct Fixed { const int k = 1; };
+struct OfFixed : Fixed { using Fixed::operator=; };
+class Private : B { using B::operator=; };
+struct Twice : R { using R::operator=; };
+struct Loud { Loud& operator=(const Loud&) { return *this; } };
+struct WithLoud { Loud l; };
+struct OfLoud : WithLoud { using WithLoud::operator=; };
+template <class V> struct Of : V { using V::operator=; };
+
+int main() {
+    if (both<R&, B> != 7 || both<R&, B&> != 7 || both<R&, const B&> != 7 || both<R&, DB> != 7) return 50;
+    if (both<const R&, B> != 0 || both<Not&, B> != 0 || both<R&, int> != 0) return 51;
+    if (both<Int&, B> != 7 || both<Int&, int> != 3) return 52;
+    if (both<Template&, B> != 7 || both<Template&, const B&> != 7 || both<Template&, B&> != 0) return 53;
+    if (both<Own&, B> != 7 || both<Own&, const B&> != 0 || both<Own&, B&> != 0) return 54;
+    if (both<OfFixed&, Fixed> != 0 || both<Private&, B> != 0) return 55;
+    if (both<Twice&, B> != 7 || both<Twice&, R> != 7) return 56;
+    if (both<OfLoud&, WithLoud> != 3 || both<Of<B>&, B> != 7 || both<Of<R>&, B> != 7) return 57;
+
+    const B from{5};
+    Template t{{1}};
+    t = B{3};
+    if (t.k != 3) return 58;
+    t = from;
+    if (t.k != 5) return 59;
+    Own o{{1}};
+    o = B{4};
+    if (o.k != 4) return 60;
+    Int i{{1}};
+    i = from;
+    if (i.k != 5) return 61;
+    i = 2;
+    if (i.k != 9) return 62;
+    return 42;
+}

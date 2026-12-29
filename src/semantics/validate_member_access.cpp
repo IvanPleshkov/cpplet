@@ -1056,8 +1056,11 @@ bool may_name_one(const Node& who, const std::vector<Around>& around, int depth 
 bool may_be_a_friend(const Node& cls, const Scope* from) {
     if (!class_has_any_friend(cls)) return false;
     std::vector<Around> around;
-    for (const Scope* s = from; s; s = s->parent) {
-        if (s->lambda_enclosing) return true;
+    for (const Scope* s = from; s; s = s->lambda_enclosing ? s->lambda_enclosing : s->parent) {
+        // The class of a lambda and its call operator have no name for a friend declaration.
+        const Scope* of = s;
+        while (of && (of->kind == ScopeKind::Function || of->kind == ScopeKind::TemplateParams)) of = of->parent;
+        if (of && of->lambda_enclosing) continue;
         switch (s->kind) {
         case ScopeKind::Global: case ScopeKind::Namespace: case ScopeKind::Block:
             continue;

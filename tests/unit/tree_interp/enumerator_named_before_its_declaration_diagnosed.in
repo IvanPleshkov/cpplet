@@ -1,0 +1,12 @@
+// An enumerator is declared behind its own value ([basic.scope.pdecl]/4), in a call too: #3452.
+constexpr int g(int k) { return k; }
+constexpr int K = 7;
+enum { A = g(B), B = 1 };
+enum E { C = D + 1, D = 2 };
+struct S { enum { F = g(F) }; };
+enum { G = K, H = g(G) + G, K2 = g(H) };
+struct T { enum { I = K, K = 1 }; };    // the K outside
+int main() {
+    enum { L = g(M) + 1, M };
+    return A + C + S::F + L + K2 + T::I;
+}

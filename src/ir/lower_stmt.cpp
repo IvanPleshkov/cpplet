@@ -2719,8 +2719,8 @@ InitCategory Lowerer::return_operand_category(const IrNode& expr) const {
 // judges the code outside templates; an instance is judged here, by the same
 // proof, and reported only when the program uses it. So is `auto* p = x;` with an `x` that is no pointer.
 void Lowerer::report_instance_binding(const Node& var) {
-    if (var.children.size() != 3 || !var.children[0] || !current_fn_
-        || !cx_arm_proven_live() || !lowering_template_instance_body()) {
+    if (var.children.size() != 3 || !var.children[0] || !current_fn_ || !cx_arm_proven_live()
+        || (!lowering_template_instance_body() && !origin_unproven(current_fn_))) {
         return;
     }
     const Node* type = var.children[0].get();
@@ -3371,6 +3371,7 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
             // `Value*`, mirroring how reference parameters are
             // passed. The caller turns it back into a place when
             // the call result is used as an lvalue.
+            report_invalid_base_conversion(operand, expr->type, ret_t);
             out->children.push_back(bind_ref(std::move(expr), ret_t, n,
                                              RefBind::Initialise,
                                              current_fn_ ? spelled_type_here(

@@ -43,7 +43,9 @@ namespace ir {
 
 class GuestMemory {
 public:
-    explicit GuestMemory(const ::target::Target& tg);
+    // `packed`: the program has a class without padding (`has_packed_class`), so a load or a store of an
+    // object that is no pointer may be misaligned.
+    explicit GuestMemory(const ::target::Target& tg, bool packed = false);
     ~GuestMemory();
     GuestMemory(const GuestMemory&) = delete;
     GuestMemory& operator=(const GuestMemory&) = delete;
@@ -370,6 +372,8 @@ private:
     static constexpr std::size_t kDescCache = 256;
     ScalarDesc desc_cache_[kDescCache];
     const ScalarDesc& desc(TypePtr t);
+    bool packed_ = false;
+    std::uint64_t needed_alignment(const ScalarDesc& d) const;
     bool host_little_ = true;
     std::unordered_map<const Type*, bool> nonzero_null_;
     std::unordered_map<const Function*, std::uint64_t> code_of_;

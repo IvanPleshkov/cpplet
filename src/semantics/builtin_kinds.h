@@ -216,7 +216,7 @@ std::optional<target::IntKind> unfixed_enum_underlying_kind(
     const target::TargetInfo& ti);
 
 // The same for an enumeration whose head carries GNU `packed` (ast.h
-// `gnu_packed_enum`): the first of unsigned char, unsigned short,
+// `gnu_packed`): the first of unsigned char, unsigned short,
 // unsigned int, unsigned long, unsigned long long holding every value
 // when none is negative, else the first of signed char, short, int,
 // long, long long holding both — GCC's and Clang's choice on every

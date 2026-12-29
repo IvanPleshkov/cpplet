@@ -1,0 +1,23 @@
+// A conversion to a base class that is private where it is written ([conv.ptr]/3, [dcl.init.ref]/5, [class.copy.elision],
+// [expr.static.cast]/2, /4, /11): #3452. Each of these lines is an error for g++ and for clang++.
+struct B { int b = 1; };
+class D : B { public: int d = 2; };
+struct M {
+    B* p;
+    B& r;
+    const B* q;
+    M(D& d) : p(&d), r(d), q{&d} {}
+};
+B& give(D& d) { return d; }
+int main() {
+    D d;
+    B base;
+    B value = static_cast<B>(d);
+    B copy = (B)d;
+    const B& bound = static_cast<const B&>(d);
+    B* pointer = static_cast<B*>(&d);
+    D& down = static_cast<D&>(base);
+    D* lower = static_cast<D*>(&base);
+    auto l = [&]() -> B& { return d; };
+    return M(d).p->b + give(d).b + value.b + copy.b + bound.b + pointer->b + down.d + lower->d + l().b;
+}

@@ -1322,6 +1322,7 @@ int Compiler::run_pipeline(Stage stop) {
     STEP("unconstrain_declared_placeholders", unconstrain_declared_placeholders(*root));
     STEP("replace_predefined_function_names", replace_predefined_function_names(st, *root));
     STEP("name_template_parameter_objects", name_template_parameter_objects(st, *root));
+    STEP("constrain_lambda_heads", constrain_lambda_heads(*root));
     STEP("lower_lambdas", lower_lambdas(st, *root));
     STEP("derive_comparison_ops", derive_comparison_ops(*root));
     STEP("abbreviate_function_templates", abbreviate_function_templates(st, *root));

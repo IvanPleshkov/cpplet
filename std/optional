@@ -89,9 +89,10 @@ public:
         : value_(il, static_cast<Args&&>(args)...), has_value_(true) {}
     // [optional.ctor]/23-27.
     template<class U = remove_cv_t<T>>
-        requires (is_constructible_v<T, U>
+        // Not for an `optional` first: a `T` with `template <class A> T(A)` asks for its copy, and so for this guard.
+        requires (!is_same_v<remove_cvref_t<U>, optional>
                   && !is_same_v<remove_cvref_t<U>, in_place_t>
-                  && !is_same_v<remove_cvref_t<U>, optional>
+                  && is_constructible_v<T, U>
                   && !(is_same_v<remove_cv_t<T>, bool>
                        && __optional_detail::is_optional<remove_cvref_t<U>>::value))
     explicit(!is_convertible_v<U, T>)

@@ -1,0 +1,33 @@
+// #3470: an object of a class that is derived from a closure and has an `operator()` of its own converts to the
+// pointer to function of the closure, and the call goes through it ([over.call.object]/2).
+#include <type_traits>
+struct Ptr { int k; };
+auto one = [](Ptr p) { return p.k; };
+auto changing = [](Ptr p) mutable { return p.k + 10; };
+auto counting = [n = 0](Ptr p) mutable { return p.k + ++n; };
+struct D : decltype(one) { int operator()(int) const { return 2; } };
+struct Changing : decltype(changing) { int operator()(int) const { return 2; } };
+struct Counting : decltype(counting) { int operator()(int) const { return 2; } };
+struct Farther : D { int operator()(int, int) const { return 3; } };
+template <class T, class U> constexpr bool calls = requires(T t, U u) { t(u); };
+template <class T> int asked(T t) { return t(Ptr{7}); }
+
+int main() {
+    D d{one};
+    const D cd{one};
+    if (d(Ptr{5}) != 5 || cd(Ptr{6}) != 6 || d(3) != 2) return 50;
+    Changing c{changing};
+    const Changing cc{changing};
+    if (c(Ptr{1}) != 11 || cc(Ptr{2}) != 12 || cc(3) != 2) return 51;
+    Farther f{{one}};
+    if (f(Ptr{4}) != 4 || f(1, 1) != 3) return 52;
+    if (!calls<D, Ptr> || !calls<D, int> || calls<D, decltype(nullptr)>) return 53;
+    if (calls<Counting, Ptr> || !calls<Farther, Ptr> || calls<Farther, int>) return 54;   // a capture: no pointer
+    if (asked(d) != 7) return 55;
+    auto in_closure = [&](auto x) { if constexpr (requires { d(x); }) return 1; else return 3; };
+    if (in_closure(Ptr{1}) != 1 || in_closure(nullptr) != 3) return 56;
+    // The return type of a lambda without one is no answer before it is deduced.
+    using One = decltype(one);
+    if (!std::is_invocable_r_v<int, One, Ptr> || std::is_invocable_r_v<Ptr, One, Ptr> || !std::is_invocable_r_v<long, const One&, Ptr>) return 57;
+    return 42;
+}

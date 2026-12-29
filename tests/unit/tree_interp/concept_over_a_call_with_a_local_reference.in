@@ -1,0 +1,21 @@
+// A constraint calls a constexpr function whose body binds a local reference (#3453).
+constexpr int bump(int n) { int k = n; int& r = k; r++; return k; }
+constexpr int twice(int n) { int k = n; auto& r = k; auto&& s = r; s += 2; return r; }
+constexpr int hides(int n) { int k = n; { int& n = k; n = 4; } return k + n - 3; }
+constexpr int sum(int n) { int k = n; for (int i = 0; i < 3; ++i) { int& r = k; r += i; } return k; }
+constexpr int param(int n) { int& r = n; r = 7; return n; }
+template <class T> concept Above = sizeof(T) > bump(3);
+template <class T> concept Wide = sizeof(T) > twice(3);
+template <class T> concept Hidden = sizeof(T) == hides(3);
+template <class T> concept Sum = sizeof(T) == sum(1);
+template <class T> requires (sizeof(T) > param(1)) constexpr int pick(T) { return 2; }
+template <class T> constexpr int pick(T) { return 1; }
+struct Three { char c[3]; };
+int main() {
+    if (Above<int> || !Above<double>) return 50;
+    if (Wide<int> || !Wide<double>) return 51;
+    if (!Hidden<int> || Hidden<char>) return 52;
+    if (!Sum<int> || Sum<Three>) return 53;
+    if (pick(1.0) != 2 || pick('c') != 1) return 54;
+    return 42;
+}

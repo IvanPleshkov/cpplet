@@ -1,0 +1,13 @@
+// #1150, #3453 -- `a[d]` with an `operator short` of the class and an `operator std::ptrdiff_t` of its base. A conversion
+// function hides one of a base only for the same type ([class.member.lookup]), so both are candidates, and the
+// built-in `T& operator[](T*, std::ptrdiff_t)` ([over.built]) takes that one without a further conversion.
+// Refused before #3453 as ambiguous; tree_interp/ has the same program.
+using Difference = __PTRDIFF_TYPE__;
+struct B { ~B() {} operator Difference() const { return 1; } };
+struct D : B { operator short() const { return 2; } };
+
+int main() {
+    int a[3] = {10, 11, 12};
+    D d;
+    return a[d];
+}

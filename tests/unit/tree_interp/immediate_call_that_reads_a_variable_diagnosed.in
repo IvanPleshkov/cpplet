@@ -1,0 +1,24 @@
+// #3282 — an immediate invocation that looks at a variable that is no constant is no constant expression
+// ([expr.const]/5.9): each of the seven calls in `main` is an error.
+struct PA { int* p; int k = 3; };
+struct S { int v; constexpr int get() const { return v; } };
+constexpr int read(const int* p) { return *p; }
+consteval int by_reference(const int& r) { return r; }
+consteval int by_member(PA a) { return *a.p; }
+consteval int by_call(PA a) { return read(a.p); }
+consteval int by_method(const S& s) { return s.get(); }
+consteval int by_element(const int (&a)[2]) { return a[1]; }
+consteval int by_write(int& r) { r = 1; return 1; }
+consteval const int* out(const int& r) { return &r; }
+int main() {
+    int x = 5, xs[2] = {1, 2};
+    S s{1};
+    int sum = by_reference(x);
+    sum += by_member(PA{&x});
+    sum += by_call(PA{&x});
+    sum += by_method(s);
+    sum += by_element(xs);
+    sum += by_write(x);
+    sum += *out(x);
+    return sum;
+}

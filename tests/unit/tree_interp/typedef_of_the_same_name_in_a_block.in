@@ -1,0 +1,24 @@
+// #3453: `typedef struct S S;` in a block or in a class for the `S` around it: the name in the target is the outer one.
+struct S { int v; S* n; };
+int written(int v) { typedef struct S S; S a{v, nullptr}; S b = {2, &a}; return b.n->v + (sizeof(S) == sizeof(::S)); }
+int without_struct() { typedef S S; using T = S; S a{7, nullptr}; T arr[2] = {{1, nullptr}, {2, &a}}; return arr[1].n->v + arr[0].v; }
+template <class T> int in_template() { typedef struct S S; S a{T(4), nullptr}; { typedef struct ::S S; S b{5, &a}; return b.n->v + b.v; } }
+namespace n {
+    struct P { int v; P(int a) : v(a) {} };
+    union U { int a; float f; };
+    enum E { one = 1 };
+    int all() { typedef struct P P; typedef union U U; typedef enum E E; P p(5); P q = P(6); U u{3}; E e = one; return p.v + q.v + u.a + e; }
+}
+struct O { typedef struct S S; S s{4, nullptr}; S make() { return S{9, &s}; } };
+template <class T> struct Q { typedef struct S S; S s{T(3), nullptr}; };
+
+int main() {
+    if (written(5) != 6) return 50;
+    if (without_struct() != 8 || in_template<int>() != 9) return 51;
+    if (n::all() != 15) return 52;
+    O o;
+    O::S s{1, nullptr};
+    ::S* same = &s;
+    if (o.make().v != 9 || o.make().n->v != 4 || same->v != 1 || Q<int>().s.v != 3) return 53;
+    return 42;
+}

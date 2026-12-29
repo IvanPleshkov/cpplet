@@ -1,0 +1,4 @@
+<unknown>:18:39: error: cannot bind non-const reference to a const lvalue
+<unknown>:5:29: error: cannot bind non-const reference to a const lvalue
+<unknown>:9:43: error: cannot bind pointer to non-const to a const lvalue
+<unknown>:13:45: error: cannot bind non-const reference to a const lvalue

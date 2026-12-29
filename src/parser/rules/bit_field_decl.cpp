@@ -113,6 +113,16 @@ public:
             rep->children.push_back(std::move(init));
             return finish(std::move(rep), 5);
         }
+        // `int a : 5 __attribute__((packed));`
+        if (s && s->kind == NodeKind::AttributeList && is_expr_kind(w->kind) && is_punct(after_braces, PunctuatorId::Semicolon)) {
+            auto field = fresh(NodeKind::BitFieldDecl, *t, *after_braces);
+            for (const std::size_t at : {std::size_t{0}, std::size_t{1}, std::size_t{3}})
+                field->children.push_back(std::move(p.children[index_alive_offset(p, i, at)]));
+            auto rep = fresh(NodeKind::DeclModifierList, *t, *after_braces);
+            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 4)]));
+            rep->children.push_back(std::move(field));
+            return finish(std::move(rep), 5);
+        }
         if (!is_punct(s, PunctuatorId::Semicolon)
             && !is_punct(s, PunctuatorId::Comma)) return {};
 

@@ -65,11 +65,10 @@ public:
             || k->keyword_id == KeywordId::Struct
             || k->keyword_id == KeywordId::Union) {
             std::size_t aln_idx = index_alive_offset(p, i, 1);
-            bool layout_attribute = k->unmodelled_layout_attribute;
+            LayoutAttributes attributes;
             while (aln_idx != static_cast<std::size_t>(-1)
                    && peek(p, aln_idx)->kind == NodeKind::AttributeList) {
-                layout_attribute = layout_attribute
-                    || attribute_list_has_unmodelled_layout(*peek(p, aln_idx));
+                read_layout_attributes(*peek(p, aln_idx), attributes);
                 aln_idx = index_alive_offset(p, aln_idx, 1);
             }
             if (aln_idx == static_cast<std::size_t>(-1)) return {};
@@ -91,7 +90,7 @@ public:
                 NodePtr spec = std::move(p.children[aln_idx]);
                 spec->children.push_back(std::move(p.children[arg_idx]));
                 p.children[i]->has_alignment_spec = true;
-                p.children[i]->unmodelled_layout_attribute = layout_attribute;
+                add_layout_attributes(*p.children[i], std::move(attributes));
                 p.children[i]->children.push_back(std::move(spec));
                 return {arg_idx + 1 - i, std::move(p.children[i]), {}, {}};
             }

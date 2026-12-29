@@ -1,0 +1,24 @@
+// #3453: the statement of an `if`, an `else` or a loop with a `case` label before it. `else case 4: r = 40;` ran
+// `r = 40` for every value, `while (r < 5) case 4: r += 2;` never ended.
+int then_branch(int x) { int r = 0; switch (x) { case 3: if (r) case 4: r = 40; else r = 50; } return r; }
+int else_branch(int x) { int r = 0; switch (x) { case 3: if (!r) r = 50; else case 4: r = 40; } return r; }
+int in_block(int x) { int r = 0; switch (x) { case 3: if (r) { case 4: r = 40; } else r = 50; } return r; }
+int no_braces(int x) { int r = 0; switch (x) case 3: case 4: r = 50; return r; }
+int in_while(int x) { int r = 0; switch (x) { case 3: while (r < 5) case 4: r += 2; break; default: r = 1; } return r; }
+int in_for(int x) { int r = 0; switch (x) { case 3: for (; r < 5;) default: r += 2; } return r; }
+int in_do(int x) { int r = 0; switch (x) { case 3: do case 4: case 5: r += 2; while (r < 5); } return r; }
+int with_block(int x) { int r = 1; switch (x) { case 3: if (r > 1) case 4: { r += 7; r *= 2; } } return r; }
+int with_attribute(int x) { int r = 1; switch (x) { case 3: if (r > 1) case 4: [[likely]] r += 7; } return r; }
+int jumped(int x) { int r = 0; switch (x) { case 3: if (r) again: case 4: r += 5; else r = 1; if (r > 1 && r < 20) goto again; } return r; }
+
+int main() {
+    if (then_branch(3) != 50 || then_branch(4) != 40 || then_branch(5) != 0) return 50;
+    if (else_branch(3) != 50 || else_branch(4) != 40 || else_branch(5) != 0) return 51;
+    if (in_block(3) != 50 || in_block(4) != 40) return 52;
+    if (no_braces(3) != 50 || no_braces(4) != 50 || no_braces(5) != 0) return 53;
+    if (in_while(3) != 6 || in_while(4) != 6 || in_while(5) != 1) return 54;
+    if (in_for(3) != 6 || in_for(9) != 6 || in_do(3) != 6 || in_do(5) != 6 || in_do(6) != 0) return 55;
+    if (with_block(3) != 1 || with_block(4) != 16 || with_attribute(3) != 1 || with_attribute(4) != 8) return 56;
+    if (jumped(3) != 1 || jumped(4) != 20) return 57;
+    return 42;
+}

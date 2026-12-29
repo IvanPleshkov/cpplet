@@ -1421,15 +1421,6 @@ static bool taken_by_non_template(const CopyabilityState& s, bool assign, unsign
         if (op.viable && (op.by_value || (chosen && !chosen->by_rvalue_reference && op.parameter_cv == 1u))) return true;
     return false;
 }
-// Is an object of the class, no const and no volatile one, always assigned by a function that is no template?
-// `C&&` takes an xvalue and `const C&` a const lvalue exactly, and a template that does the same is worse
-// ([over.match.best.general]/2.6): `reverse_iterator` has `operator=(const reverse_iterator<U>&)` beside its own two.
-static bool assigned_by_non_template(const CopyabilityState& s) {
-    const std::vector<CopyOperationState>& copies = s.operations[static_cast<std::size_t>(CopyOperation::CopyAssign)];
-    return taken_by_non_template(s, true, 0, nullptr)
-        && std::any_of(copies.begin(), copies.end(), [](const CopyOperationState& op) {
-               return op.viable && !op.by_value && op.parameter_cv == 1u; });
-}
 // `using B::operator=;`
 static bool uses_an_assignment(const Node& member) {
     const Node* name = member.kind == NodeKind::UsingDecl && !member.children.empty() ? member.children.back().get() : nullptr;
@@ -1468,6 +1459,17 @@ static std::optional<MovingTemplate> moving_template_of(const Declaration& cls, 
     std::optional<MovingTemplate> chosen = template_taking_own_xvalue(cls, assign, cv != 0, st);
     if (chosen && taken_by_non_template(s, assign, cv, &*chosen)) return std::nullopt;
     return chosen;
+}
+
+// Is it known what assigns an object of the class, no const and no volatile one, to such an object? `const C&` and `C`
+// take a const lvalue as well as any template does, and are preferred to it ([over.match.best.general]/2.6). An xvalue
+// may be taken by a template: `reverse_iterator` has `operator=(const reverse_iterator<U>&)` beside its own two.
+static bool own_assignment_is_known(const Declaration& cls, const CopyabilityState& s, SymbolTable& st) {
+    const std::vector<CopyOperationState>& copies = s.operations[static_cast<std::size_t>(CopyOperation::CopyAssign)];
+    if (std::none_of(copies.begin(), copies.end(), [](const CopyOperationState& op) {
+            return op.viable && (op.by_value || op.parameter_cv == 1u); })) return false;
+    bool none = false;
+    return taken_by_non_template(s, true, 0, nullptr) || template_taking_own_xvalue(cls, true, false, st, &none) || none;
 }
 
 // The type that `type` stands for, read through its aliases, an id of an alias template and a
@@ -1747,7 +1749,7 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
         result.default_ctor_trivial &= sub.default_ctor_trivial;
         result.assignment_proof_known &= sub.assignment_proof_known
             && (!sub.has_member_templates
-                || (member_cv ? member_cv == 1u && no_template_assigns_const(*sub_class) : assigned_by_non_template(sub)));
+                || (member_cv ? member_cv == 1u && no_template_assigns_const(*sub_class) : own_assignment_is_known(*sub_class, sub, st)));
         // Subobject templates may supply an assignment absent from this
         // special-member-only model (e.g. a volatile object's operator=).
         const auto accessible = [&](const CopyOperationState& op) {
@@ -7414,9 +7416,10 @@ static NodePtr fold_intrinsic_call(const Node& call, SymbolTable& st, std::strin
         // (#2898's wait for a member of a specialisation, `G<long>::E`,
         // is the general #3016 bail above.)
         auto user_conversion = [&]() -> NodePtr {
-            if (fd && !td && !ptr_peeled && closure_converts_to(*from, from_written ? *from_written : *args.children[0],
-                                                                *fd, *to, st, scope)) return make_bool_lit(true, call);
             bool undecided = false;
+            if (fd && !td && !ptr_peeled && closure_converts_to(*from, from_written ? *from_written : *args.children[0],
+                                                                *fd, *to, st, scope, &undecided)) return make_bool_lit(true, call);
+            if (undecided) return nullptr;
             const Declaration* selected = nullptr;
             NodePtr result;
             bool value = user_conversion_exists(*from, fd, *to, td, st, scope,

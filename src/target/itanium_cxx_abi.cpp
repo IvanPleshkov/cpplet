@@ -129,11 +129,19 @@ SizeAlign type_layout(const TargetInfo& ti, const CXXABI& abi,
     return {e.size * static_cast<i64>(t.array_count), e.align};
 }
 
+// Has the member no alignment of its type, for `packed` on itself or on its record?
+bool is_packed(const FieldShape& f, bool packed_record) {
+    return f.packed
+           || (packed_record && (f.type.kind != TypeShape::Kind::Record || (f.type.record && f.type.record->packed)
+                                 || (f.type.record_layout && f.type.record_layout->pod_for_layout)));
+}
+
 // The size and alignment a data member occupies: its type's, raised by
 // the member's own `alignas`.
 SizeAlign field_layout(const TargetInfo& ti, const CXXABI& abi,
-                       const FieldShape& f) {
+                       const FieldShape& f, bool packed_record) {
     SizeAlign l = type_layout(ti, abi, f.type);
+    if (l.size >= 0 && is_packed(f, packed_record)) l.align = 1;
     if (l.size >= 0 && static_cast<i64>(f.align_req) > l.align)
         l.align = static_cast<i64>(f.align_req);
     return l;
@@ -435,9 +443,9 @@ private:
                 const SizeAlign u = element_layout(ti_, abi_, f.type);
                 if (u.size <= 0) return {};
                 sz = (f.bit_width + 7) / 8;
-                if (bitfield_raises_align(ti_.bitfield_policy, f)) a = u.align;
+                if (bitfield_raises_align(ti_.bitfield_policy, f) && !is_packed(f, s_.packed)) a = u.align;
             } else {
-                const SizeAlign l = field_layout(ti_, abi_, f);
+                const SizeAlign l = field_layout(ti_, abi_, f, s_.packed);
                 if (l.size < 0) return {};
                 sz = l.size;
                 a = l.align;
@@ -739,7 +747,7 @@ private:
             const ScalarRep vp = ti_.pointer_rep(AddressSpace::Data);
             pos_ = static_cast<i64>(vp.size) * 8;
             extent_ = pos_;
-            raise_align(vp.align);
+            if (!s_.packed) raise_align(vp.align);
         }
         for (std::size_t k = 0; k < s_.bases.size(); ++k) {
             if (s_.bases[k].is_virtual) continue;
@@ -765,18 +773,19 @@ private:
                 const SizeAlign u = element_layout(ti_, abi_, f.type);
                 if (u.size <= 0 || f.type.is_array) return false;
                 const i64 unit = u.size * 8;
-                const i64 falign = u.align * 8;
+                const bool packed = is_packed(f, s_.packed) && f.bit_width != 0;
+                const i64 falign = packed ? 1 : u.align * 8;
                 const i64 w = f.bit_width;
-                if (w == 0 || (pos_ % falign) + w > unit)
+                if (w == 0 || (!packed && (pos_ % falign) + w > unit))
                     pos_ = align_up(pos_, falign);
                 field_bit_off_[i] = pos_;
                 field_off_[i] = pos_ / 8;
                 pos_ += w;
                 if (pos_ > extent_) extent_ = pos_;
-                if (bitfield_raises_align(ti_.bitfield_policy, f)) raise_align(u.align);
+                if (bitfield_raises_align(ti_.bitfield_policy, f) && !packed) raise_align(u.align);
                 continue;
             }
-            const SizeAlign l = field_layout(ti_, abi_, f);
+            const SizeAlign l = field_layout(ti_, abi_, f, s_.packed);
             if (l.size < 0) return false;
             const Comp c{nullptr, nullptr, &f.type};
             i64 at = -1;
