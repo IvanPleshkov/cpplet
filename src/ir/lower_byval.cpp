@@ -1862,7 +1862,17 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& written,
     TypePtr peeled_ref_t = nullptr;   // `TypePtr` is a RAW pointer
     // The slot is another object, constructed from the one named.
     const bool names_temporary = xvalue_of_temporary(*raw);
-    if (tr.peel_early && !names_temporary) peel_forwarded_addrof(raw, &peeled_ref_t);
+    // `static_cast<R&>(t)` names the base `R` of `t`: a way to `B` may lead through it alone.
+    const auto peel = [&] {
+        const auto class_of = [](TypePtr t) -> Class* {
+            if (t && t->kind == TypeKind::Reference) t = t->pointee;
+            return t && t->kind == TypeKind::Struct ? t->class_def : nullptr;
+        };
+        peel_forwarded_addrof(raw, &peeled_ref_t);
+        Class* const named = class_of(peeled_ref_t);
+        if (named && named != cls && class_of(raw->type) != named) slice_to_base_subobject(raw, peeled_ref_t->pointee, src);
+    };
+    if (tr.peel_early && !names_temporary) peel();
     // #475 at a by-value parameter, #1013 at an aggregate element: a
     // DERIVED argument at a base-class slot narrows to its base
     // subobject FIRST, so the copy below sees a real `cls` object.
@@ -2118,7 +2128,7 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& written,
         }
         return declined_by_value();
     }
-    if (!tr.peel_early && !names_temporary) peel_forwarded_addrof(raw, &peeled_ref_t);
+    if (!tr.peel_early && !names_temporary) peel();
     // #1050 B5 — under a NAMED slot, an untyped value that elided
     // nothing declines back to the declaration's own tail (C5's rule:
     // the `Yes` half only is armed; an untyped operand is producer debt).

@@ -610,8 +610,12 @@ Place FunctionBuilder::place(const IrNode& n) {
                 if (v.reg == kNoReg || ty(v.reg) != Ty::Ptr) unsupported(&n, "an indirection through no pointer");
                 return at_address(v.reg, n.type);
             }
-            if (n.un_op == UnOp::AddrOf && n.type && n.type->kind == TypeKind::Reference)
-                return place(child(n, 0));
+            if (n.un_op == UnOp::AddrOf && n.type && n.type->kind == TypeKind::Reference) {
+                const Place p = place(child(n, 0));
+                // `static_cast<D&>(b)`, `static_cast<B&>(d)`: the object as one of the class that the cast names.
+                const ir::Class *named = class_of(n.type->pointee), *own = class_of(p.type);
+                return named && own && named != own ? at_address(address_of(p), n.type) : p;
+            }
             if (n.un_op == UnOp::PreInc || n.un_op == UnOp::PreDec) {
                 child(n, 0);
                 Val v;

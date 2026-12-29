@@ -1,0 +1,88 @@
+// `D z = static_cast<D&>(b)` copies the whole object of `D`, and `f(static_cast<R&>(t))` with a parameter of the base `B`
+// takes the `B` of `R`, where `t` has two of them.
+struct A {
+    int a = 3;
+};
+struct P {
+    int q = 1;
+};
+struct Q : A, P {
+    int w = 4;
+};
+struct L : P {};
+struct R : P {
+    int r = 5;
+};
+struct T : L, R {
+    int z = 6;
+};
+struct Base {
+    int k = 1;
+    virtual ~Base() {}
+};
+struct Der : Base {
+    int moves = 0, copies = 0, w = 2;
+    Der() {}
+    Der(const Der& o) : Base(o), moves(o.moves), copies(o.copies + 1), w(o.w) {}
+    Der(Der&& o) : Base(o), moves(o.moves + 1), copies(o.copies), w(o.w) {}
+    Der& operator=(const Der& o) {
+        w = o.w * 10;
+        return *this;
+    }
+};
+template <class D> struct Crtp {
+    D copy() const { return static_cast<const D&>(*this); }
+    D plus(int k) const {
+        D r = static_cast<const D&>(*this);
+        r.v += k;
+        return r;
+    }
+};
+struct N : Crtp<N> {
+    int v = 7;
+};
+struct Hold {
+    Q q;
+    int n;
+};
+int of_p(P p) { return p.q; }
+int of_q(Q x) { return x.w * 100 + x.a * 10 + x.q; }
+int of_der(Der d) { return d.w * 100 + d.moves * 10 + d.copies; }
+Der back(Base& b) { return static_cast<Der&>(b); }
+int main() {
+    Q x;
+    P& p = x;
+    if (of_q(static_cast<Q&>(p)) != 431 || of_q((Q&)p) != 431) return 50;
+    Q b = static_cast<Q&>(p);
+    const Q c(static_cast<const Q&>(p));
+    Q d{static_cast<Q&>(p)};
+    auto e = static_cast<Q&&>(p);
+    static Q s = static_cast<Q&>(p);
+    if (of_q(b) != 431 || of_q(c) != 431 || of_q(d) != 431 || of_q(e) != 431 || of_q(s) != 431) return 51;
+    Q f;
+    f.w = 0;
+    f = static_cast<Q&>(p);
+    Hold h = {static_cast<Q&>(p), 1};
+    Q* n = new Q(static_cast<Q&>(p));
+    if (of_q(f) != 431 || of_q(h.q) != 431 || h.n != 1 || of_q(*n) != 431) return 52;
+    delete n;
+    T t;
+    static_cast<R&>(t).q = 9;
+    if (of_p(static_cast<R&>(t)) != 9 || of_p(static_cast<L&>(t)) != 1 || of_p((const R&)t) != 9) return 53;
+    P g = static_cast<R&>(t);
+    P i = static_cast<L&&>(t);
+    R& r = t;
+    T j = static_cast<T&>(r);
+    if (g.q != 9 || i.q != 1 || j.z != 6 || j.r != 5 || static_cast<R&>(j).q != 9) return 54;
+    Der o;
+    Base& bo = o;
+    if (of_der(static_cast<Der&>(bo)) != 201 || of_der(static_cast<Der&&>(bo)) != 210) return 55;
+    Der u = static_cast<Der&>(bo);
+    Der v;
+    v = static_cast<Der&>(bo);
+    if (of_der(back(bo)) != 201 || u.copies != 1 || v.w != 20) return 56;
+    N y;
+    y.v = 5;
+    if (y.copy().v != 5 || y.plus(3).v != 8 || y.v != 5) return 57;
+    return 42;
+}

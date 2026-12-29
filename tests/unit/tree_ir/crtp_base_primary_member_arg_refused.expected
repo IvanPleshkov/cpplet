@@ -70,8 +70,9 @@
         (Return
           (UnaryOp AddrOf
             (UnaryOp Deref
-              (LValueToRValue
-                (VarRef this))))))))
+              (Convert
+                (LValueToRValue
+                  (VarRef this)))))))))
   (Function view_iface<used<int>::value_type>::first
     (Returns (Int int))
     (Param this (Pointer (Struct view_iface<used<int>::value_type>)))

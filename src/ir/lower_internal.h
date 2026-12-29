@@ -5709,8 +5709,9 @@ private:
     IrNodePtr temporary_of_reference_cast(const Node& n, const IrNode& operand, TypePtr ref_type);
     // What the cast `n` to `ref_type` names where `ref`, the bound operand, is an
     // object of another type: `*reinterpret_cast<T*>(&x)`. Null for a conversion
-    // to a base or a derived class, and where the types are the same.
-    IrNodePtr object_of_another_type(IrNodePtr& ref, TypePtr ref_type, const Node& n);
+    // to a base or a derived class, and where the types are the same. With `derived` only
+    // for one to a derived class: `*static_cast<D*>(&b)`.
+    IrNodePtr object_of_another_type(IrNodePtr& ref, TypePtr ref_type, const Node& n, bool derived);
 
     // #1488 — the SOURCE side of a class-to-class initialisation: a
     // conversion function of `arg`'s class whose return type IS
