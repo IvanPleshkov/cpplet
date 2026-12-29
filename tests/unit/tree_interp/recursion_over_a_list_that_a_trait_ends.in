@@ -1,0 +1,51 @@
+// The arm that `if constexpr` leaves out asks for no instances ([stmt.if]/2): `count<Tail<List<>>::type>()` has no end.
+template <class... T> struct List {};
+template <class L> struct Tail;
+template <class H, class... R> struct Tail<List<H, R...>> { using type = List<R...>; using head = H; };
+
+template <class L> constexpr int count() {
+    if constexpr (__is_same(L, List<>)) return 0;
+    else return 1 + count<typename Tail<L>::type>();
+}
+template <class L, class R> constexpr bool same_v = __is_same(L, R);
+template <class L> int sum() {
+    if constexpr (!same_v<L, List<>>) return sizeof(typename Tail<L>::head) + sum<typename Tail<L>::type>();
+    return 0;
+}
+template <class T, class L> constexpr int index() {
+    if constexpr (__is_same(L, List<>)) return -100;
+    else if constexpr (__is_same(typename Tail<L>::head, T)) return 0;
+    else return 1 + index<T, typename Tail<L>::type>();
+}
+template <class T> struct Pointee { using type = void; };
+template <class T> struct Pointee<T*> { using type = T; };
+template <class T> int depth() {
+    if constexpr (__is_same(typename Pointee<T>::type, void)) return 0;
+    else return 1 + depth<typename Pointee<T>::type>();
+}
+
+// Not known before the base of `Derived<int>` is made: such a condition waits.
+template <class T> T& make();
+template <class...> using void_of = void;
+template <class T, class = void> constexpr bool sized = false;
+template <class T> constexpr bool sized<T, void_of<decltype(make<T>().size())>> = true;
+template <class T> struct Plain { T x; };
+template <class T> struct Sized { T x; int size() const { return x; } };
+template <class T> struct Derived : Plain<T> {};
+template <class T> struct Counted : Sized<T> {};
+template <class T> int measure(T) {
+    if constexpr (sized<Counted<T>>) {
+        if constexpr (!sized<Derived<T>>) return Counted<T>{{3}}.size();
+        else return 2;
+    }
+    return 1;
+}
+
+int main() {
+    if (count<List<int, char, long long>>() != 3 || count<List<>>() != 0) return 50;
+    if (sum<List<int, char, short>>() != 7) return 51;
+    if (index<char, List<int, char>>() != 1 || index<long, List<int, char>>() != -98) return 52;
+    if (depth<int***>() != 3) return 53;
+    if (measure(1) != 3) return 54;
+    return 42;
+}

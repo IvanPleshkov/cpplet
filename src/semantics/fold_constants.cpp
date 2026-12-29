@@ -8333,6 +8333,48 @@ const Scope* scope_of_locals_in(const Node& n, const Scope* scope) {
     return scope;
 }
 
+// Does the text of the template `d`, and of each template it names, tell its value or its base by a builtin trait
+// (`builtin`), as the text of `is_same_v` does? One with a specialization may choose it by the members of a class that
+// is still to be made: `template <class T> constexpr bool sized<T, void_t<decltype(declval<T&>().size())>> = true;`.
+bool compares_types(const Declaration* d, const SymbolTable& st, bool& builtin, int depth = 0);
+bool compares_types(const Node& n, const Declaration& in, const SymbolTable& st, bool& builtin, int depth) {
+    switch (n.kind) {
+        case NodeKind::FuncDef: case NodeKind::FuncDecl: return true;   // no value of a trait
+        case NodeKind::RequiresExpr: case NodeKind::DecltypeExpr: case NodeKind::MemberAccess: return false;
+        case NodeKind::CallExpr: {
+            const Node* const callee = n.children.empty() ? nullptr : n.children[0].get();
+            if (!callee || callee->kind != NodeKind::NameRef || callee->text.rfind("__is_", 0) != 0) return false;
+            builtin = true;
+            break;
+        }
+        case NodeKind::TemplateId: {
+            const Node* const head = n.children.empty() ? nullptr : n.children[0].get();
+            const Declaration* named = head && head->kind == NodeKind::NameRef ? head->resolved_decl : nullptr;
+            for (const Scope* s = in.owning_scope; !named && head && head->kind == NodeKind::NameRef && s; s = s->parent)
+                if (const auto* found = s->find_direct(head->text)) named = found->size() == 1 ? found->front() : nullptr;
+            if (!compares_types(named, st, builtin, depth + 1)) return false;
+            break;
+        }
+        default: break;
+    }
+    return std::all_of(n.children.begin(), n.children.end(),
+                       [&](const NodePtr& c) { return !c || compares_types(*c, in, st, builtin, depth); });
+}
+bool compares_types(const Declaration* d, const SymbolTable& st, bool& builtin, int depth) {
+    return d && d->is_template && depth < 6 && d->template_decl_node && !d->template_decl_node->children.empty()
+        && st.specializations_of(d).empty()
+        && compares_types(*d->template_decl_node->children.back(), *d, st, builtin, depth);
+}
+
+// The value of the requirement `n` in an instance that is new, where every name in it has its type already.
+bool requirement_so_far(const Node& n, SymbolTable& st, const Scope* scope, bool& taken) {
+    if (tree_has_dependent_name_ref(n) || concept_arg_is_dependent(n, st)) return false;
+    const ConstraintResult result = evaluate_constraint(n, {}, {}, st, scope);
+    if (result.undecided || result.ill_formed) return false;
+    taken = result.satisfied;
+    return true;
+}
+
 // #876 — `if constexpr (C<T>)`, where the condition is a CONCEPT-ID
 // rather than an integral constant expression. `try_fold_constant`
 // only knows literals and arithmetic, so such a condition never
@@ -8447,10 +8489,25 @@ bool constraint_condition_verdict(const Node& n, SymbolTable& st,
             if (value) taken = *value;
             return value.has_value();
         }
+        // `__is_same(L, List<>)`, `is_same_v<L, List<>>`: later folds decide, but the other arm must not ask for its
+        // instances till then, `count<typename Tail<L>::type>()` for one.
+        case NodeKind::CallExpr: {
+            const Node* const callee = n.children.empty() ? nullptr : n.children[0].get();
+            if (!g_if_constexpr_so_far || !callee || callee->kind != NodeKind::NameRef || callee->text.rfind("__is_", 0) != 0)
+                return false;
+            return requirement_so_far(n, st, scope, taken);
+        }
         case NodeKind::TemplateId:
             if (tree_has_dependent_name_ref(n)
                 || concept_arg_is_dependent(n, st)) return false;
-            return evaluate_concept_id_to_bool(n, st, scope, taken);
+            if (evaluate_concept_id_to_bool(n, st, scope, taken)) return true;
+            if (g_if_constexpr_so_far && !n.children.empty()) {
+                const Node* const head = n.children[0]->kind == NodeKind::QualifiedName ? n.children[0]->children.back().get() : n.children[0].get();
+                bool builtin = false;
+                return head && head->kind == NodeKind::NameRef && compares_types(head->resolved_decl, st, builtin) && builtin
+                    && requirement_so_far(n, st, scope, taken);
+            }
+            return false;
         default:
             return false;
     }
