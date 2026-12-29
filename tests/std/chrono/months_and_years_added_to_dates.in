@@ -1,0 +1,51 @@
+// [time.cal]: `+=` and `-=` with months and years; every form of a date takes them on either side and keeps its
+// form; the last day of a month becomes a date.
+#include <chrono>
+#include <type_traits>
+#include <utility>
+using namespace std::chrono;
+using namespace std::literals;
+
+template <class D> constexpr bool is(const D& d, int y, unsigned m, unsigned n) { return year_month_day{d} == year_month_day{year{y}, month{m}, day{n}}; }
+
+int main() {
+    year_month_day d = 2024y / February / last;
+    if (!is(d, 2024, 2, 29)) return 50;
+    d += months{1};
+    if (!is(d, 2024, 3, 29)) return 51;
+    d -= months{14};
+    if (!is(d, 2023, 1, 29)) return 52;
+    d += years{3};
+    d -= years{1};
+    if (!is(d, 2025, 1, 29)) return 53;
+    d += months{1};
+    if (!is(d, 2025, 2, 29) || d.ok()) return 54;
+    d = d.year() / d.month() / last;
+    if (!is(d, 2025, 2, 28)) return 55;
+
+    constexpr year_month_day_last e = 2023y / November / last;
+    static_assert(std::is_same_v<decltype(e + months{3}), year_month_day_last>);
+    static_assert(std::is_same_v<decltype(years{1} + e), year_month_day_last>);
+    static_assert(std::is_nothrow_constructible_v<year_month_day, year_month_day_last>);
+    static_assert(is(e + months{3}, 2024, 2, 29) && is(months{3} + e, 2024, 2, 29));
+    if (!is(e - months{9}, 2023, 2, 28) || !is(years{1} + e, 2024, 11, 30) || !is(e - years{2}, 2021, 11, 30)) return 56;
+
+    const year_month_weekday w = 2024y / December / Friday[2];
+    static_assert(std::is_same_v<decltype(w + months{3}), year_month_weekday>);
+    if (!is(w, 2024, 12, 13) || !is(w + months{2}, 2025, 2, 14) || !is(months{1} + w, 2025, 1, 10)) return 57;
+    if (!is(w - years{1}, 2023, 12, 8) || !is(years{4} + w, 2028, 12, 8) || !is(w - months{12}, 2023, 12, 8)) return 58;
+
+    const year_month_weekday_last l = 2024y / January / Monday[last];
+    static_assert(std::is_same_v<decltype(l - years{1}), year_month_weekday_last>);
+    if (!is(l + months{1}, 2024, 2, 26) || !is(l - months{1}, 2023, 12, 25)) return 59;
+    if (!is(l + years{1}, 2025, 1, 27) || !is(l - years{1}, 2023, 1, 30)) return 60;
+
+    int sum = 0;
+    for (year_month_day pay = 2024y / January / 31; pay < 2024y / July / 1; pay += months{1})
+        sum += int(unsigned((pay.ok() ? pay : year_month_day{pay.year() / pay.month() / last}).day()));
+    if (sum != 31 + 29 + 31 + 30 + 31 + 30) return 61;
+    if ((-seconds(4)).count() != -4) return 62;
+    const duration<double> none{0.0};
+    if (!(1.0 / (-none).count() < 0)) return 63;
+    return 42;
+}

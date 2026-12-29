@@ -117,7 +117,7 @@ public:
 
     constexpr Rep count() const { return rep_; }
     constexpr duration operator+() const { return *this; }
-    constexpr duration operator-() const { return duration(0 - rep_); }
+    constexpr duration operator-() const { return duration(-rep_); }
     constexpr duration& operator++() { ++rep_; return *this; }
     constexpr duration operator++(int) { return duration(rep_++); }
     constexpr duration& operator--() { --rep_; return *this; }
@@ -1125,6 +1125,8 @@ public:
     friend constexpr auto operator<=>(const year_month&, const year_month&) noexcept = default;
 };
 
+class year_month_day_last;
+
 // https://en.cppreference.com/w/cpp/chrono/year_month_day
 class year_month_day {
     // `chrono::` throughout, as in `year_month`.
@@ -1136,6 +1138,7 @@ public:
     // Both paren-init `(y, m, d)` and curly-init `{y, m, d}` dispatch
     // this ctor (CB-158 fixed the paren-init param-type shadowing).
     constexpr year_month_day(const chrono::year& y, const chrono::month& m, const chrono::day& d) noexcept : y_(y), m_(m), d_(d) {}
+    constexpr year_month_day(const year_month_day_last& ymdl) noexcept;
     constexpr year_month_day(const sys_days& sd) noexcept {
         int z = sd.time_since_epoch().count();
         __civil_from_days r = __civil_from_days_fn(z);
@@ -1149,6 +1152,22 @@ public:
         y_ = chrono::year(r.y);
         m_ = chrono::month(r.m);
         d_ = chrono::day(r.d);
+    }
+    constexpr year_month_day& operator+=(const months& dm) noexcept {
+        year_month ym(y_, m_);
+        ym += dm;
+        y_ = ym.year();
+        m_ = ym.month();
+        return *this;
+    }
+    constexpr year_month_day& operator-=(const months& dm) noexcept { return *this += months(-dm.count()); }
+    constexpr year_month_day& operator+=(const years& dy) noexcept {
+        y_ += dy;
+        return *this;
+    }
+    constexpr year_month_day& operator-=(const years& dy) noexcept {
+        y_ -= dy;
+        return *this;
     }
     constexpr chrono::year year() const noexcept { return y_; }
     constexpr chrono::month month() const noexcept { return m_; }
@@ -1231,6 +1250,7 @@ public:
     friend constexpr bool operator==(const year_month_day_last&, const year_month_day_last&) noexcept = default;
     friend constexpr auto operator<=>(const year_month_day_last&, const year_month_day_last&) noexcept = default;
 };
+constexpr year_month_day::year_month_day(const year_month_day_last& ymdl) noexcept : y_(ymdl.year()), m_(ymdl.month()), d_(ymdl.day()) {}
 
 // https://en.cppreference.com/w/cpp/chrono/year_month_weekday
 class year_month_weekday {
@@ -1463,6 +1483,45 @@ constexpr year_month_day operator+(years dy, year_month_day ymd) noexcept { retu
 constexpr year_month_day operator-(year_month_day ymd, years dy) noexcept {
     return year_month_day{ymd.year() - dy, ymd.month(), ymd.day()};
 }
+
+constexpr year_month_day_last operator+(const year_month_day_last& d, const months& dm) noexcept {
+    auto sum = d;
+    return sum += dm;
+}
+constexpr year_month_day_last operator+(const months& dm, const year_month_day_last& d) noexcept { return d + dm; }
+constexpr year_month_day_last operator-(const year_month_day_last& d, const months& dm) noexcept { return d + -dm; }
+constexpr year_month_day_last operator+(const year_month_day_last& d, const years& dy) noexcept {
+    auto sum = d;
+    return sum += dy;
+}
+constexpr year_month_day_last operator+(const years& dy, const year_month_day_last& d) noexcept { return d + dy; }
+constexpr year_month_day_last operator-(const year_month_day_last& d, const years& dy) noexcept { return d + -dy; }
+
+constexpr year_month_weekday operator+(const year_month_weekday& d, const months& dm) noexcept {
+    auto sum = d;
+    return sum += dm;
+}
+constexpr year_month_weekday operator+(const months& dm, const year_month_weekday& d) noexcept { return d + dm; }
+constexpr year_month_weekday operator-(const year_month_weekday& d, const months& dm) noexcept { return d + -dm; }
+constexpr year_month_weekday operator+(const year_month_weekday& d, const years& dy) noexcept {
+    auto sum = d;
+    return sum += dy;
+}
+constexpr year_month_weekday operator+(const years& dy, const year_month_weekday& d) noexcept { return d + dy; }
+constexpr year_month_weekday operator-(const year_month_weekday& d, const years& dy) noexcept { return d + -dy; }
+
+constexpr year_month_weekday_last operator+(const year_month_weekday_last& d, const months& dm) noexcept {
+    auto sum = d;
+    return sum += dm;
+}
+constexpr year_month_weekday_last operator+(const months& dm, const year_month_weekday_last& d) noexcept { return d + dm; }
+constexpr year_month_weekday_last operator-(const year_month_weekday_last& d, const months& dm) noexcept { return d + -dm; }
+constexpr year_month_weekday_last operator+(const year_month_weekday_last& d, const years& dy) noexcept {
+    auto sum = d;
+    return sum += dy;
+}
+constexpr year_month_weekday_last operator+(const years& dy, const year_month_weekday_last& d) noexcept { return d + dy; }
+constexpr year_month_weekday_last operator-(const year_month_weekday_last& d, const years& dy) noexcept { return d + -dy; }
 
 // https://en.cppreference.com/w/cpp/chrono/time_point/floor
 // Round time_point to nearest ToDuration boundary.
