@@ -1,0 +1,78 @@
+// A requires-clause that calls `lim()` or `A::lim()` of a class that is not global was read where the function is
+// called: the name found nothing there, and every type met the clause, silently.
+namespace n {
+    struct A {
+        static constexpr unsigned lim() { return 4; }
+        int k = 0;
+        A() = default;
+        template <class T> requires (sizeof(T) == lim()) A(T) : k(1) {}
+        A(double) : k(2) {}
+        template <class T> requires (sizeof(T) <= lim()) int f(T) { return 1; }
+        int f(...) { return 2; }
+        template <class T> requires (sizeof(T) <= A::lim()) int g(T) { return 1; }
+        template <class T> requires (sizeof(T) > A::lim()) int g(T) { return 2; }
+        struct In {
+            static constexpr unsigned lim() { return 1; }
+            template <class T> requires (sizeof(T) <= lim()) static int f(T) { return 1; }
+            template <class T> static int f(T) { return 2; }
+        };
+    };
+    struct Heir : A {
+        template <class T> requires (sizeof(T) <= lim()) int h(T) { return 1; }
+        int h(...) { return 2; }
+    };
+    template <class T> requires (sizeof(T) <= A::lim()) int free(T) { return 1; }
+    int free(...) { return 2; }
+    namespace {
+        struct Own {
+            static constexpr bool small(unsigned long s) { return s < 5; }
+            template <class T> requires (small(sizeof(T))) static int f(T) { return 1; }
+            static int f(...) { return 2; }
+        };
+    }
+}
+namespace n {
+    template <class V> struct Box {
+        static constexpr int columns() { return sizeof(V); }
+        template <class T> requires (columns() == sizeof(T)) static int ask(T) { return 1; }
+        template <class T> static int ask(T) { return 2; }
+        template <class U> struct Cell {
+            static constexpr int wide() { return sizeof(U); }
+            template <class T> requires (wide() == sizeof(T)) static int ask(T) { return 1; }
+            template <class T> static int ask(T) { return 2; }
+        };
+    };
+}
+struct A {   // another one
+    static constexpr unsigned lim() { return 16; }
+};
+template <class C, class T> concept Takes = requires(C c, T t) { c.f(t); };
+template <class C> struct Outer {
+    struct Row {
+        static constexpr int width() { return sizeof(C); }
+        template <class T> requires (sizeof(T) == width()) int f(T) { return 1; }
+        template <class T> int f(T) { return 2; }
+    };
+};
+
+int main() {
+    n::A a;
+    if (a.f(1) != 1 || a.f(1.0) != 2) return 50;
+    if (a.g(1) != 1 || a.g(1.0) != 2) return 51;
+    if (n::A(1).k != 1 || n::A(1.0).k != 2) return 52;
+    if (n::A::In::f('c') != 1 || n::A::In::f(1) != 2) return 53;
+    n::Heir h;
+    if (h.h(1) != 1 || h.h(1.0) != 2) return 54;
+    if (n::free(1) != 1 || n::free(1.0) != 2) return 55;
+    if (n::Own::f(1) != 1 || n::Own::f(1.0) != 2) return 56;
+    Outer<int>::Row r;
+    if (r.f(1) != 1 || r.f(1.0) != 2) return 57;
+    struct Local {
+        static constexpr int limit() { return 4; }
+        int f(int k) { return k + limit(); }
+    };
+    if (!Takes<Local, int> || Local().f(1) != 5) return 58;
+    if (n::Box<int>::ask(1) != 1 || n::Box<int>::ask('c') != 2) return 59;
+    if (n::Box<int>::Cell<char>::ask(1) != 2 || n::Box<int>::Cell<char>::ask('c') != 1) return 60;
+    return 42;
+}

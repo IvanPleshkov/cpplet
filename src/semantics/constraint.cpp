@@ -5863,12 +5863,55 @@ const Scope* class_of_called_static(const Node& e, const Scope* in, SymbolTable&
     }
     return nullptr;
 }
+// Puts the names of what is around `d` before the path `path_node`, `::n::Outer`; false when that is a function.
+bool name_from_the_root(Node& path_node, const Declaration& d, const Node& at) {
+    std::vector<NodePtr> around;
+    const Scope* s = d.owning_scope;
+    for (; s && s->kind != ScopeKind::Global; s = s->parent) {
+        if (s->kind == ScopeKind::TemplateParams || (s->kind == ScopeKind::Namespace && s->is_unnamed_namespace)) continue;
+        if (s->kind == ScopeKind::Class && s->owning_decl) {
+            around.push_back(named_class(*s->owning_decl, at));
+            continue;
+        }
+        if (s->kind != ScopeKind::Namespace || s->name.empty()) return false;
+        NodePtr name = std::make_unique<Node>();
+        name->kind = NodeKind::NameRef;
+        name->start_loc = at.start_loc;
+        name->end_loc = at.end_loc;
+        name->tu_index = at.tu_index;
+        name->text = s->name;
+        around.push_back(std::move(name));
+    }
+    if (!s) return false;
+    path_node.is_global_qualified = true;
+    for (NodePtr& name : around) path_node.children.insert(path_node.children.begin(), std::move(name));
+    return true;
+}
+// `Limits::size()` in a namespace: the class or namespace, not a global one, that the name of a called function begins with.
+const Declaration* head_of_called_path(const Node& e, const Scope* in, SymbolTable& st) {
+    const Node* path = e.kind == NodeKind::CallExpr && !e.children.empty() ? e.children[0].get() : nullptr;
+    if (path && path->kind == NodeKind::TemplateId && !path->children.empty()) path = path->children[0].get();
+    if (!path || path->kind != NodeKind::QualifiedName || path->is_global_qualified || path->children.size() < 2
+        || !path->children[0] || path->children[0]->kind != NodeKind::NameRef || path->children[0]->is_dependent) return nullptr;
+    LookupRequest request;
+    request.path = {path->children[0]->text};
+    request.from_scope = const_cast<Scope*>(in);
+    request.kind = LookupKind::Ordinary;
+    const LookupResult found = lookup(st, request);
+    const Declaration* const d = !found.is_ambiguous && found.candidates.size() == 1 ? found.candidates[0] : nullptr;
+    if (!d || d->is_template || !d->owning_scope || d->owning_scope->kind == ScopeKind::Global || d->name != path->children[0]->text
+        || (d->kind != DeclKind::Namespace
+            && !(d->kind == DeclKind::Type && d->ast_node && d->ast_node->kind == NodeKind::ClassDecl))) return nullptr;
+    Node trial;
+    return name_from_the_root(trial, *d, e) ? d : nullptr;
+}
 bool calls_own_static(const Node& e, const Scope* in, SymbolTable& st) {
     return e.kind != NodeKind::RequiresExpr
-        && (class_of_called_static(e, in, st) || std::any_of(e.children.begin(), e.children.end(),
-                                                         [&](const NodePtr& c) { return c && calls_own_static(*c, in, st); }));
+        && (class_of_called_static(e, in, st) || head_of_called_path(e, in, st)
+            || std::any_of(e.children.begin(), e.children.end(),
+                           [&](const NodePtr& c) { return c && calls_own_static(*c, in, st); }));
 }
-// `S::limit()` for each such call: an expression is evaluated where the member is asked for, and there `limit` is no name.
+// `::n::S::limit()` for each such call: an expression is evaluated where the member is asked for, and there `limit` is no name.
 void qualify_own_statics(Node& e, const Scope* in, SymbolTable& st) {
     if (e.kind == NodeKind::RequiresExpr) return;
     if (const Scope* const cls = class_of_called_static(e, in, st)) {
@@ -5881,7 +5924,12 @@ void qualify_own_statics(Node& e, const Scope* in, SymbolTable& st) {
         path->tu_index = name->tu_index;
         path->children.push_back(named_class(*cls->owning_decl, *name));
         path->children.push_back(std::move(name));
+        if (path->children[0]->kind == NodeKind::NameRef)   // no id, that is resolved
+            name_from_the_root(*path, *cls->owning_decl, *path->children.back());
         name = std::move(path);
+    } else if (const Declaration* const head = head_of_called_path(e, in, st)) {
+        Node& path = e.children[0]->kind == NodeKind::TemplateId ? *e.children[0]->children[0] : *e.children[0];
+        name_from_the_root(path, *head, *path.children[0]);
     }
     for (const auto& c : e.children)
         if (c) qualify_own_statics(*c, in, st);
