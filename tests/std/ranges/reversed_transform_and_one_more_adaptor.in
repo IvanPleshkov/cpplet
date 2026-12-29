@@ -1,0 +1,26 @@
+// `v | transform(f) | reverse | drop(1)`: "cannot determine the value of this concept-id", `assignable_from` for a
+// `reverse_iterator` over the iterator of a `transform_view`.
+#include <iterator>
+#include <ranges>
+#include <vector>
+
+template <class R> int read(R&& r) { int n = 0; for (int x : r) n = n * 10 + x; return n; }
+
+// A view that keeps a lambda with a capture, given back by a function.
+struct Holder {
+    std::vector<int> v{3, 1, 2};
+    auto big(int n) { return v | std::views::filter([n](int x) { return x > n; }) | std::views::transform([n](int x) { return x - n; }); }
+};
+
+int main() {
+    std::vector<int> v{1, 2, 3, 4, 5};
+    const auto twice = [](int x) { return x + 1; };
+    if (read(v | std::views::transform(twice) | std::views::reverse | std::views::drop(1)) != 5432) return 50;
+    if (read(v | std::views::reverse | std::views::transform(twice) | std::views::reverse | std::views::drop(3)) != 56) return 51;
+    auto r = v | std::views::transform(twice) | std::views::reverse;
+    using I = decltype(r.begin());
+    static_assert(std::assignable_from<I&, I> && std::copyable<I> && std::sized_sentinel_for<I, I>);
+    Holder h;
+    if (read(h.big(1)) != 21) return 52;
+    return 42;
+}

@@ -1,0 +1,44 @@
+// The type of `l = r` is known although the class of a member declares a template that assigns nothing:
+// `template <bool> friend class sentinel;` in the iterator of a view left `assignable_from<I&, I>` without a value.
+template <class T> T&& declval();
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <class A, class B> concept Same = same<A, B>;
+template <class L, class R> concept Assigns = requires(L l, R&& r) { { l = static_cast<R&&>(r) } -> Same<L>; };
+
+template <bool C> struct Iter {
+    int k;
+    template <bool> friend class sentinel;
+    template <class U> int get(U) const { return k; }
+    template <class U> struct rebind { U u; };
+    template <class U> friend bool operator==(Iter, U) { return false; }
+};
+template <class I> struct Reverse {
+    I at;
+    template <class U> requires (!same<U, I>) Reverse& operator=(const Reverse<U>& o) { at.k = o.at.k + 1; return *this; }
+};
+using A = Reverse<Iter<false>>;
+using B = Reverse<Iter<true>>;
+static_assert(Assigns<A&, A> && Assigns<A&, const A&> && Assigns<A&, B>);
+static_assert(same<decltype(declval<A&>() = declval<A>()), A&>);
+// A member of a class with a template of `operator=`: its own two assign an object of the class.
+struct P { int k; };
+struct Holder { Reverse<P> r; const char* s; };
+template <class T> struct Outer { struct It { T cur; int* f; }; };
+using N = Outer<Reverse<P>>::It;
+static_assert(Assigns<Holder&, Holder> && Assigns<Holder&, const Holder&> && !Assigns<const Holder&, Holder>);
+static_assert(Assigns<N&, N> && Assigns<Reverse<N>&, Reverse<N>> && Assigns<Reverse<N>&, const Reverse<N>&>);
+
+int main() {
+    A a{{4}}, c{{1}};
+    B b{{5}};
+    c = a;
+    if (c.at.k != 4) return 50;
+    c = b;
+    if (c.at.k != 6) return 51;
+    int f = 0;
+    Reverse<N> x{{{{3}}, &f}}, y{{{{9}}, nullptr}};
+    x = y;
+    if (x.at.cur.at.k != 9 || x.at.f) return 52;
+    return 42;
+}

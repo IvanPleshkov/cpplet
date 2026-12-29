@@ -1298,6 +1298,10 @@ struct CopyabilityState {
     // deleted for a friend too, and `deleted_or_inaccessible` asks for the
     // access of the one that is selected.
     bool assignment_proof_known = true;
+    // The same for the answer "it can be assigned" alone, also where a subobject has member templates: they do not
+    // take the place of its own two operators (`assigned_by_non_template`). An assignment that is deleted is left
+    // unproven there, as before: a view of std/ranges keeps a lambda with captures and no copyable box of it.
+    bool usable_assignment_proof_known = true;
     bool has_member_templates = false;
     std::vector<std::vector<CopyOperationState>> operations = std::vector<std::vector<CopyOperationState>>(5);
     bool known = true;
@@ -1420,6 +1424,15 @@ static bool taken_by_non_template(const CopyabilityState& s, bool assign, unsign
     for (const CopyOperationState& op : s.operations[copy])
         if (op.viable && (op.by_value || (chosen && !chosen->by_rvalue_reference && op.parameter_cv == 1u))) return true;
     return false;
+}
+// Is an object of the class, no const and no volatile one, always assigned by a function that is no template?
+// `C&&` takes an xvalue and `const C&` a const lvalue exactly, and a template that does the same is worse
+// ([over.match.best.general]/2.6): `reverse_iterator` has `operator=(const reverse_iterator<U>&)` beside its own two.
+static bool assigned_by_non_template(const CopyabilityState& s) {
+    const std::vector<CopyOperationState>& copies = s.operations[static_cast<std::size_t>(CopyOperation::CopyAssign)];
+    return taken_by_non_template(s, true, 0, nullptr)
+        && std::any_of(copies.begin(), copies.end(), [](const CopyOperationState& op) {
+               return op.viable && !op.by_value && op.parameter_cv == 1u; });
 }
 // The template, or null where a function that is no template is chosen.
 static std::optional<MovingTemplate> moving_template_of(const Declaration& cls, const CopyabilityState& s, bool assign,
@@ -1551,7 +1564,7 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
         if (fn->keyword_id == KeywordId::Const
             || fn->is_volatile_method || fn->punct_id == PunctuatorId::Amp
             || fn->punct_id == PunctuatorId::LogicalAnd)
-            result.assignment_proof_known = false;
+            result.assignment_proof_known = result.usable_assignment_proof_known = false;
         // A trailing requires-clause the class makes false takes the
         // member out of overload resolution ([over.match.viable]/3), so it
         // is never the selected candidate: `operator=(const C&) requires P`
@@ -1566,7 +1579,7 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
         bool constraint_true = false;
         for (const auto& part : fn->children) {
             if (!part || part->kind != NodeKind::RequiresClause) continue;
-            result.assignment_proof_known = false;
+            result.assignment_proof_known = result.usable_assignment_proof_known = false;
             if (part->children.empty() || !part->children[0]) continue;
             const ConstraintResult cr = evaluate_constraint(*part->children[0], {}, {}, st, scope);
             if (!cr.satisfied && !cr.undecided) constraint_false = true;
@@ -1673,6 +1686,8 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
         result.pending |= sub.pending;
         result.default_ctor_trivial &= sub.default_ctor_trivial;
         result.assignment_proof_known &= sub.assignment_proof_known && !sub.has_member_templates;
+        result.usable_assignment_proof_known &= sub.usable_assignment_proof_known
+            && (!sub.has_member_templates || (!member_cv && assigned_by_non_template(sub)));
         // Subobject templates may supply an assignment absent from this
         // special-member-only model (e.g. a volatile object's operator=).
         const auto accessible = [&](const CopyOperationState& op) {
@@ -8196,10 +8211,12 @@ ImplicitAssignmentSignatures implicit_assignment_signatures(const Declaration* c
     result.copy_present = !copy.declared;
     result.copy_const = (copy.parameter_cv & 1u) != 0;
     result.move_suppressed = suppress_move;
-    if (!state.assignment_proof_known) return result;   // the shape alone (#2839)
+    const auto& move = state.operations[index(CopyOperation::MoveAssign)].front();
+    if (!state.assignment_proof_known
+        && !(state.usable_assignment_proof_known && copy.eligible && (suppress_move || move.eligible)))
+        return result;   // the shape alone (#2839)
     result.known = true;
     result.copy_deleted = !copy.eligible;
-    const auto& move = state.operations[index(CopyOperation::MoveAssign)].front();
     result.move_present = !suppress_move && move.eligible;
     return result;
 }
