@@ -1,0 +1,48 @@
+// [func.wrap.copy]: a callable of any class with the signature of the wrapper, copied with it.
+#include <functional>
+#include <initializer_list>
+#include <string>
+#include <utility>
+int alive = 0;
+struct Counter {
+    int n;
+    explicit Counter(int n) : n(n) { ++alive; }
+    Counter(std::initializer_list<int> l, int more) : n(int(l.size()) + more) { ++alive; }
+    Counter(const Counter& c) : n(c.n) { ++alive; }
+    ~Counter() { --alive; }
+    int operator()(int step) { return n += step; }
+};
+struct S { int v; int get(int a) const { return v + a; } };
+int twice(int x) { return 2 * x; }
+int main() {
+    {
+        std::copyable_function<int(int)> f = Counter(1), g = f;
+        if (alive != 2 || f(1) != 2 || f(1) != 3 || g(1) != 2) return 50;
+        g = f;
+        if (alive != 2 || g(1) != 4 || f(1) != 4) return 51;
+        std::copyable_function<int(int)> m = std::move(f);
+        if (f || !m || m(1) != 5 || alive != 2) return 52;
+        swap(f, m);
+        if (m != nullptr || f == nullptr || f(0) != 5) return 53;
+        f = nullptr;
+        if (f || alive != 1) return 54;
+        f = twice;
+        if (f(21) != 42 || std::copyable_function<int(int)>(f)(4) != 8) return 55;
+        std::copyable_function<int(int)> made(std::in_place_type<Counter>, 7), list(std::in_place_type<Counter>, {1, 2, 3}, 4);
+        if (made(1) != 8 || list(1) != 8) return 56;
+        f = f;
+        f = std::move(made);
+        if (f(1) != 9) return 57;
+    }
+    if (alive != 0) return 58;
+    std::copyable_function<int(const S&, int) const> member = &S::get;
+    if (member(S{40}, 2) != 42) return 59;
+    int (*null)(int) = nullptr;
+    if (std::copyable_function<int(int)>(null)) return 60;
+    std::copyable_function<int(int) const> none;
+    if (std::copyable_function<int(int)>(none)) return 61;
+    std::string s = "ab";
+    std::copyable_function<std::string(std::string)> join = [s](std::string t) { return s + t; };
+    auto other = join;
+    return other("c") == "abc" && join("d") == "abd" ? 42 : 62;
+}

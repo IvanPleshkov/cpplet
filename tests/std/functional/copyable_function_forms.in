@@ -1,0 +1,28 @@
+// [func.wrap.copy.class]: const, & and && of the signature are those of the call operator, noexcept is asked of the target.
+#include <functional>
+#include <memory>
+#include <type_traits>
+struct Which {
+    int operator()() & { return 1; }
+    int operator()() const& { return 2; }
+    int operator()() && { return 3; }
+    int operator()() const&& { return 4; }
+};
+template<class F> using F_ = std::copyable_function<F>;
+int main() {
+    F_<int()> plain = Which(); F_<int() const> c = Which(); F_<int() &> l = Which(); F_<int() const&> cl = Which(); F_<int() &&> r = Which(); F_<int() const&&> cr = Which();
+    if (plain() != 1 || c() != 2 || l() != 1 || cl() != 2 || std::move(r)() != 3 || std::move(cr)() != 4) return 50;
+    auto quiet = []() noexcept { return 5; };
+    auto loud = [] { return 6; };
+    F_<int() noexcept> n = quiet; F_<int() const noexcept> cn = quiet;
+    if (n() != 5 || cn() != 5) return 51;
+    static_assert(noexcept(n()) && !noexcept(plain()));
+    static_assert(!std::is_constructible_v<F_<int() noexcept>, decltype(loud)> && std::is_constructible_v<F_<int()>, decltype(quiet)>);
+    static_assert(std::is_invocable_v<F_<int()>&> && !std::is_invocable_v<const F_<int()>&> && std::is_invocable_v<const F_<int() const>&>);
+    static_assert(std::is_invocable_v<F_<int() &>&> && !std::is_invocable_v<F_<int() &>> && !std::is_invocable_v<F_<int() &&>&>);
+    static_assert(std::is_copy_constructible_v<F_<int()>> && std::is_nothrow_move_constructible_v<F_<int()>> && std::is_copy_assignable_v<F_<int()>>);
+    static_assert(!std::is_constructible_v<F_<int()>, int> && !std::is_constructible_v<F_<int(int)>, decltype(loud)>);
+    // A move_only_function takes one.
+    std::move_only_function<int()> m = plain;
+    return m() == 1 && plain() == 1 ? 42 : 52;
+}

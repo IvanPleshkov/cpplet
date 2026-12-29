@@ -188,10 +188,12 @@ class __move_only_target {
 public:
     virtual ~__move_only_target() {}
     virtual R call(Args&&... args) noexcept(Noexcept) = 0;
+    virtual __move_only_target* copy() const { return nullptr; }   // of a copyable_function only
 };
 // `Invoked` is `T` with the qualifiers of the signature, a reference.
 template<class T, class Invoked, class R, bool Noexcept, class... Args>
 class __move_only_holder : public __move_only_target<R, Noexcept, Args...> {
+protected:
     T f_;
 public:
     template<class... A> explicit __move_only_holder(in_place_t, A&&... args) : f_(static_cast<A&&>(args)...) {}
@@ -720,25 +722,77 @@ template<auto f, class T>
 function_ref(nontype_t<f>, T&&) -> function_ref<typename __bound_signature<decltype(f), T>::type>;
 
 // https://en.cppreference.com/w/cpp/utility/functional/copyable_function
-template<class Signature> class copyable_function;
-template<class R, class... Args>
-class copyable_function<R(Args...)> {
+// [func.wrap.copy]: what move_only_function has, with a holder that copies the callable.
+template<class Holder>
+class __copyable_holder final : public Holder {
 public:
-    using result_type = R;
+    using Holder::Holder;
+    __copyable_holder* copy() const override { return new __copyable_holder(in_place, this->f_); }
+};
+template<class> class copyable_function;
+template<class T> struct __is_copyable_function : false_type {};
+template<class S> struct __is_copyable_function<copyable_function<S>> : true_type {};
+template<class Signature>
+class copyable_function : public __move_only_call<Signature> {
+    template<class T> using held =
+        __copyable_holder<typename copyable_function::template holder<T, typename copyable_function::template invoked<T>>>;
+    // [func.wrap.copy.ctor]/8: a null pointer or an empty wrapper is no target.
+    template<class F> static constexpr bool has_target(const F& f) noexcept {
+        if constexpr (is_function_v<F>) return true;
+        else if constexpr (is_pointer_v<F> || is_member_pointer_v<F>) return f != nullptr;
+        else if constexpr (__is_copyable_function<F>::value) return static_cast<bool>(f);
+        else return true;
+    }
+public:
     copyable_function() noexcept = default;
     copyable_function(nullptr_t) noexcept {}
-    copyable_function(const copyable_function&) { throw 0; }
-    copyable_function(copyable_function&&) noexcept { throw 0; }
-    template<class F> copyable_function(F&&) { throw 0; }
-    template<class T, class... CArgs> explicit copyable_function(in_place_type_t<T>, CArgs&&...) { throw 0; }
-    copyable_function& operator=(const copyable_function&) { throw 0; }
-    copyable_function& operator=(copyable_function&&) noexcept { throw 0; }
-    copyable_function& operator=(nullptr_t) noexcept { throw 0; }
-    template<class F> copyable_function& operator=(F&&) { throw 0; }
-    ~copyable_function() { throw 0; }
-    void swap(copyable_function&) noexcept { throw 0; }
-    explicit operator bool() const noexcept { throw 0; }
-    R operator()(Args... args) { throw 0; }
+    copyable_function(const copyable_function& f) { if (f.p_) this->p_ = f.p_->copy(); }
+    copyable_function(copyable_function&& f) noexcept { this->p_ = std::exchange(f.p_, nullptr); }
+    template<class F>
+        requires (!is_same_v<remove_cvref_t<F>, copyable_function>) && !__is_in_place_type<remove_cvref_t<F>>
+            && copyable_function::template callable_from<decay_t<F>>
+    copyable_function(F&& f) {
+        static_assert(is_constructible_v<decay_t<F>, F> && is_copy_constructible_v<decay_t<F>>);
+        if (has_target(f)) this->p_ = new held<decay_t<F>>(in_place, static_cast<F&&>(f));
+    }
+    template<class T, class... A>
+        requires is_constructible_v<decay_t<T>, A...> && copyable_function::template callable_from<decay_t<T>>
+    explicit copyable_function(in_place_type_t<T>, A&&... args) {
+        static_assert(is_same_v<decay_t<T>, T> && is_copy_constructible_v<T>);
+        this->p_ = new held<T>(in_place, static_cast<A&&>(args)...);
+    }
+    template<class T, class U, class... A>
+        requires is_constructible_v<decay_t<T>, initializer_list<U>&, A...> && copyable_function::template callable_from<decay_t<T>>
+    explicit copyable_function(in_place_type_t<T>, initializer_list<U> il, A&&... args) {
+        static_assert(is_same_v<decay_t<T>, T> && is_copy_constructible_v<T>);
+        this->p_ = new held<T>(in_place, il, static_cast<A&&>(args)...);
+    }
+    ~copyable_function() { delete this->p_; }
+
+    copyable_function& operator=(const copyable_function& f) {
+        copyable_function(f).swap(*this);
+        return *this;
+    }
+    copyable_function& operator=(copyable_function&& f) {
+        copyable_function(static_cast<copyable_function&&>(f)).swap(*this);
+        return *this;
+    }
+    copyable_function& operator=(nullptr_t) noexcept {
+        delete this->p_;
+        this->p_ = nullptr;
+        return *this;
+    }
+    template<class F>
+        requires is_constructible_v<copyable_function, F>
+    copyable_function& operator=(F&& f) {
+        copyable_function(static_cast<F&&>(f)).swap(*this);
+        return *this;
+    }
+
+    void swap(copyable_function& o) noexcept { o.p_ = std::exchange(this->p_, o.p_); }
+    explicit operator bool() const noexcept { return this->p_ != nullptr; }
+    friend void swap(copyable_function& a, copyable_function& b) noexcept { a.swap(b); }
+    friend bool operator==(const copyable_function& f, nullptr_t) noexcept { return !f; }
 };
 #endif
 
