@@ -1,0 +1,29 @@
+#pragma once
+
+// The formatter of `error_code`: for a program that has both <system_error> and <format>. Every program with a stream
+// includes the first.
+
+#include "format"
+#include "system_error"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/error/error_code/formatter (P3395)
+// `category:value` as in a stream; with `s` the message, with `?` escaped and in quotes.
+template<class CharT> struct formatter<error_code, CharT> : formatter<basic_string_view<CharT>, CharT> {
+    bool __message = false;
+    template<class ParseContext> constexpr auto parse(ParseContext& pc) {
+        auto& spec = this->__spec;
+        const auto e = pc.end();
+        auto p = __format_parse_width(__format_parse_align(pc.begin(), e, spec), pc, spec);
+        if (p != e && *p == '?') { spec.type = '?'; ++p; }
+        if (p != e && *p == 's') { __message = true; ++p; }
+        return p;
+    }
+    template<class FormatContext> auto format(const error_code& code, FormatContext& ctx) const {
+        const string text = __message ? code.message() : string(code.category().name()) + ":" + to_string(code.value());
+        return formatter<basic_string_view<CharT>, CharT>::format(basic_string<CharT>(text.begin(), text.end()), ctx);
+    }
+};
+
+}  // namespace std

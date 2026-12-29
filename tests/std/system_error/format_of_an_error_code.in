@@ -1,0 +1,29 @@
+// [syserr.errcode] in `std::format`: `category:value` as in a stream, `s` for the message, `?` for quotes. It was a stub.
+#include <format>
+#include <sstream>
+#include <string>
+#include <system_error>
+
+struct Lines : std::error_category {
+    const char* name() const noexcept override { return "lines"; }
+    std::string message(int n) const override { return "line\t" + std::to_string(n); }
+};
+int main() {
+    const Lines lines;
+    const std::error_code code(7, lines);
+    std::ostringstream o;
+    o << code;
+    if (std::format("{}", code) != "lines:7" || o.str() != "lines:7") return 50;
+    if (std::format("{:s}", code) != "line\t7") return 51;
+    if (std::format("{:?s}", code) != "\"line\\t7\"") return 52;
+    if (std::format("{:?}", code) != "\"lines:7\"") return 53;
+    if (std::format("[{:*>9}]", code) != "[**lines:7]") return 54;
+    if (std::format("[{:<{}s}]", code, 8) != "[line\t7  ]") return 55;
+    if (std::format("{}", std::make_error_code(std::errc::invalid_argument)) != "generic:22") return 56;
+    if (std::format(L"{}", code) != L"lines:7") return 57;
+    try {
+        (void)std::vformat("{:d}", std::make_format_args(code));
+        return 58;
+    } catch (const std::format_error&) {}
+    return 42;
+}

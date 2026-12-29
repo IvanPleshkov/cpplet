@@ -1474,3 +1474,6 @@ size_t formatted_size(const locale& l, wformat_string<Args...> fmt, Args&&... ar
 #ifdef __CPPLET_CHRONO_IS_HERE
 #include "__format_chrono"
 #endif
+#ifdef __CPPLET_SYSTEM_ERROR_IS_HERE
+#include "__format_error_code"
+#endif

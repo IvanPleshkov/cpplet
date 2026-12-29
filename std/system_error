@@ -292,10 +292,7 @@ template<> struct hash<error_condition> {
 
 #ifdef CPPLET26
 // https://en.cppreference.com/w/cpp/error/error_code/formatter (P3395)
-template<class CharT> struct formatter<error_code, CharT> {
-    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
-    template<class FormatContext> auto format(const error_code&, FormatContext&) const { throw 0; }
-};
+// The one of `error_code` is in `__format_error_code`.
 template<class CharT> struct formatter<error_condition, CharT> {
     template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
     template<class FormatContext> auto format(const error_condition&, FormatContext&) const { throw 0; }
@@ -303,3 +300,10 @@ template<class CharT> struct formatter<error_condition, CharT> {
 #endif
 
 }  // namespace std
+
+#ifdef CPPLET26
+#define __CPPLET_SYSTEM_ERROR_IS_HERE 1
+#ifdef __CPPLET_FORMAT_IS_HERE
+#include "__format_error_code"
+#endif
+#endif
