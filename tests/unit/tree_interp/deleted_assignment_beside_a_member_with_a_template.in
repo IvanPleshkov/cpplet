@@ -1,0 +1,45 @@
+// [class.copy.assign]/7: a closure with captures, a reference member and a const scalar one delete the assignment of the
+// class around, whatever the other members have. A requirement `l = r` was true, silently, where one of those has a
+// template of `operator=`, as `std::reverse_iterator` does.
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <class A, class B> concept Same = same<A, B>;
+template <class L, class R> concept Assigns = requires(L l, R&& r) { { l = static_cast<R&&>(r) } -> Same<L>; };
+
+template <class I> struct Reverse {
+    I at;
+    template <class U> requires (!same<U, I>) Reverse& operator=(const Reverse<U>& o) { at.k = o.at.k + 1; return *this; }
+};
+struct P { int k; };
+struct Holder { Reverse<P> r; };
+struct Refers { Reverse<P> r; int& to; };
+struct Fixed { const int k; Reverse<P> r; };
+template <class F> struct Calls { Reverse<P> r; F f; };
+template <class F> struct Derived : Reverse<P> { F f; };
+template <class T> struct Outer { struct It { T cur; int* f; }; };
+using It = Outer<Reverse<P>>::It;
+
+int main() {
+    int n = 3;
+    auto bare = [](int x) { return x; };
+    auto keeps = [n](int x) { return x + n; };
+    using Bare = decltype(bare);
+    using Keeps = decltype(keeps);
+    if (!Assigns<Holder&, Holder> || !Assigns<Holder&, const Holder&>) return 50;
+    if (Assigns<const Holder&, Holder>) return 51;
+    if (Assigns<Refers&, Refers> || Assigns<Refers&, const Refers&>) return 52;
+    if (Assigns<Fixed&, Fixed> || Assigns<Fixed&, const Fixed&>) return 53;
+    if (!Assigns<Calls<Bare>&, Calls<Bare>> || !Assigns<Calls<Bare>&, const Calls<Bare>&>) return 54;
+    if (Assigns<Calls<Keeps>&, Calls<Keeps>> || Assigns<Calls<Keeps>&, const Calls<Keeps>&>) return 55;
+    if (!Assigns<Derived<Bare>&, Derived<Bare>> || Assigns<Derived<Keeps>&, Derived<Keeps>>) return 56;
+    if (!Assigns<It&, It> || !Assigns<Reverse<It>&, Reverse<It>> || !Assigns<Reverse<It>&, const Reverse<It>&>) return 57;
+    static_assert(!__is_assignable(Calls<Keeps>&, Calls<Keeps>) && __is_assignable(Calls<Bare>&, Calls<Bare>));
+    static_assert(!__is_assignable(Refers&, const Refers&) && !__is_assignable(Fixed&, Fixed));
+
+    Holder a{{{1}}}, b{{{2}}};
+    a = b;
+    if (a.r.at.k != 2) return 58;
+    Calls<Bare> c{{{4}}, bare}, d{{{5}}, bare};
+    c = d;
+    return c.r.at.k == 5 && c.f(7) == 7 && keeps(1) == 4 ? 42 : 59;
+}

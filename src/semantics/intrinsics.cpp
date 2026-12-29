@@ -1298,10 +1298,6 @@ struct CopyabilityState {
     // deleted for a friend too, and `deleted_or_inaccessible` asks for the
     // access of the one that is selected.
     bool assignment_proof_known = true;
-    // The same for the answer "it can be assigned" alone, also where a subobject has member templates: they do not
-    // take the place of its own two operators (`assigned_by_non_template`). An assignment that is deleted is left
-    // unproven there, as before: a view of std/ranges keeps a lambda with captures and no copyable box of it.
-    bool usable_assignment_proof_known = true;
     bool has_member_templates = false;
     std::vector<std::vector<CopyOperationState>> operations = std::vector<std::vector<CopyOperationState>>(5);
     bool known = true;
@@ -1564,7 +1560,7 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
         if (fn->keyword_id == KeywordId::Const
             || fn->is_volatile_method || fn->punct_id == PunctuatorId::Amp
             || fn->punct_id == PunctuatorId::LogicalAnd)
-            result.assignment_proof_known = result.usable_assignment_proof_known = false;
+            result.assignment_proof_known = false;
         // A trailing requires-clause the class makes false takes the
         // member out of overload resolution ([over.match.viable]/3), so it
         // is never the selected candidate: `operator=(const C&) requires P`
@@ -1579,7 +1575,7 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
         bool constraint_true = false;
         for (const auto& part : fn->children) {
             if (!part || part->kind != NodeKind::RequiresClause) continue;
-            result.assignment_proof_known = result.usable_assignment_proof_known = false;
+            result.assignment_proof_known = false;
             if (part->children.empty() || !part->children[0]) continue;
             const ConstraintResult cr = evaluate_constraint(*part->children[0], {}, {}, st, scope);
             if (!cr.satisfied && !cr.undecided) constraint_false = true;
@@ -1685,8 +1681,7 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
         result.known &= sub.known;
         result.pending |= sub.pending;
         result.default_ctor_trivial &= sub.default_ctor_trivial;
-        result.assignment_proof_known &= sub.assignment_proof_known && !sub.has_member_templates;
-        result.usable_assignment_proof_known &= sub.usable_assignment_proof_known
+        result.assignment_proof_known &= sub.assignment_proof_known
             && (!sub.has_member_templates || (!member_cv && assigned_by_non_template(sub)));
         // Subobject templates may supply an assignment absent from this
         // special-member-only model (e.g. a volatile object's operator=).
@@ -1788,8 +1783,12 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
     // implicit-member synthesis asks too (ir/lower_collect.cpp
     // `capturing_closure`, which a USE reaches through
     // ir/lower_operators.cpp `refuse_deleted_assign`).
+    // What is deleted by one of these is so whatever the other members have.
+    const bool own_assignments_known = result.assignment_proof_known;
+    bool assignments_deleted = false;
     if (cls->ast_node && is_closure_class_decl(*cls->ast_node)
         && closure_has_lambda_capture(*cls->ast_node, !members.empty())) {
+        assignments_deleted = true;
         for (CopyOperation op : {CopyOperation::CopyAssign, CopyOperation::MoveAssign})
             for (auto& state : result.operations[index(op)])
                 if (!state.declared) state.eligible = false;
@@ -1832,6 +1831,7 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
         // (A `const` scalar in an anonymous union deletes no assignment for clang++, and does for g++.)
         if (type->kind == NodeKind::ReferenceType
             || (constant && m < direct && !class_decl_for_type(*type, st, scope, st.instance_registry()))) {
+            assignments_deleted = true;
             for (CopyOperation op : {CopyOperation::CopyAssign, CopyOperation::MoveAssign}) {
                 for (auto& state : result.operations[index(op)])
                     if (state.defaulted) state.eligible = false;
@@ -1882,6 +1882,7 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
     }
     for (const auto& sub : subobjects)
         incorporate(sub.cls, sub.state, sub.base, sub.cv, friend_of(sub.cls), sub.variant);
+    if (assignments_deleted) result.assignment_proof_known = own_assignments_known;
     // #3006 — not the destructor: [class.dtor]/8 asks only whether it is
     // virtual itself (stamped where it is declared, and carried in from a
     // base's), never about other virtual functions or virtual bases.
@@ -8211,12 +8212,10 @@ ImplicitAssignmentSignatures implicit_assignment_signatures(const Declaration* c
     result.copy_present = !copy.declared;
     result.copy_const = (copy.parameter_cv & 1u) != 0;
     result.move_suppressed = suppress_move;
-    const auto& move = state.operations[index(CopyOperation::MoveAssign)].front();
-    if (!state.assignment_proof_known
-        && !(state.usable_assignment_proof_known && copy.eligible && (suppress_move || move.eligible)))
-        return result;   // the shape alone (#2839)
+    if (!state.assignment_proof_known) return result;   // the shape alone (#2839)
     result.known = true;
     result.copy_deleted = !copy.eligible;
+    const auto& move = state.operations[index(CopyOperation::MoveAssign)].front();
     result.move_present = !suppress_move && move.eligible;
     return result;
 }
