@@ -1983,6 +1983,9 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 if (callee_is_type
                     && (args.kind == NodeKind::InitList
                         || args.kind == NodeKind::ArgList)) {
+                    // `split_view(v, p)` whose arguments wait for a round: no type yet.
+                    if ((callee_n.kind == NodeKind::NameRef || callee_n.kind == NodeKind::QualifiedName)
+                        && semantics::is_undeduced_class(callee_n, scope)) return nullptr;
                     return unqualified ? std::move(unqualified)
                                        : deep_copy(*expr.children[0]);
                 }
