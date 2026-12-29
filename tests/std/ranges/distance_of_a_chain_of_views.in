@@ -1,0 +1,21 @@
+// A view over a view: the iterator of `transform_view` is a class in a member template of a class template, and
+// every algorithm of ranges asks for its associated types.
+#include <algorithm>
+#include <iterator>
+#include <ranges>
+#include <type_traits>
+#include <vector>
+
+int main() {
+    std::vector<int> v{1, 2, 3, 4};
+    auto one = v | std::views::transform([](int x) { return x + 1; });
+    auto two = one | std::views::transform([](int x) { return x * 2.5; });
+    using I = std::ranges::iterator_t<decltype(two)>;
+    if (std::ranges::distance(two) != 4) return 50;
+    if (!std::is_same_v<std::iter_difference_t<I>, std::ptrdiff_t> || !std::is_same_v<std::iter_value_t<I>, double>) return 51;
+    if (!std::is_same_v<I::iterator_concept, std::random_access_iterator_tag>) return 52;
+    if (*std::ranges::max_element(two) != 12.5) return 53;
+    auto odd = v | std::views::filter([](int x) { return x % 2 != 0; }) | std::views::transform([](int x) { return x * 10; });
+    if (std::ranges::distance(odd) != 2 || *std::ranges::next(odd.begin()) != 30) return 54;
+    return 42;
+}
