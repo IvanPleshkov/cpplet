@@ -1402,8 +1402,9 @@ bool takes_a_deleted_copy(const Declaration& d, const std::vector<const Node*>& 
         const NodePtr source = probed_operand_type(*args[i], st, scope, &prvalue);
         if (prvalue && from == to) continue;   // `f(X())` makes the parameter ([dcl.init.general]/16.6.1)
         bool undecided = false;
+        // A parameter is copy-initialised: an explicit constructor is none for it, nor is its guard asked.
         if (source && !can_construct_type(type, {source.get()}, st, scope, false, false,
-                                          false, &undecided) && !undecided) return true;
+                                          /*copy_init=*/true, &undecided) && !undecided) return true;
     }
     return false;
 }

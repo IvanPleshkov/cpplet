@@ -1,0 +1,38 @@
+// `S(T)` with `T = Box<S>` copies the box, and the guard of `Box(U&&)` asks for `S` from a box: no circle, because the
+// parameter is copy-initialised ([dcl.init.general]/14), where an explicit constructor is no candidate and its guard is
+// not asked, and because a conjunction ends at its first false operand ([temp.constr.op]/2). Was an endless recursion (#3448).
+template <class T> struct Bare { using type = T; };
+template <class T> struct Bare<T&> { using type = T; };
+template <class T> struct Bare<const T&> { using type = T; };
+template <class T> using bare = typename Bare<T>::type;
+struct S {
+    int v;
+    template <class T> explicit S(T t) : v(int(t) + 2) {}
+};
+template <class T> struct Explicit {
+    int v = 0;
+    template <class U = T> requires (__is_constructible(T, U) && !__is_same(bare<U>, Explicit)) explicit Explicit(U&&) : v(5) {}
+    Explicit(const Explicit&) = default;
+};
+template <class T> struct Implicit {
+    int v = 0;
+    template <class U = T> requires (!__is_same(bare<U>, Implicit) && __is_constructible(T, U)) Implicit(U&&) : v(6) {}
+    Implicit(const Implicit&) = default;
+};
+template <class B> int copies(int v) {
+    B b(S(1));
+    B direct(b);
+    B copy = b;
+    const B c(b);
+    B of_const(c);
+    B moved(static_cast<B&&>(copy));
+    return b.v == v && direct.v == v && of_const.v == v && moved.v == v && c.v == v;
+}
+int main() {
+    if (!copies<Explicit<S>>(5)) return 50;
+    if (!copies<Implicit<S>>(6)) return 51;
+    if (!__is_constructible(Explicit<S>, Explicit<S>&) || !__is_constructible(Implicit<S>, Implicit<S>&)) return 52;
+    if (!__is_constructible(Explicit<S>, Explicit<S>) || !__is_constructible(Implicit<S>, Implicit<S>)) return 53;
+    if (!__is_constructible(S, Explicit<S>&) || !__is_constructible(S, Implicit<S>)) return 54;
+    return 42;
+}

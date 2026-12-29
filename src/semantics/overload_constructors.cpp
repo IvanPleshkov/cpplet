@@ -919,6 +919,24 @@ bool inherited_constructor_deleted(const Declaration& ctor, const Declaration& c
 // `T` handle via conversion_rank. Class `T` walks ctors. Aggregate
 // classes (no user-written ctors) accept empty args (default-init).
 
+// Is the constructor template `d` explicit whatever its arguments are, `explicit` and not `explicit(...)`? No candidate of
+// a copy-initialisation ([over.match.copy]/1): neither its guard nor its parameters are asked.
+static bool is_always_explicit(const Declaration& d) {
+    if (!d.is_explicit || !d.template_decl_node) return false;
+    for (const NodePtr& child : d.template_decl_node->children) {
+        for (const Node* mods = child.get(); mods && mods->kind == NodeKind::DeclModifierList;
+             mods = mods->children.empty() ? nullptr : mods->children.back().get()) {
+            for (std::size_t k = 0; k + 2 < mods->children.size(); ++k) {
+                const Node* const word = mods->children[k].get();
+                const Node* const next = mods->children[k + 1].get();
+                if (word && word->kind == NodeKind::TokenKw && word->keyword_id == KeywordId::Explicit
+                    && next && next->kind != NodeKind::TokenKw) return false;
+            }
+        }
+    }
+    return true;
+}
+
 bool probe_construct(const Node& target_type,
                       const std::vector<const Node*>& arg_types,
                       SymbolTable& st,
@@ -1415,7 +1433,8 @@ bool probe_construct(const Node& target_type,
                 SubstitutionPackMap best_packs;
                 for (const Declaration* ctor : *ctors) {
                     if (!ctor || !ctor->is_template || !ctor->template_decl_node
-                        || !ctor->ast_node || !callable_with_one_arg(*ctor)) continue;
+                        || !ctor->ast_node || !callable_with_one_arg(*ctor)
+                        || (copy_init && is_always_explicit(*ctor))) continue;
                     const Node* pl = nullptr;
                     for (const auto& c : ctor->ast_node->children) {
                         if (c && c->kind == NodeKind::ParamList) { pl = c.get(); break; }
@@ -1777,7 +1796,7 @@ bool probe_construct(const Node& target_type,
         std::vector<const Declaration*> candidates;
         for (const Declaration* ctor : *ctors) {
             if (!ctor || ctor->is_compiler_builtin) continue;
-            if (!ctor->is_template && copy_init && ctor->is_explicit) continue;
+            if (copy_init && (ctor->is_template ? is_always_explicit(*ctor) : ctor->is_explicit)) continue;
             if (unrelated && !ctor->is_template && takes_own_class(*ctor)) {
                 const Declaration* conversion = nullptr;
                 NodePtr result;
