@@ -1,0 +1,55 @@
+// [expr.const]/13-17: an immediate invocation is a constant expression of any type, also of a
+// class: there is no literal for the object, and the call was refused ("could not be evaluated").
+struct Row {
+    int d[4];
+    constexpr int& operator[](int i) { return d[i]; }
+    constexpr int operator[](int i) const { return d[i]; }
+};
+struct Point { int x, y; };
+struct Big : Point { Row rows[2]; double weight; };
+
+consteval auto squares() {
+    Row t{};
+    for (int i = 0; i < 4; ++i) t[i] = i * i;
+    return t;
+}
+consteval Point at(int n) {
+    if (n > 9) throw n;
+    Point p{};
+    p.x = n;
+    p.y = n + 1;
+    return p;
+}
+consteval Big big(int n) { return Big{{n, 2}, {{{1, 2, 3, n}}, {}}, 0.5}; }
+template <int N> consteval Row filled() {
+    Row r{};
+    for (int& v : r.d) v = N;
+    return r;
+}
+template <typename T> int sum() {
+    T s{};
+    for (int v : filled<sizeof(T)>().d) s += v;
+    return s;
+}
+
+constexpr auto table = squares();
+static_assert(table[3] == 9);
+constinit Point origin = at(3);
+
+int main() {
+    if (table[2] != 4) return 50;
+    if (origin.x != 3 || origin.y != 4) return 51;
+    origin.x = 8;
+    if (origin.x != 8) return 52;
+    if (at(5).y != 6) return 53;
+    constexpr Point p = at(1);
+    static_assert(p.y == 2);
+    auto [x, y] = at(7);
+    if (x != 7 || y != 8) return 54;
+    Big b = big(6);
+    if (b.x != 6 || b.rows[0][3] != 6 || b.rows[1][3] != 0 || b.weight != 0.5) return 55;
+    if (sum<int>() != 16 || sum<char>() != 4) return 56;
+    static constexpr Row nines = filled<9>();
+    if (nines[0] + nines[3] != 18) return 57;
+    return 42;
+}

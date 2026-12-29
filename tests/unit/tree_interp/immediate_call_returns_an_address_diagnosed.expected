@@ -1,0 +1,3 @@
+<unknown>:9:16: error: consteval function call could not be evaluated at compile time
+<unknown>:10:16: error: consteval function call could not be evaluated at compile time
+<unknown>:11:14: error: consteval function call could not be evaluated at compile time

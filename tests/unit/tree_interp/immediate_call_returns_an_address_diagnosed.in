@@ -1,0 +1,13 @@
+// [expr.const]/14: the object that an immediate invocation returns must not lead to memory
+// of the evaluation, or to a variable that ended with it, and its evaluation must not throw.
+struct Holder { const int* p; };
+struct Pair { int a, b; };
+consteval Holder dangling() { int x = 3; return Holder{&x}; }
+consteval Holder kept() { return Holder{new int(3)}; }
+consteval Pair checked(int n) { if (n > 2) throw n; return Pair{n, n}; }
+int main() {
+    Holder a = dangling();
+    Holder b = kept();
+    Pair c = checked(3);
+    return *a.p + *b.p + c.a + checked(2).b;
+}

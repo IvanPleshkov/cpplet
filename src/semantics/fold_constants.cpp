@@ -10545,19 +10545,31 @@ bool constant_operand_for_fold(const Node& a, ir::Module& m, int depth) {
         || constant_aggregate_operand(a, m, depth);
 }
 
+// Can an object of the type `t` hold no address: neither of memory that a constant evaluation took,
+// nor of a variable that ended with it ([expr.const]/14)?
+bool holds_no_address(ir::TypePtr t) {
+    if (!t || t->kind == ir::TypeKind::Pointer || t->kind == ir::TypeKind::Reference) return false;
+    if (t->kind == ir::TypeKind::Array) return holds_no_address(t->array.elem);
+    if (t->kind != ir::TypeKind::Struct) return true;
+    return t->class_def && t->class_def->flattened && !t->class_def->incomplete
+        && std::all_of(t->class_def->fields.begin(), t->class_def->fields.end(),
+                       [](const ir::Field& f) { return holds_no_address(f.type); });
+}
+
 // wave d21 r2 — the immediate invocation `call` the fold cannot evaluate
-// only because an argument is a constant aggregate (`cev(C{1})`): every
-// argument is a constant expression, and at least one is out of the
-// fold's reach. The call is left in place and runs as the constant
+// only because an argument is a constant aggregate (`cev(C{1})`) or the
+// result is an object of a class (`table()`, a std::array), for which
+// there is no literal: every argument is a constant expression. The call is left in place and runs as the constant
 // evaluation it is (the interpreter evaluates an immediate function's
 // body manifestly constant-evaluated, `enter_function`); a call with a
 // non-constant argument (`sq(n)`) is still diagnosed.
-bool immediate_call_with_aggregate_args(const Node& call, ir::Module& m) {
+bool immediate_call_with_objects(const Node& call, ir::Module& m) {
     if (call.children.size() < 2 || !call.children[1]
         || call.children[1]->kind != NodeKind::ArgList) return false;
     const Declaration* callee = call.children[0] ? call.children[0]->resolved_decl : nullptr;
     const ir::Function* fn = callee ? find_function_by_ast(m, callee->ast_node) : nullptr;
-    bool aggregate = false;
+    bool object_made = fn && fn->return_type && fn->return_type->kind == ir::TypeKind::Struct
+        && holds_no_address(fn->return_type);
     std::size_t index = 0;
     for (const auto& a : call.children[1]->children) {
         if (!a) return false;
@@ -10570,9 +10582,9 @@ bool immediate_call_with_aggregate_args(const Node& call, ir::Module& m) {
                                    || pt->kind == ir::TypeKind::Struct);
         if (!object && lower_for_fold(*a, m, 0, /*call_operand=*/true)) continue;
         if (!constant_operand_for_fold(*a, m, 0)) return false;
-        aggregate = true;
+        object_made = true;
     }
-    return aggregate;
+    return object_made;
 }
 
 // `const int q = N + 1; sq(q)` in a template: the value of `q` waits for `N` ([temp.dep.constexpr]/2).
@@ -10672,7 +10684,7 @@ bool enforce_consteval_calls_rec(Node& n, const SymbolTable& st,
                 changed = true;
                 continue;
             }
-            if (!why.empty() || !immediate_call_with_aggregate_args(call, module))
+            if (!why.empty() || !immediate_call_with_objects(call, module))
                 diag.error(loc_of_node(*slot),
                     "consteval function call could not be evaluated at"
                     " compile time");
