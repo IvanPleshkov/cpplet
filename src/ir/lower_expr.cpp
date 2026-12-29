@@ -3,6 +3,7 @@
 #include "parser/literal_value.h"
 #include "semantics/fold_constants.h"
 #include "semantics/ast_helpers.h"
+#include "semantics/ast_layout.h"
 
 #include "ir/arith_conv.h"
 #include "ir/callable_select.h"
@@ -3491,6 +3492,10 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 bytes = type_byte_align(module_->target, at);
                 if (bytes <= 0)
                     return placeholder(n, "alignof: type alignment unknown");
+                const Type* element = at;
+                while (element->kind == TypeKind::Array && element->array.elem) element = element->array.elem;
+                if (element->kind == TypeKind::Int || element->kind == TypeKind::Float)
+                    bytes = semantics::asked_alignment(n, sizeof_of_type(element), bytes);
             }
             auto out = make_node(IrKind::IntConst, n);
             out->int_value = bytes;

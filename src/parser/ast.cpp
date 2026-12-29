@@ -302,6 +302,13 @@ NodePtr wrap_token_as_node(const Token& token) {
         case TokenKind::Identifier:
             node->kind = NodeKind::TokenId;
             node->text = std::get<std::string_view>(token.payload);
+            // GNU's `__alignof__(double)` is the alignment the target prefers, `alignof(double)` that of a member:
+            // in the tree an `alignof` with this text.
+            if (node->text == "__alignof__" || node->text == "__alignof") {
+                node->kind = NodeKind::TokenKw;
+                node->keyword_id = KeywordId::Alignof;
+                node->text = "__alignof__";
+            }
             break;
         case TokenKind::IntegerLiteral: {
             node->kind = NodeKind::TokenIntLit;

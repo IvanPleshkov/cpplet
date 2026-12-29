@@ -2576,7 +2576,7 @@ std::int64_t listed_enumerator_sizeof(const Node& n, const EvalCtx& ctx,
     if (from) kind = promoted_int_kind(*kind, ti);
     const target::ScalarRep r = ti.int_rep(*kind);
     if (!r.size) return -1;
-    return n.keyword_id == KeywordId::Alignof ? r.align : r.size;
+    return n.keyword_id == KeywordId::Alignof ? asked_alignment(n, r.size, r.align) : r.size;
 }
 
 // The values `read_constant` gave, by the initializer. Without them
@@ -4606,6 +4606,7 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                 Node of_type;
                 of_type.kind = NodeKind::SizeofType;
                 of_type.keyword_id = expr.keyword_id;
+                of_type.text = expr.text;
                 of_type.children.push_back(std::move(spelled));
                 sz = builtin_sizeof_or_alignof(of_type, ti);
                 if (sz < 0 && ctx.sizeof_query && *ctx.sizeof_query) sz = (*ctx.sizeof_query)(of_type).value_or(-1);
@@ -4630,7 +4631,7 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                 if (const std::optional<IntKind> k = prvalue_int_kind(*operand, ti)) {
                     const target::ScalarRep rep = ti.int_rep(*k);
                     if (rep.size)
-                        sz = expr.keyword_id == KeywordId::Alignof ? rep.align : rep.size;
+                        sz = expr.keyword_id == KeywordId::Alignof ? asked_alignment(expr, rep.size, rep.align) : rep.size;
                 }
             }
             if (sz < 0) return {};
@@ -6444,14 +6445,14 @@ std::int64_t enum_sizeof_or_alignof(const Node& n, const target::TargetInfo& ti)
         if (!k) return -1;
         const target::ScalarRep r = ti.int_rep(promoted_int_kind(*k, ti));
         if (!r.size) return -1;
-        return n.keyword_id == KeywordId::Alignof ? r.align : r.size;
+        return n.keyword_id == KeywordId::Alignof ? asked_alignment(n, r.size, r.align) : r.size;
     }
     const Node* ed = enumeration_of_sizeof_operand(*op);
     const Node* type = ed ? through_pinned_aliases(
                                 enum_underlying_type(*ed, storage, ti))
                           : nullptr;
     if (!type) return -1;
-    return n.keyword_id == KeywordId::Alignof ? builtin_alignof(*type, ti)
+    return n.keyword_id == KeywordId::Alignof ? asked_alignment(n, builtin_sizeof(*type, ti), builtin_alignof(*type, ti))
                                               : builtin_sizeof(*type, ti);
 }
 

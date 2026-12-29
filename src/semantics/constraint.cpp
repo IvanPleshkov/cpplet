@@ -5186,7 +5186,7 @@ bool fold_sizeof_in_place(Node& n, SymbolTable& st, const Scope* scope,
     semantics::AstLayoutRefusal refusal;
     const std::int64_t v =
         n.keyword_id == KeywordId::Alignof
-            ? semantics::ast_alignof(*operand, st, scope, &refusal)
+            ? semantics::ast_alignof_asked(n, *operand, st, scope, &refusal)
             : semantics::ast_sizeof(*operand, st, scope, &refusal);
     if (!tree_has_dependent_name_ref(*operand)) {
         if (refusal.kind == semantics::AstLayoutRefusal::Incomplete) return false;
