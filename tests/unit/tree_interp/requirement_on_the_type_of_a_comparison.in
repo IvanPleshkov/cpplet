@@ -1,0 +1,22 @@
+// `{ a != b } -> same_as<bool>` beside an `operator!=` of another class that returns no `bool`: `==` rewritten is chosen,
+// also where it is a template (it and itself with the operands exchanged are no more specialized than each other).
+template <class T, class U> concept Same = __is_same(T, U);
+namespace lib {
+template <class T> struct Mask { T v; };
+template <class T> Mask<bool> operator!=(const Mask<T>&, const Mask<T>&) { return {true}; }
+template <class T, class R> struct It { int i; };
+template <class T, class A, class B> constexpr bool operator==(const It<T, A>& a, const It<T, B>& b) { return a.i == b.i; }
+}
+template <class T> struct Plain { int i; bool operator==(const Plain&) const = default; };
+template <class T> struct Mixed { int i; template <class U> bool operator==(const Mixed<U>& o) const { return i == o.i; } };
+template <class T, class U> concept Differ = requires(const T& a, const U& b) { { a != b } -> Same<bool>; };
+
+int main() {
+    if (!Differ<lib::It<int, int>, lib::It<int, int>>) return 50;
+    if (!Differ<lib::It<int, int>, lib::It<int, char>>) return 51;
+    if (Differ<lib::It<int, int>, lib::It<char, int>>) return 52;
+    if (!Differ<Plain<int>, Plain<int>> || Differ<Plain<int>, Plain<char>>) return 53;
+    if (!Differ<Mixed<int>, Mixed<char>>) return 54;
+    if (Differ<lib::Mask<int>, lib::Mask<int>>) return 55;
+    return 42;
+}

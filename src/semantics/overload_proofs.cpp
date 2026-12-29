@@ -3228,6 +3228,16 @@ std::optional<int> order_of_templates(const CallCandidate& a, const CallCandidat
                                       SymbolTable& st) {
     const Node* const ta = a.decl->template_decl_node;
     const Node* const tb = b.decl->template_decl_node;
+    // `x == y` and `y == x` of one template ([temp.func.order]/2): what deduces one from the other deduces both.
+    // So too of `C<int>` and of `C<char>`, whose member it is.
+    const auto template_of_class = [](const Declaration& d) {
+        const Declaration* const cls = d.owning_scope ? d.owning_scope->owning_decl : nullptr;
+        return cls ? cls->specialization_of : nullptr; };
+    if (ta && tb && a.of_object == b.of_object
+        && (a.decl == b.decl
+            || (a.reversed != b.reversed && a.of_object && template_of_class(*a.decl)
+                && template_of_class(*a.decl) == template_of_class(*b.decl)
+                && ta->start_loc.offset == tb->start_loc.offset))) return 0;
     if (!ta || !tb || a.reversed != b.reversed || a.of_object != b.of_object) return std::nullopt;
     if (a.of_object) --arguments;
     if (partial_order_equivalent(*ta, *tb, st.target_info(), arguments)) {
