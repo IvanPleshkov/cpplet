@@ -136,6 +136,15 @@ clang|aarch64-unknown-linux-gnu|macro:__*INT_FAST16_FMT?__|follows __INT_FAST16_
 clang|aarch64-unknown-linux-gnu|macro:__*INT_FAST32_FMT?__|follows __INT_FAST32_TYPE__: clang "", glibc "l"
 gcc|aarch64-unknown-linux-gnu|absent:__*INT_FAST16_FMT?__|g++ has no FMT macros and clang's diverge (short fast16); the format check verifies them against __INT_FAST16_TYPE__
 gcc|aarch64-unknown-linux-gnu|absent:__*INT_FAST32_FMT?__|g++ has no FMT macros and clang's diverge (int fast32); the format check verifies them against __INT_FAST32_TYPE__
+*|*|absent:__cpp_explicit_this_parameter|a parameter `this S&& s` works; g++ 13 has none, clang 18 has it and does not define the macro
+*|*|macro:__cpp_range_based_for|P2718 (C++23), the temporaries of the range live as long as the loop; g++ 13 and clang 18 have it not
+*|*|macro:__cpp_static_assert|P2741 (C++26), a message that is an object, works in every mode; g++ 13 has it not, clang 18 in C++26 only
+gcc|*|macro:__cpp_consteval|P2564 (C++23), `consteval` goes up through a template; g++ 13 says 201811L, clang 18 the same as cpplet
+gcc|*|macro:__cpp_unicode_characters|the standard says 200704L ([cpp.predefined]); g++ has 201411L since C++17
+clang|*|macro:__cpp_concepts|P0848, special members with a clause: 202002L as g++; clang 18 says 201907L
+clang|*|macro:__cpp_deduction_guides|P1814, P1816: 201907L as g++; clang 18 says 201703L
+clang|*|macro:__cpp_implicit_move|P2266 (C++23): 202207L as g++; clang 18 says 202011L
+clang|*|macro:__cpp_nontype_template_args|P1907, a class or a `double` as an argument: 201911L as g++; clang 18 says 201411L
 *|*|absent:__CPPLET_*|cpplet-namespaced C-library typedef facts (design §3.2); checked against glibc by the target corpus
 *|*|absent:__cpplet__|cpplet's self-identification (like __clang__)
 *|*|absent:__STDC_EMBED_NOT_FOUND__|[cpp.embed] result constants; neither oracle implements #embed yet
