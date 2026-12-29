@@ -1,0 +1,23 @@
+// [pairs.pair]: `pair(P&&)` of a tuple or an array of two is explicit when a member is made only explicitly, and is no
+// candidate at all where a member cannot be made.
+#include <array>
+#include <string>
+#include <tuple>
+#include <utility>
+struct Ex { explicit Ex(int) {} };
+struct Im { Im(int) {} };
+template <class T, class U> constexpr bool conv = std::is_convertible_v<T, U>;
+using T2 = std::tuple<int, int>;
+static_assert(conv<T2, std::pair<Im, Im>> && !conv<T2, std::pair<Ex, Im>> && !conv<T2, std::pair<Im, Ex>>);
+static_assert(std::is_constructible_v<std::pair<Ex, Im>, T2> && !std::is_constructible_v<std::pair<Ex, std::string>, std::tuple<int, void*>>);
+static_assert(!std::is_constructible_v<std::pair<int, int>, std::tuple<int>> && !std::is_constructible_v<std::pair<int, int>, std::array<int, 3>>);
+static_assert(conv<std::array<int, 2>, std::pair<long, Im>> && conv<const std::array<int, 2>&, std::pair<long, Im>>);
+static_assert(!conv<std::array<int, 2>, std::pair<long, Ex>>);
+int main() {
+    std::pair<long, std::string> p = std::tuple<int, const char*>(3, "abc");
+    if (p.first != 3 || p.second != "abc") return 51;
+    p = std::tuple<int, const char*>(4, "d");
+    if (p.first != 4 || p.second != "d") return 52;
+    std::pair<Ex, int> q(T2(1, 7)); if (q.second != 7) return 53;
+    return 42;
+}

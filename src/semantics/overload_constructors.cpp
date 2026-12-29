@@ -959,9 +959,8 @@ bool inherited_constructor_deleted(const Declaration& ctor, const Declaration& c
 // `T` handle via conversion_rank. Class `T` walks ctors. Aggregate
 // classes (no user-written ctors) accept empty args (default-init).
 
-// Is the constructor template `d` explicit whatever its arguments are, `explicit` and not `explicit(...)`? No candidate of
-// a copy-initialisation ([over.match.copy]/1): neither its guard nor its parameters are asked.
-static bool is_always_explicit(const Declaration& d) {
+// Contract in overload_internal.h.
+bool is_always_explicit(const Declaration& d) {
     if (!d.is_explicit || !d.template_decl_node) return false;
     for (const NodePtr& child : d.template_decl_node->children) {
         for (const Node* mods = child.get(); mods && mods->kind == NodeKind::DeclModifierList;

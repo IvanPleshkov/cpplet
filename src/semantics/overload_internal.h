@@ -332,6 +332,10 @@ struct ProbeRefShape {
 ProbeRefShape probe_ref_shape(const Node& t);
 int probe_bind_score(const ProbeRefShape& p, const ProbeRefShape& a);
 
+// Is the constructor template `d` explicit whatever its arguments are, `explicit` and not `explicit(...)`? No candidate of
+// a copy-initialisation ([over.match.copy]/1): neither its guard nor its parameters are asked.
+bool is_always_explicit(const Declaration& d);
+
 // Path (b) of `user_defined_conversion`, over an already-resolved
 // target class: a non-explicit constructor of `target_cls` callable
 // with ONE argument of type `arg_type` ([over.match.copy]/1.1). Shared

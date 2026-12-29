@@ -299,7 +299,7 @@ bool converting_ctor_accepts(const Declaration& target_cls_ref,
         std::vector<const Declaration*> constructors = class_constructor_candidates(*target_cls, &st);
         drop_inherited_ctors_hidden_by_own(constructors, *target_cls, st, 1, src_cls);
         for (const Declaration* d : constructors) {
-            if (d->is_explicit && !d->is_template) continue;
+            if (d->is_explicit && (!d->is_template || is_always_explicit(*d))) continue;
             if (!d->ast_node) continue;
             const Node& cd = *d->ast_node;
             if (cd.kind != NodeKind::CtorDecl
@@ -362,8 +362,6 @@ bool converting_ctor_accepts(const Declaration& target_cls_ref,
                 if (!deduce_template_args(*d->template_decl_node, arguments,
                         st, scope, mapping, packs, storage, true)) continue;
                 augment_class_template_bindings(target_cls, mapping, packs, storage, st, st.instance_registry());
-                if (template_specialization_is_explicit(*d->template_decl_node,
-                        d->is_explicit, mapping, packs, st, scope, undecided)) continue;
                 if (used_template_default_prunes(*d->template_decl_node, mapping,
                         packs, st, scope)
                     || function_template_signature_prunes(*d->template_decl_node,
@@ -374,6 +372,9 @@ bool converting_ctor_accepts(const Declaration& target_cls_ref,
                     if (cr.undecided && undecided) *undecided = true;
                     if (!cr.satisfied) continue;
                 }
+                // (After the constraints: `explicit(c)` of a template that they refuse is not asked.)
+                if (template_specialization_is_explicit(*d->template_decl_node,
+                        d->is_explicit, mapping, packs, st, scope, undecided)) continue;
                 // Expand the whole parameter-type list using the shared
                 // pack substituter. The supplied argument may bind the
                 // first pack element or a fixed parameter after an empty
