@@ -56,7 +56,7 @@ struct InitializerCheck {
     }
 
     // `T x init`, `T init`, `new T init`: an object of the type `written` from `init`.
-    void judge(const ::Node* written, const ::Node* init, const Scope* s, bool returned = false) {
+    void judge(const ::Node* written, const ::Node* init, const Scope* s, bool returned = false, bool base = false) {
         if (!written || !init) return;
         const ::Node* const at = init;
         ::Node one;   // `T x(e)` has a ParenExpr
@@ -73,7 +73,7 @@ struct InitializerCheck {
             ast_helpers::peel_cv(written), st, s, st.instance_registry()));
         if (!bare) return;
         const Declaration* const cls = class_decl_for_type(*bare, st, s, st.instance_registry());
-        if (made_directly(*bare, cls, *init, s)) return;
+        if (made_directly(*bare, cls, *init, s, base ? By::Base : By::Direct)) return;
         const bool aggregate = bare->kind == NodeKind::ArrayType || semantics::is_aggregate_class(cls);
         if (init->children.empty() && !(braced && aggregate)) return value_initialized(*at, *bare, s, braced);
         if (bare->kind == NodeKind::ReferenceType) return;
@@ -108,7 +108,7 @@ struct InitializerCheck {
 
     // `type x = e;`, a parameter, the operand of a `return` or a `throw`: an object of the class `written` (null: that of
     // `e`), copied from the object `e` ([dcl.init.general]/16.6.2). True: refused.
-    enum class By { Copy, Direct, Return, Throw };
+    enum class By { Copy, Direct, Base, Return, Throw };
     bool copied(const ::Node* written, const Scope* written_in, const ::Node* e, const Scope* s, By by = By::Copy) {
         while (e && e->kind == NodeKind::ParenExpr && e->children.size() == 1) e = child_at(*e, 0);
         if (!e || e->kind == NodeKind::InitList || e->kind == NodeKind::ArgList || e->kind == NodeKind::LambdaExpr
@@ -118,16 +118,17 @@ struct InitializerCheck {
         const bool deduced = type && type->kind == NodeKind::BuiltinType && type->keyword_id == KeywordId::Auto;
         const std::optional<bool> moved = (by == By::Return || by == By::Throw) && e->kind == NodeKind::NameRef
             ? move_eligible(*e, by == By::Throw) : false;
-        const char* const error = object_copy_error(deduced ? nullptr : type, written_in, *e, moved, by == By::Direct, st, s, copy_errors);
+        const char* const error = object_copy_error(deduced ? nullptr : type, written_in, *e, moved, by == By::Direct || by == By::Base,
+                                                    st, s, copy_errors, by == By::Base);
         if (error) report(*e, error);
         return error != nullptr;
     }
 
     // `T x(e)`, `T(e)`, `new T(e)`, `: m(e)`, and with braces where no constructor takes a list: an object of the class
     // `cls`, copied from an object of it, or made by a constructor that takes others by value.
-    bool made_directly(const ::Node& type, const Declaration* cls, const ::Node& init, const Scope* s) {
+    bool made_directly(const ::Node& type, const Declaration* cls, const ::Node& init, const Scope* s, By by) {
         if (!cls || init.children.empty() || (init.kind == NodeKind::InitList && class_may_take_a_list(*cls, st))) return false;
-        if (init.children.size() == 1 && copied(&type, s, child_at(init, 0), s, By::Direct)) return true;
+        if (init.children.size() == 1 && copied(&type, s, child_at(init, 0), s, by)) return true;
         std::vector<const ::Node*> arguments;
         for (const auto& a : init.children) {
             if (!a || a->kind == NodeKind::PackExpansion || a->kind == NodeKind::DesignatedInit) return false;
@@ -314,7 +315,7 @@ struct InitializerCheck {
             if (member && member->kind == DeclKind::Variable && member->ast_node && member->ast_node->kind == NodeKind::VarDecl)
                 judge(child_at(*member->ast_node, 0), child_at(n, 1), s);
             else if (names_type(target))
-                judge(target, child_at(n, 1), s);
+                judge(target, child_at(n, 1), s, /*returned=*/false, /*base=*/true);
             break;
         }
         case NodeKind::ReturnStmt:

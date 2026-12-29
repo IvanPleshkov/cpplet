@@ -2420,7 +2420,7 @@ bool constructor_may_be_accessible(const Declaration& cls, SymbolTable& st, cons
 }  // namespace overload_internal
 
 const char* object_copy_error(const Node* type, const Scope* type_scope, const Node& e, std::optional<bool> moved, bool direct,
-                              SymbolTable& st, const Scope* scope, CopyErrors& known) {
+                              SymbolTable& st, const Scope* scope, CopyErrors& known, bool base) {
     const InstanceRegistry* const registry = st.instance_registry();
     if (tree_has_dependent_name_ref(e) || (type && tree_has_dependent_name_ref(*type))) return nullptr;
     const Node* const declared = type ? peel_type_alias_chain(ast_helpers::peel_cv(type), st, type_scope, registry) : nullptr;
@@ -2437,9 +2437,10 @@ const char* object_copy_error(const Node* type, const Scope* type_scope, const N
     if (!from || (from != made && !is_derived_from(from, made)) || (prvalue && from == made) || made->is_template
         || !made->ast_node || made->ast_node->kind != NodeKind::ClassDecl || verdict_is_closure_class(made)) return nullptr;
     std::vector<const Declaration*> constructors = class_constructor_candidates(*made, &st);
-    // One that is private is no error in a member or a friend.
+    // One that is private is no error in a member or a friend, nor one that is protected where it makes a base.
     if (std::any_of(constructors.begin(), constructors.end(), [&](const Declaration* c) {
-            return c && probe_inaccessible(*c) && (!scope || !selected_conversion_provably_inaccessible(*c, scope)); })) return nullptr;
+            return c && probe_inaccessible(*c) && (!scope || (base && c->access == Declaration::Access::Protected)
+                                                   || !selected_conversion_provably_inaccessible(*c, scope)); })) return nullptr;
     drop_inherited_ctors_hidden_by_own(constructors, *made, st, 1, from);
     // (One spelling for one class: `A` in a member of `template <Q T> class A` is no `A<int>` to the ranker.)
     const Node* const target = declared && from != made ? list_type_core(declared, st, type_scope, registry)

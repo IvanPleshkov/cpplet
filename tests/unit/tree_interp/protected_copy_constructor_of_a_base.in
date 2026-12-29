@@ -1,0 +1,66 @@
+// `Shape(const Shape&)` is protected, and a derived class copies its base with it: `ShapeBase(const ShapeBase& o)
+// : Shape(o)`. The initialization of the base was refused, "the constructor that copies the object is private".
+class Shape {
+public:
+    virtual ~Shape() = default;
+    virtual int area() const = 0;
+    virtual Shape* clone() const = 0;
+protected:
+    Shape() = default;
+    Shape(const Shape&) = default;
+};
+template <class D> class ShapeBase : public Shape {
+protected:
+    ShapeBase() { ++alive; }
+    ShapeBase(const ShapeBase& o) : Shape(o) { ++alive; }
+    ~ShapeBase() { --alive; }
+public:
+    Shape* clone() const override { return new D(static_cast<const D&>(*this)); }
+    static inline int alive = 0;
+};
+class Square final : public ShapeBase<Square> {
+    int side;
+public:
+    explicit Square(int s) : side(s) {}
+    int area() const override { return side * side; }
+};
+
+class Value {
+protected:
+    int k;
+    explicit Value(int i) : k(i) {}
+    Value(const Value&) = default;
+    Value(Value&& o) : k(o.k) { o.k = 0; }
+public:
+    int get() const { return k; }
+};
+class Tag {
+    int copies = 0;
+protected:
+    Tag() {}
+    Tag(const Tag& o) : copies(o.copies + 1) {}
+public:
+    int count() const { return copies; }
+};
+class Both : public Value, public virtual Tag {
+public:
+    Both(int i) : Value(i) {}
+    Both(const Both& o) : Tag(o), Value{o} {}
+    Both(Both&& o) : Tag(o), Value(static_cast<Value&&>(o)) {}
+};
+
+int main() {
+    {
+        Square s(3);
+        Shape* copy = s.clone();
+        if (copy->area() != 9 || Square::alive != 2) return 50;
+        delete copy;
+    }
+    if (Square::alive != 0) return 51;
+    Both a(4);
+    Both b = a;
+    if (b.get() != 4 || b.count() != 1) return 52;
+    Both c = static_cast<Both&&>(b);
+    if (c.get() != 4 || b.get() != 0 || c.count() != 2) return 53;
+    return 42;
+}

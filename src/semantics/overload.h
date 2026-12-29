@@ -551,9 +551,10 @@ DeducedClass deduce_class(SymbolTable& st, const Declaration& primary, const Nod
 // or there is none ([class.copy.ctor]). `moved`: the name `e` is an xvalue there; null: not known. `direct`: an explicit one
 // takes part, and nothing is said of a deleted one, whose call the lowering refuses. Null: not proven, or no such `e`.
 // `known`: the answers so far, by the classes and the type of the object.
+// `base`: it is made as a base, by a protected constructor too.
 using CopyErrors = std::unordered_map<std::string, const char*>;
 const char* object_copy_error(const Node* type, const Scope* type_scope, const Node& e, std::optional<bool> moved, bool direct,
-                              SymbolTable& st, const Scope* scope, CopyErrors& known);
+                              SymbolTable& st, const Scope* scope, CopyErrors& known, bool base = false);
 // The constructor of `cls` that `args` choose, if a constructor of the class has an object of a class as a parameter. Null:
 // none, or not known.
 const Declaration* constructor_with_objects(const Declaration& cls, const std::vector<const Node*>& args, SymbolTable& st,
