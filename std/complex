@@ -170,7 +170,7 @@ template<class T> constexpr complex<T> operator-(const complex<T>& a, const T& b
     return complex<T>(a.real() - b, a.imag());
 }
 template<class T> constexpr complex<T> operator-(const T& a, const complex<T>& b) {
-    return complex<T>(a - b.real(), 0 - b.imag());
+    return complex<T>(a - b.real(), -b.imag());
 }
 // (a+bi)*(c+di) = (ac-bd) + (ad+bc)i
 template<class T> constexpr complex<T> operator*(const complex<T>& a, const complex<T>& b) {
@@ -198,7 +198,7 @@ template<class T> constexpr complex<T> operator/(const T& a, const complex<T>& b
 }
 template<class T> constexpr complex<T> operator+(const complex<T>& a) { return a; }
 template<class T> constexpr complex<T> operator-(const complex<T>& a) {
-    return complex<T>(0 - a.real(), 0 - a.imag());
+    return complex<T>(-a.real(), -a.imag());
 }
 template<class T> constexpr bool operator==(const complex<T>& a, const complex<T>& b) {
     return a.real() == b.real() && a.imag() == b.imag();
@@ -217,7 +217,7 @@ template<class T> constexpr T norm(const complex<T>& z) {
     return z.real() * z.real() + z.imag() * z.imag();
 }
 template<class T> constexpr complex<T> conj(const complex<T>& z) {
-    return complex<T>(z.real(), 0 - z.imag());
+    return complex<T>(z.real(), -z.imag());
 }
 // Free math fns on complex<T>, computed IN T (#2300 T5 review round 2,
 // B1): every real function is the std:: overload of T itself — for
@@ -240,6 +240,24 @@ template<class T> complex<T> proj(const complex<T>& z) {
         return r;
     }
     return z;
+}
+// [cmplx.over]: a real argument is a complex number without an imaginary part, an integer one a `double`.
+template<class T> struct __complex_over;
+template<class T> requires is_integral_v<T> struct __complex_over<T> { using type = double; };
+template<class T> requires is_floating_point_v<T> struct __complex_over<T> { using type = T; };
+template<class T> requires is_arithmetic_v<T> constexpr typename __complex_over<T>::type real(T x) { return x; }
+template<class T> requires is_arithmetic_v<T> constexpr typename __complex_over<T>::type imag(T) { return 0; }
+template<class T> requires is_arithmetic_v<T> constexpr typename __complex_over<T>::type norm(T x) {
+    return static_cast<typename __complex_over<T>::type>(x) * x;
+}
+template<class T> requires is_arithmetic_v<T> typename __complex_over<T>::type arg(T x) {
+    return arg(complex<typename __complex_over<T>::type>(x));
+}
+template<class T> requires is_arithmetic_v<T> constexpr complex<typename __complex_over<T>::type> conj(T x) {
+    return conj(complex<typename __complex_over<T>::type>(x));
+}
+template<class T> requires is_arithmetic_v<T> complex<typename __complex_over<T>::type> proj(T x) {
+    return proj(complex<typename __complex_over<T>::type>(x));
 }
 // polar(rho, theta) = rho * (cos(theta) + i*sin(theta))
 template<class T> complex<T> polar(const T& rho, const T& theta = T()) {

@@ -1,0 +1,25 @@
+// [map.modifiers]: `insert_or_assign` with a place to begin the search, and with a key to move from.
+#include <map>
+#include <string>
+#include <utility>
+
+int main() {
+    std::map<std::string, std::string> m{{"b", "1"}, {"d", "2"}};
+    auto it = m.insert_or_assign(m.begin(), "c", "3");
+    if (it->first != "c" || it->second != "3" || m.size() != 3) return 50;
+    it = m.insert_or_assign(m.end(), "b", std::string("4"));
+    if (it != m.begin() || it->second != "4" || m.size() != 3) return 51;
+    std::string key = "a key that is longer than a short string";
+    auto [at, fresh] = m.insert_or_assign(std::move(key), "5");
+    if (!fresh || at != m.begin() || at->second != "5" || !key.empty()) return 52;
+    std::string again = "a key that is longer than a short string";
+    auto [same, added] = m.insert_or_assign(std::move(again), "6");
+    if (added || same != at || at->second != "6" || again.empty()) return 53;
+    const std::string kept = "e";
+    it = m.insert_or_assign(m.cbegin(), kept, "7");
+    if (it->first != "e" || kept != "e" || ++it != m.end()) return 54;
+    std::string all;
+    for (const auto& [k, v] : m) all += k[0] + v;
+    if (all != "a6b4c3d2e7") return 55;
+    return 42;
+}

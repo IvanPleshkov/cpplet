@@ -135,6 +135,18 @@ public:
         }
         return pair<iterator, bool>(iterator(_tree.emplace_before(pos, k, static_cast<M&&>(v))), true);
     }
+    template<class M> pair<iterator, bool> insert_or_assign(Key&& k, M&& v) {
+        auto pos = _tree.lower_bound(k);
+        if (pos != _tree.end_node() && _tree.equivalent(k, _tree.key(pos))) {
+            _tree.value(pos).second = static_cast<M&&>(v);
+            return pair<iterator, bool>(iterator(pos), false);
+        }
+        return pair<iterator, bool>(iterator(_tree.emplace_before(pos, static_cast<Key&&>(k), static_cast<M&&>(v))), true);
+    }
+    template<class M> iterator insert_or_assign(const_iterator, const Key& k, M&& v) { return insert_or_assign(k, static_cast<M&&>(v)).first; }
+    template<class M> iterator insert_or_assign(const_iterator, Key&& k, M&& v) {
+        return insert_or_assign(static_cast<Key&&>(k), static_cast<M&&>(v)).first;
+    }
     T& at_or_default(const Key& k) { return try_emplace(k).first->second; }
     T& operator[](const Key& k) { return at_or_default(k); }
     T& operator[](Key&& k) { return try_emplace(static_cast<Key&&>(k)).first->second; }

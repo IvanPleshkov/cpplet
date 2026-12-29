@@ -1,0 +1,24 @@
+// [cmplx.over]: `real`, `imag`, `arg`, `norm`, `conj` and `proj` of a number that is no complex one; `-z` and
+// `conj(z)` turn the sign of a zero ([complex.ops]), which `0 - x` does not.
+#include <cmath>
+#include <complex>
+#include <type_traits>
+
+int main() {
+    static_assert(std::is_same_v<decltype(std::real(3)), double> && std::is_same_v<decltype(std::imag(3.5f)), float>);
+    static_assert(std::is_same_v<decltype(std::norm(2.0L)), long double> && std::is_same_v<decltype(std::arg(2)), double>);
+    static_assert(std::is_same_v<decltype(std::conj(3)), std::complex<double>>);
+    static_assert(std::is_same_v<decltype(std::proj(1.0f)), std::complex<float>>);
+    if (std::real(3) != 3 || std::imag(3.5f) != 0 || std::norm(3) != 9 || std::norm(-1.5) != 2.25) return 50;
+    if (std::arg(2.0f) != 0 || std::arg(-1) < 3.14159 || std::arg(-1) > 3.1416) return 51;
+    if (std::conj(2.5) != std::complex<double>(2.5) || std::proj(4) != 4.0) return 52;
+
+    const std::complex<double> zero(0.0, 0.0), w(2.5, 0.0);
+    if (!std::signbit((-zero).real()) || !std::signbit((-zero).imag())) return 53;
+    if (!std::signbit(std::conj(w).imag()) || std::signbit(std::conj(w).real())) return 54;
+    if (!std::signbit((1.0 - w).imag())) return 55;
+    if (-std::complex<float>(1.5f, -2.0f) != std::complex<float>(-1.5f, 2.0f)) return 56;
+    // Below the cut of the square root.
+    if (std::sqrt(std::conj(std::complex<double>(-4.0, 0.0))).imag() != -2) return 57;
+    return 42;
+}

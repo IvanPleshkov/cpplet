@@ -1,0 +1,35 @@
+// [string.cons], [string.append], [string.assign], [string.insert], [string.replace]: `from_range` and the members
+// that take a range, one of the string itself among them.
+#include <list>
+#include <ranges>
+#include <string>
+#include <string_view>
+#include <vector>
+using namespace std::literals;
+
+constexpr std::size_t length() {
+    std::string t(std::from_range, "abc"sv);
+    t.append_range("de"sv);
+    return t.size();
+}
+static_assert(length() == 5);
+
+int main() {
+    const std::vector<char> v{'x', 'y', 'z'};
+    const std::list<char> l{'1', '2'};
+    std::string s(std::from_range, v);
+    if (&s.append_range(l) != &s || s != "xyz12") return 50;
+    auto it = s.insert_range(s.begin() + 1, "<->"sv);
+    if (s != "x<->yz12" || it - s.begin() != 1 || *it != '<') return 51;
+    if (&s.replace_with_range(s.begin(), s.begin() + 2, l) != &s || s != "12->yz12") return 52;
+    s.append_range(s | std::views::reverse);
+    if (s != "12->yz1221zy>-21") return 53;
+    s.assign_range(s | std::views::filter([](char c) { return c >= 'a' && c <= 'z'; })
+                     | std::views::transform([](char c) -> char { return char(c - 32); }) | std::views::take(3));
+    if (s != "YZZ") return 54;
+    s.assign_range(std::vector<char>{});
+    if (!s.empty()) return 55;
+    const std::wstring w(std::from_range, std::views::iota(L'a', L'e'));
+    if (w != L"abcd") return 56;
+    return 42;
+}

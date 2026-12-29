@@ -22,6 +22,7 @@
 #include "stdexcept"
 #include "iosfwd"
 #include "__memory_resource"
+#include "__range_access"
 
 namespace std {
 
@@ -445,6 +446,13 @@ public:
             for (; first != last; ++first) push_back(*first);
         }
     }
+    // https://en.cppreference.com/w/cpp/string/basic_string/basic_string (11)
+    template<class R> constexpr basic_string(from_range_t, R&& rg, const Allocator& a = Allocator())
+        : _data(nullptr), _size(0), _cap(0), _alloc(a) {
+        _init_empty();
+        auto last = ranges::end(rg);
+        for (auto it = ranges::begin(rg); it != last; ++it) push_back(static_cast<CharT>(*it));
+    }
     constexpr basic_string(initializer_list<CharT> il, const Allocator& a = Allocator())
         : _data(nullptr), _size(0), _cap(0), _alloc(a) {
         _init_copy(il.begin(), il.size());
@@ -614,6 +622,22 @@ public:
     template<class InputIt> requires (!is_integral_v<InputIt>)
     constexpr basic_string& append(InputIt first, InputIt last) {
         return append(basic_string(first, last, _alloc));
+    }
+    // The four of [container.reqmts] for a range: a string made first, as the range may lie in this one.
+    template<class R> constexpr basic_string& append_range(R&& rg) {
+        return append(basic_string(from_range, static_cast<R&&>(rg), _alloc));
+    }
+    template<class R> constexpr basic_string& assign_range(R&& rg) {
+        return assign(basic_string(from_range, static_cast<R&&>(rg), _alloc));
+    }
+    template<class R> constexpr iterator insert_range(const_iterator p, R&& rg) {
+        const size_type pos = p - _data;
+        insert(pos, basic_string(from_range, static_cast<R&&>(rg), _alloc));
+        return _data + pos;
+    }
+    template<class R> constexpr basic_string& replace_with_range(const_iterator i1, const_iterator i2, R&& rg) {
+        return replace(static_cast<size_type>(i1 - _data), static_cast<size_type>(i2 - i1),
+                       basic_string(from_range, static_cast<R&&>(rg), _alloc));
     }
     constexpr basic_string& append(const basic_string& s) {
         return append(s._data, s._size);
