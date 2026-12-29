@@ -1,0 +1,66 @@
+// #3463 -- a list built by halves, `typename Mk<M / 2>::type::template cat<typename Mk<M - M / 2>::type>::type`, of
+// any length, and the member templates of the list that such a member type names.
+template <int... I> struct Seq {
+    static constexpr int n = sizeof...(I);
+    template <class O> struct cat;
+    template <int... J> struct cat<Seq<J...>> { using type = Seq<I..., J...>; };
+};
+template <int M> struct Mk { using type = typename Mk<M / 2>::type::template cat<typename Mk<M - M / 2>::type>::type; };
+template <> struct Mk<0> { using type = Seq<>; };
+template <> struct Mk<1> { using type = Seq<7>; };
+
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+
+template <class... T> struct List {
+    static constexpr int n = sizeof...(T);
+    template <class O> struct cat;
+    template <class... U> struct cat<List<U...>> { using type = List<T..., U...>; };
+    template <class X> using push = List<T..., X>;
+};
+template <int N> struct Tag { static constexpr int v = N; };
+
+// With default arguments that the partial specialization is chosen by; in the reverse order; of some elements.
+template <int B, int E, int M = (B + E) / 2, bool One = (E - B == 1)> struct Range {
+    using type = typename Range<B, M>::type::template cat<typename Range<M, E>::type>::type; };
+template <int B, int E, int M> struct Range<B, E, M, true> { using type = List<Tag<B>>; };
+template <int B, int E, int M = (B + E) / 2, bool One = (E - B == 1)> struct Rev {
+    using type = typename Rev<M, E>::type::template cat<typename Rev<B, M>::type>::type; };
+template <int B, int E, int M> struct Rev<B, E, M, true> { using type = List<Tag<B>>; };
+template <int B, int E, int M = (B + E) / 2, bool One = (E - B == 1)> struct Odd {
+    using type = typename Odd<B, M>::type::template cat<typename Odd<M, E>::type>::type; };
+template <int B, int E, int M> struct Odd<B, E, M, true> { using type = List<>; };
+template <int B, int E, int M> requires (B % 2 == 1) struct Odd<B, E, M, true> { using type = List<Tag<B>>; };
+
+template <class L> struct First;
+template <class H, class... T> struct First<List<H, T...>> { using type = H; };
+template <class L> struct Sum;
+template <class... T> struct Sum<List<T...>> { static constexpr int v = (0 + ... + T::v); };
+
+// The first use of the class is in an instance.
+template <int N> struct W { using type = List<char>; };
+template <int N> int in_function() {
+    return same<typename W<N>::type::template push<int>, List<char, int>>
+        + 2 * same<typename W<N>::type::template cat<List<int>>::type, List<char, int>>;
+}
+template <class X> int of_parameter() {
+    return same<typename List<X>::template push<int>, List<X, int>> + 2 * same<typename List<X>::template cat<List<int>>::type, List<X, int>>;
+}
+
+int main() {
+    if (Mk<13>::type::n != 13) return 50;
+    if (Mk<9>::type::n != 9 || Mk<12>::type::n != 12 || Mk<34>::type::n != 34) return 51;
+    if (!same<Mk<5>::type, Seq<7, 7, 7, 7, 7>>) return 52;
+    if (Range<0, 21>::type::n != 21) return 53;
+    if (First<Rev<0, 21>::type>::type::v != 20) return 54;
+    if (Odd<0, 21>::type::n != 10 || Sum<Odd<0, 21>::type>::v != 100) return 55;
+    if (!same<Range<3, 6>::type, List<Tag<3>, Tag<4>, Tag<5>>>) return 56;
+    if (!same<Range<0, 2>::type::cat<List<int>>::type, List<Tag<0>, Tag<1>, int>>) return 57;
+    if (!same<Range<0, 13>::type::push<int>, Range<0, 13>::type::cat<List<int>>::type>) return 58;
+    if (W<1>::type::push<int>::n != 2) return 59;
+    using P = W<2>::type::push<int>;
+    if (!same<P, List<char, int>> || same<P, List<char>>) return 60;
+    if (in_function<3>() != 3) return 61;
+    if (of_parameter<char>() != 3) return 62;
+    return 42;
+}

@@ -1398,6 +1398,11 @@ bool name_the_owner(Node& path, SymbolTable& st) {
         first->children.push_back(deep_copy(*path.children[0]));
         first->children.push_back(deep_copy(*path.children[1]));
         const Declaration* member = qualified_member_type_decl(*first, st, nullptr);
+        if (!member) {   // `Range<0, 8>` of `template <int B, int E, bool One = (E - B == 1)> struct Range`
+            if (NodePtr whole = complete_defaulted_template_args(*first->children[0], st.target_info())) first->children[0] = std::move(whole);
+            semantics::evaluate_nttp_args_for_key_in(*first->children[0], st);
+            member = qualified_member_type_decl(*first, st, nullptr);
+        }
         const bool made = member != nullptr;
         if (!made) {
             const Declaration* const primary = class_template_primary(*path.children[0]->children[0]);
@@ -1585,6 +1590,15 @@ void scan_for_requests(const Node& n,
             return;
         }
         const bool head_pins_alias_template = template_id_names_alias_template(n);
+        // `W<1>::type::push<int>`: `push` is not the alias template of that name in any class.
+        if (it == templates.end() && !head_pins_alias_template && owner_of_member_template_not_made(n, st)) {
+            g_scan_waits_for_locals = true;
+            for (const auto& c : n.children) {
+                scan_for_requests(*c, templates, depth, queue, st, alias_templates,
+                                   expanded_storage, alias_depth, local_templates);
+            }
+            return;
+        }
         if (it != templates.end() && !head_pins_alias_template) {
             // Two-track dependency check. The cached `is_dependent`
             // flag fast-paths the common case where the template id

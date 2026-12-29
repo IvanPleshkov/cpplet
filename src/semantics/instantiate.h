@@ -405,6 +405,9 @@ const Declaration* member_alias_template_of_class_template(const Node& tid, cons
 // arguments select. Null while they do not decide one.
 NodePtr expand_member_alias_template(const Node& tid, SymbolTable& st);
 
+// Is `tid` `Mk<1>::type::push<int>`, with `type` an alias, while there is no class `Mk<1>` to say of what?
+bool owner_of_member_template_not_made(const Node& tid, SymbolTable& st);
+
 // `Outer<char>::In<int, char>` for `Outer<char>::In<int>` with `template <class U, class W = T> struct In`, and that
 // template in `named`: read from the class templates, so that no instance is needed. Null for any other shape.
 NodePtr complete_member_template_id(const Node& tid, SymbolTable& st, const Declaration** named);
