@@ -189,6 +189,7 @@ private:
     // the non-cached path never writes to it (the included file's tokens
     // are produced by the main loop as usual).
     void process_include(std::vector<PreprocessedToken>& out);
+    bool is_defined(std::string_view name);
     void process_ifdef(bool invert);
     void process_if();
     void process_elif();

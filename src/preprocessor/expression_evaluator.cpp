@@ -40,12 +40,15 @@ bool ExpressionEvaluator::evaluate(const std::vector<PreprocessingToken>& expr_t
 
 std::int64_t ExpressionEvaluator::evaluate_int(
     const std::vector<PreprocessingToken>& expr_tokens) {
-    const auto after_defined = substitute_defined(expr_tokens);
-    const auto after_has_include = substitute_has_include(after_defined);
-    const auto after_has_attr = substitute_has_cpp_attribute(after_has_include);
-    const auto after_has_embed = substitute_has_embed(after_has_attr);
-    const auto after_expand = expand_macros(after_has_embed);
-    prepared_tokens_ = replace_unknown_identifiers(after_expand);
+    const auto substitute_has = [this](const std::vector<PreprocessingToken>& tokens) {
+        const auto after_include = substitute_has_include(tokens);
+        const auto after_attribute = substitute_has_name(after_include, "__has_cpp_attribute", callbacks_.has_cpp_attribute);
+        const auto after_builtin = substitute_has_name(after_attribute, "__has_builtin", callbacks_.has_builtin);
+        return substitute_has_embed(after_builtin);
+    };
+    // Again behind the expansion, for `#define HAS(x) __has_builtin(x)`.
+    const auto after_expand = expand_macros(substitute_has(substitute_defined(expr_tokens)));
+    prepared_tokens_ = replace_unknown_identifiers(substitute_has(after_expand));
     cursor_ = 0;
     if (prepared_tokens_.empty()) return 0;
     return parse_ternary().value;
@@ -183,14 +186,15 @@ std::vector<PreprocessingToken> ExpressionEvaluator::substitute_has_include(
     return out;
 }
 
-std::vector<PreprocessingToken> ExpressionEvaluator::substitute_has_cpp_attribute(
-    const std::vector<PreprocessingToken>& input) const {
+std::vector<PreprocessingToken> ExpressionEvaluator::substitute_has_name(
+    const std::vector<PreprocessingToken>& input, std::string_view query,
+    const std::function<std::int64_t(std::string_view)>& answer) const {
     std::vector<PreprocessingToken> out;
     out.reserve(input.size());
     for (std::size_t i = 0; i < input.size(); ++i) {
         const PreprocessingToken& tok = input[i];
         const bool is_call = tok.kind == PreprocessingTokenKind::Identifier
-            && tok.lexeme == "__has_cpp_attribute"
+            && tok.lexeme == query
             && i + 1 < input.size()
             && input[i + 1].kind == PreprocessingTokenKind::Punctuator
             && input[i + 1].lexeme == "(";
@@ -209,9 +213,7 @@ std::vector<PreprocessingToken> ExpressionEvaluator::substitute_has_cpp_attribut
             attr_name += input[k].lexeme;
         }
         std::int64_t result = 0;
-        if (callbacks_.has_cpp_attribute && !attr_name.empty()) {
-            result = callbacks_.has_cpp_attribute(attr_name);
-        }
+        if (answer && !attr_name.empty()) result = answer(attr_name);
         synthetic_storage_.emplace_back(std::to_string(result));
         PreprocessingToken replacement = tok;
         replacement.kind = PreprocessingTokenKind::PreprocessingNumber;

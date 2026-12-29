@@ -1,0 +1,40 @@
+// #3462 — `__has_builtin`, and [cpp.cond]/2: the names of the queries count as defined. `#ifdef
+// __has_include` was false, silently, and a query out of a macro, `HAS(x)`, was 0.
+#ifndef __has_builtin
+#  error __has_builtin
+#endif
+#ifndef __has_include
+#  error __has_include
+#endif
+#if !defined(__has_cpp_attribute) || !defined __has_include
+#  error __has_cpp_attribute
+#endif
+#if defined(__cpplet__) && !defined(__has_embed)
+#  error __has_embed
+#endif
+#ifdef __has_builtin
+#  define HAS(x) __has_builtin(x)
+#else
+#  define HAS(x) 0
+#endif
+#define HAS_ATTRIBUTE(x) __has_cpp_attribute(x)
+#define HAS_HEADER(x) __has_include(x)
+#if !HAS(__builtin_expect) || !__has_builtin(__builtin_popcountll) || !HAS(__is_class) || !HAS(__builtin_offsetof)
+#  error a builtin that there is
+#endif
+#if !HAS(__builtin_saddl_overflow) || !HAS(__builtin_sqrtf) || !HAS(__atomic_fetch_add) || !HAS(__builtin_nanl)
+#  error a builtin that there is
+#endif
+#if HAS(__builtin_no_such_builtin) || HAS(__cpplet_memcpy) || HAS(__builtin_popcountf)
+#  error no builtin
+#endif
+#if HAS_ATTRIBUTE(nodiscard) != 201907L || HAS_ATTRIBUTE(no_such_attribute)
+#  error attributes
+#endif
+#if !HAS_HEADER(<vector>) || HAS_HEADER(<no_such_header>)
+#  error headers
+#endif
+#if __has_builtin(__builtin_ia32_pause) != (defined(__x86_64__) || defined(__i386__))
+#  error of one architecture only
+#endif
+int main() { return 42; }

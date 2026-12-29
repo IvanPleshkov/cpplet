@@ -1,0 +1,49 @@
+// #3462 — the bit, byte-order and hint builtins that GCC and Clang share, without a header: at run
+// time, in constant expressions, and with the types of the target (`unsigned long` has 4 bytes on i386).
+// They were unknown: "call target unresolved: __builtin_bswap32".
+static_assert(__builtin_bswap16(0x1234) == 0x3412 && sizeof(__builtin_bswap16(1)) == 2);
+static_assert(__builtin_bswap32(0x12345678u) == 0x78563412u && sizeof(__builtin_bswap32(1)) == 4);
+static_assert(__builtin_bswap64(0x0102030405060708ull) == 0x0807060504030201ull);
+static_assert(__builtin_popcountl(~0ul) == int(8 * sizeof(long)) && __builtin_clzl(1ul) == int(8 * sizeof(long)) - 1);
+static_assert(__builtin_ffs(0) == 0 && __builtin_clrsb(-1) == 31 && __builtin_parityll(7ull) == 1);
+static_assert(__builtin_expect(5, 1) == 5 && __builtin_expect_with_probability(5, 1, 0.9) == 5);
+static_assert(__is_same(decltype(__builtin_expect(true, 1)), long));
+static_assert(__builtin_constant_p(5 * 3) && __builtin_constant_p("abc") && __builtin_constant_p(1.5));
+static_assert(noexcept(__builtin_popcount(3)) && noexcept(__builtin_expect(1, 1)));
+
+#define likely(x) __builtin_expect(!!(x), 1)
+struct Node { Node* next; int v; };
+int sum(const Node* p) {
+    int s = 0;
+    for (; likely(p); p = p->next) { __builtin_prefetch(p->next); __builtin_prefetch(p, 0, 1); s += p->v; }
+    return s;
+}
+// The lowest bits of a board, as chess programs walk them.
+int squares(unsigned long long b) {
+    int s = 0;
+    while (b) { s = s * 10 + __builtin_ctzll(b); b &= b - 1; }
+    return s;
+}
+constexpr int where() { return __builtin_is_constant_evaluated() ? 1 : 2; }
+constexpr int known(int n) { return __builtin_constant_p(n) ? n : -1; }
+template <class T> int digits(T v) { return __builtin_constant_p(v) ? 0 : 32 - __builtin_clz(v); }
+
+int main() {
+    Node a{nullptr, 1}, b{&a, 2};
+    if (sum(&b) != 3) return 50;                       // 50: expect of a pointer's truth, prefetch
+    if (squares(0b101010) != 135) return 51;           // 51: ctzll
+    volatile unsigned long long v = 0x0102030405060708ull;
+    if (__builtin_bswap64(v) != 0x0807060504030201ull) return 52;     // 52: at run time
+    static_assert(where() == 1);
+    if (where() != 2) return 53;                       // 53: is_constant_evaluated
+    int i = 3;
+    if (__builtin_constant_p(i++) || i != 3) return 54;               // 54: the operand is not evaluated
+    static_assert(known(3) == 3);
+    if (digits(200u) != 8) return 55;                  // 55: a parameter is no constant
+    alignas(16) char buffer[32];
+    char* const p = static_cast<char*>(__builtin_assume_aligned(buffer, 16));
+    if (p != buffer || __builtin_object_size(buffer, 0) != 32) return 56;    // 56: the same address
+    int n = 7;
+    if (*__builtin_launder(&n) != 7) return 57;        // 57: launder
+    return 42;
+}

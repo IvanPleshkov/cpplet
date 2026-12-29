@@ -1,0 +1,56 @@
+// #3462 — `__builtin_add_overflow` and the others: the exact result, stored modulo 2^N, and whether the
+// type of the third argument holds it. Three types that need not be the same.
+constexpr bool add(auto a, auto b, auto want, bool overflow) {
+    decltype(want) r = 0;
+    return __builtin_add_overflow(a, b, &r) == overflow && r == want;
+}
+constexpr bool sub(auto a, auto b, auto want, bool overflow) {
+    decltype(want) r = 0;
+    return __builtin_sub_overflow(a, b, &r) == overflow && r == want;
+}
+constexpr bool mul(auto a, auto b, auto want, bool overflow) {
+    decltype(want) r = 0;
+    return __builtin_mul_overflow(a, b, &r) == overflow && r == want;
+}
+constexpr int max = __INT_MAX__;
+constexpr long long lmax = __LONG_LONG_MAX__;
+static_assert(add(1, 2, 3, false) && add(max, 1, -max - 1, true) && add(-max - 1, -1, max, true));
+static_assert(add(max, 1, 2147483648u, false) && add(max, 1, 2147483648ll, false));
+static_assert(add(200, 100, (unsigned char)44, true) && add(-1, 1u, 0, false) && add(-1, 0, ~0u, true));
+static_assert(add(lmax, lmax, ~0ull - 1, false) && add(~0ull, 1, 0ull, true) && add(~0ull, -1, lmax, true) == false);
+static_assert(sub(1u, 2u, ~0u, true) && sub(1u, 2u, -1, false) && sub(-max - 1, 1, max, true));
+static_assert(sub(0, -max - 1, -max - 1, true) && sub(0ll, -lmax - 1, 9223372036854775808ull, false));
+static_assert(mul(65536, 65536, 0, true) && mul(65536, 65536, 4294967296ll, false) && mul(-3, 7u, -21, false));
+static_assert(mul(-lmax - 1, -1, -lmax - 1, true) && mul(-lmax - 1, 1, -lmax - 1, false) && mul(0, -5, 0u, false));
+static_assert(mul(4294967296ull, 4294967296ull, 0ull, true));
+
+#include <cstddef>
+// What an allocator asks.
+bool bytes(std::size_t n, std::size_t size, std::size_t& out) { return !__builtin_mul_overflow(n, size, &out); }
+template <class T> T saturating(T a, T b) {
+    T r;
+    if (!__builtin_add_overflow(a, b, &r)) return r;
+    const T high = T(~(T(1) << (sizeof(T) * 8 - 1)));
+    return a > 0 ? high : T(-high - 1);
+}
+int main() {
+    std::size_t n = 0;
+    if (!bytes(10, 8, n) || n != 80 || bytes(~std::size_t(0) / 4, 8, n)) return 50;    // 50: size_t
+    if (saturating(max, 5) != max || saturating<signed char>(-100, -100) != -128 || saturating(1ll, 2ll) != 3) return 51;  // 51
+    int i = 0;
+    long l = 0;
+    long long ll = 0;
+    unsigned u = 0;
+    unsigned long ul = 0;
+    unsigned long long ull = 0;
+    if (__builtin_sadd_overflow(1, 2, &i) || i != 3 || !__builtin_ssub_overflow(-max, 2, &i) || i != max) return 52;  // 52
+    if (__builtin_smull_overflow(-3, 7, &l) || l != -21 || !__builtin_saddll_overflow(lmax, 1, &ll)) return 53;       // 53
+    if (!__builtin_usub_overflow(3, 7, &u) || u != -4u || !__builtin_uaddl_overflow(~0ul, 2, &ul) || ul != 1) return 54;  // 54
+    if (!__builtin_umulll_overflow(1ull << 63, 2, &ull) || ull != 0) return 55;        // 55
+#ifdef __SIZEOF_INT128__
+    __int128 wide = 0;
+    if (__builtin_mul_overflow(lmax, lmax, &wide) || wide / lmax != lmax) return 56;   // 56: 128 bits
+    if (!__builtin_add_overflow(~(unsigned __int128)0, 1, &wide) || wide != 0) return 57;    // 57
+#endif
+    return 42;
+}
