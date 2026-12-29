@@ -584,6 +584,22 @@ for runner in bash cpplet-test; do
 done
 rm -rf "${bless_dir}"
 
+# A test reads an empty standard input, whatever the runner's own is.
+in_tmp="$(mktemp -d)"
+mkdir -p "${in_tmp}/tree_interp"
+printf '#include <cstdio>\nint main() { return std::getchar() == EOF ? 42 : 50; }\n' > "${in_tmp}/tree_interp/reads.in"
+echo 42 > "${in_tmp}/tree_interp/reads.exit"
+for runner in tests/run-one.sh ./cpplet-test; do
+    [[ -x "${runner}" ]] || continue
+    if echo text | "${runner}" "${in_tmp}/tree_interp/reads.in" > /dev/null 2>&1; then
+        echo "ok   [${runner}] a test does not read the input of the runner"
+    else
+        echo "FAIL [${runner}] a test does not read the input of the runner"
+        failures=$((failures + 1))
+    fi
+done
+rm -rf "${in_tmp}"
+
 # The liveness fact both runners' bless refusal reads: main was ENTERED —
 # the interpreter's `entered_main` latch, taken after global
 # initialisation; bash reads it as the `[enter-main]` line the runtime

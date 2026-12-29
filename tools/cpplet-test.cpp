@@ -653,6 +653,13 @@ struct RunResult {
     dup2(pipe_w, STDERR_FILENO);
     if (pipe_w > STDERR_FILENO) close(pipe_w);
 
+    // What a test reads does not depend on the runner's own input: a suite that a script starts would take the
+    // lines of that script, one in the background of a terminal would stop.
+    if (const int nothing = open("/dev/null", O_RDONLY); nothing > STDIN_FILENO) {
+        dup2(nothing, STDIN_FILENO);
+        close(nothing);
+    }
+
     std::vector<char*> argv;
     argv.reserve(spec.argv.size() + 1);
     for (const auto& a : spec.argv) argv.push_back(const_cast<char*>(a.c_str()));

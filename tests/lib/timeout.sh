@@ -10,6 +10,9 @@
 # Exit status: 124 on timeout, otherwise the child's own status
 # (128+signal when the child died on a signal).
 #
+# The child reads /dev/null: what a test does must not depend on the input of
+# the runner (a script's own lines, a terminal).
+#
 # perl's alarm is used rather than coreutils `timeout` because the
 # latter is not installed by default on macOS.
 #
@@ -21,7 +24,7 @@ run_with_timeout() {
     perl -e '
         my $t = shift @ARGV;
         my $pid = fork // exit 127;
-        if ($pid == 0) { setpgrp(0, 0); exec @ARGV; exit 127; }
+        if ($pid == 0) { setpgrp(0, 0); open(STDIN, "<", "/dev/null"); exec @ARGV; exit 127; }
         $SIG{ALRM} = sub { kill "KILL", -$pid; waitpid $pid, 0; exit 124 };
         alarm $t;
         waitpid $pid, 0;
