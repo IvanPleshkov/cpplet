@@ -341,21 +341,21 @@ void fold_intrinsic_template_args(Node& n, SymbolTable& st);
 // implicitly instantiated ([temp.inst]/2, /11) — and instantiating it
 // eagerly never ends when each specialisation names a bigger one
 // ("instantiation depth exceeded"; `Wrap<Wrap<T>>* up` grew its keys
-// until the run timed out). A chain that shrinks (`TL<T...>*` in
-// `TL<H, T...>`) or moves sideways (`L<N + 1>*`) may end on its own and
-// is never cut, nor is a growing one whose template has a specialisation
-// to end it at; only a growing chain of a specialisation-free template
+// until the run timed out). So does a number that counts, `L<N + 1>* next`.
+// A chain that shrinks (`TL<T...>*` in `TL<H, T...>`) may end on its own and
+// is never cut, nor is one whose template has a specialisation
+// to end it at; only an endless chain of a specialisation-free template
 // already this deep is, so every finite chain a program reached before
 // stays eager.
 constexpr int kPointeeDeferDepth = 16;
 // The same for such an id in a member function (`P<V<T>> many() const;` of `P<T>`), much earlier: there the
-// chain never ended, whatever its length.
+// chain never ended, whatever its length. And for one that counts, `Mat<N - 1> minor() const;` of `Mat<N>`.
 constexpr int kMemberFunctionDeferDepth = 4;
 extern const std::unordered_set<const Node*>* g_deferred_pointee_ids;
 bool template_has_no_specialization(const SymbolTable& st,
                                     const Node* template_decl);
 void collect_deferred_pointee_ids(const Node& tree, std::string_view self,
-                                  const Node* own_args, int depth,
+                                  const Node* own_args, int depth, const target::TargetInfo& ti,
                                   std::unordered_set<const Node*>& out);
 extern thread_local bool g_scan_waits_for_locals;
 // The aliases `using string = basic_string<char>;` in a namespace, as std::pmr, that the program
