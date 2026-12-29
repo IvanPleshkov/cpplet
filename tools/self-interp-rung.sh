@@ -69,6 +69,7 @@ p3)     probe=$probes/p3_preprocessing_token_lexer.cpp
 p4)     probe=$probes/p4_preprocessor.cpp
         tus=(src/preprocessor/preprocessor.cpp
              src/preprocessor/expression_evaluator.cpp
+             src/gnu_builtins.cpp
              src/lexer/source_character_mapper.cpp
              src/lexer/line_splicer.cpp
              src/lexer/preprocessing_token_lexer.cpp
