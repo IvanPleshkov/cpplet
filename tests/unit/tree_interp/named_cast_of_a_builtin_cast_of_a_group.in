@@ -1,0 +1,35 @@
+// `(I)(long)(a)`: the group behind the name of a builtin type is the operand of that cast, and the
+// cast the operand of `(I)`. 42 = all checks passed.
+using I = int;
+typedef unsigned long size_type;
+struct S { int v; int g(int k) { return v + k; } };
+int f(int x) { return x; }
+int call(int (*g)(int), int a) { return (g)(a); }
+template <class T> T narrowed(int a) { return (T)(char)(a); }
+template <class T> int size_of_it() { return sizeof((T)(int)(3)); }
+
+int main() {
+    int a = 300, b[3] = {1, 2, 3};
+    S s{4}, *p = &s;
+    int r = (I)(long)(a);
+    if (r != 300) return 50;
+    if ((I)(char)(a) != 44) return 51;
+    if ((I)(char)(a + 1) != 45) return 52;
+    r = 1 + (I)(char)(a);
+    if (r != 45) return 53;
+    if ((I)(I)(char)(a) - 1 != 43) return 54;
+    if ((I)(long)(b)[1] != 2) return 55;
+    if ((I)(long)(p)->v != 4) return 56;
+    if ((I)(long)(s).g(1) != 5) return 57;
+    if ((I)(long)(f)(2) != 2) return 58;
+    (I)(long)(a);
+    char* null = nullptr;
+    size_type n = (size_type)(long)(null);
+    if (n != 0) return 59;
+    if (call(f, 3) != 3) return 60;
+    if (narrowed<short>(300) != 44) return 61;
+    if (size_of_it<short>() != 2) return 62;
+    int x((I)(char)(a));
+    if (x != 44) return 63;
+    return 42;
+}
