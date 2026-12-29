@@ -814,6 +814,16 @@ bool names_local_hidden_from(const Node& operand, SymbolTable& st,
             if (found && found != pin && found->owning_scope
                 && (found->owning_scope->kind == ScopeKind::Global
                     || found->owning_scope->kind == ScopeKind::Namespace)) return true;
+            // `reverse_iterator<decltype(t.end())>` for a variable `t` of `main`, asked inside a member function that
+            // has a `t` of its own. The variable of a template is another one in each instance: there the name decides.
+            const auto function_around = [](const Scope* s) {
+                while (s && s->kind != ScopeKind::Function) s = s->parent;
+                return s;
+            };
+            if (found && found != pin && found->kind == DeclKind::Variable && !scope_inside_template(pin->owning_scope)) {
+                const Scope* const other = function_around(found->owning_scope);
+                if (other && other != function_around(pin->owning_scope)) return true;
+            }
         }
     }
     for (const auto& c : operand.children) {

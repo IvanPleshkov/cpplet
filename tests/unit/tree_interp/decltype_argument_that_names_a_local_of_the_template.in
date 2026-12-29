@@ -1,0 +1,34 @@
+// `Rev<decltype(t.end())>` for a variable `t` of `main`: `get` has a `t` of its own, and the operand was looked up
+// there. The compiler asked for the type of that `t`, which is `decltype(t.end())`, until its stack was full.
+template <class I> struct Rev {
+    I current;
+    auto operator*() const { auto t = current; return *--t; }
+    Rev& operator--() { ++current; return *this; }
+    template <class Q> int size(Q q) const { auto t = q; I x{current}; return sizeof(t) * 10 + sizeof(x); }
+};
+template <class F> struct View {
+    int a[3];
+    F f;
+    auto begin() { return Rev<int*>{a + 3}; }
+    auto end() { return Rev<int*>{a}; }
+};
+template <class F> auto make(F f) { return View<F>{{1, 2, 3}, f}; }
+template <class T> int narrow(T x) { long t = 0; T u = x; return sizeof(T) + sizeof(u) + (int)t; }
+
+int main() {
+    auto t = make([](int x) { return x; });
+    using R = Rev<decltype(t.end().current)>;
+    R i{t.end().current + 1};
+    if (*i != 1) return 50;
+    using N = Rev<decltype(t.end())>;
+    N n{t.end()};
+    if (*n != 1) return 51;
+    if (n.size('c') != 10 + (int)sizeof(int*)) return 52;
+    {
+        char t = 1;
+        if (narrow<decltype(t)>(t) != 2) return 53;
+        Rev<decltype(&t)> c{&t + 1};
+        if (*c != 1) return 54;
+    }
+    return 42;
+}
