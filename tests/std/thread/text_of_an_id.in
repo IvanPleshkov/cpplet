@@ -1,0 +1,35 @@
+// [thread.thread.id]: an id in a stream and in `std::format`. `std::cout << std::this_thread::get_id()` had no body.
+#include <format>
+#include <sstream>
+#include <string>
+#include <thread>
+
+int main() {
+    const std::thread::id here = std::this_thread::get_id();
+    std::ostringstream a, b, none;
+    a << here;
+    std::thread other([&b] { b << std::this_thread::get_id(); });
+    const std::thread::id there = other.get_id();
+    other.join();
+    if (a.str().empty() || b.str().empty() || a.str() == b.str()) return 50;
+    std::ostringstream again;
+    again << there;
+    if (again.str() != b.str()) return 51;
+    none << std::thread::id();
+    if (none.str() == a.str() || none.str() == b.str()) return 52;
+    // The same text.
+    if (std::format("{}", here) != a.str()) return 53;
+    if (std::format("[{:*<40}]", here) != "[" + a.str() + std::string(40 - a.str().size(), '*') + "]") return 54;
+    std::wostringstream w;
+    w << here;
+    if (w.str().size() != a.str().size() || w.str()[0] != static_cast<wchar_t>(a.str()[0])) return 55;
+    try {
+        (void)std::vformat("{:s}", std::make_format_args(here));
+        return 56;
+    } catch (const std::format_error&) {}
+    try {
+        (void)std::vformat("{:.3}", std::make_format_args(here));
+        return 57;
+    } catch (const std::format_error&) {}
+    return 42;
+}

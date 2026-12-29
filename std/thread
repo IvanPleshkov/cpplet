@@ -194,13 +194,27 @@ template<> struct hash<thread::id> {
     }
 };
 
+// The text of an id, for a stream and for `format`.
+template<class CharT> basic_string<CharT> __text_of(thread::id id) {
+    const string text = id == thread::id() ? string("thread::id of a non-executing thread") : to_string(id.v);
+    return basic_string<CharT>(text.begin(), text.end());
+}
 template<class CharT, class Traits>
-basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, thread::id id);
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, thread::id id) { return os << __text_of<CharT>(id).c_str(); }
 
 // https://en.cppreference.com/w/cpp/thread/thread/id/formatter
-template<class CharT> struct formatter<thread::id, CharT> {
-    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
-    template<class FormatContext> auto format(thread::id, FormatContext&) const { throw 0; }
+// Its format-spec is an alignment and a width.
+template<class CharT> struct formatter<thread::id, CharT> : formatter<basic_string_view<CharT>, CharT> {
+    template<class ParseContext> constexpr auto parse(ParseContext& pc) {
+        const auto end = formatter<basic_string_view<CharT>, CharT>::parse(pc);
+        auto& spec = this->__spec;
+        if (spec.type || spec.precision >= 0 || spec.precision_arg >= 0) throw format_error("format error: the id of a thread takes a width only");
+        if (!spec.align) spec.align = '>';
+        return end;
+    }
+    template<class FormatContext> auto format(thread::id id, FormatContext& ctx) const {
+        return formatter<basic_string_view<CharT>, CharT>::format(__text_of<CharT>(id), ctx);
+    }
 };
 
 }  // namespace std
