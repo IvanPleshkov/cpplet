@@ -1,0 +1,57 @@
+// #3448: a constructor template whose guard holds is preferred to the copy constructor where it
+// binds better: `E(U&&)` for an object that is not const, and for an object of a derived class.
+template <bool B, class T = void> struct enable_if {};
+template <class T> struct enable_if<true, T> { using type = T; };
+template <bool B, class T = void> using enable_if_t = typename enable_if<B, T>::type;
+template <class T> struct plain { using type = T; };
+template <class T> struct plain<T&> { using type = T; };
+template <class T> struct plain<const T&> { using type = T; };
+template <class T> struct plain<const T> { using type = T; };
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <class...> using void_t = void;
+template <class T> T&& declval();
+template <class T> concept Big = sizeof(T) > 0;
+
+struct Default { int how = 0; Default() = default; Default(const Default&) : how(1) {}
+    template <class U, class = enable_if_t<(sizeof(U) > 0)>> Default(U&&) : how(2) {} };
+struct Value { int how = 0; Value() = default; Value(const Value&) : how(1) {}
+    template <class U, enable_if_t<!same<U, int>, int> = 0> Value(U&&) : how(2) {} };
+struct Param { int how = 0; Param() = default; Param(const Param&) : how(1) {}
+    template <class U> Param(U&&, enable_if_t<(sizeof(U) > 0)>* = nullptr) : how(2) {} };
+struct Member { int how = 0; Member() = default; Member(const Member&) : how(1) {}
+    template <class U, class = void_t<decltype(declval<U>().how)>> Member(U&&) : how(2) {} };
+struct Other { int how = 0; Other() = default; Other(const Other&) : how(1) {}
+    template <class U, class V = int, int N = 3> Other(U&&) noexcept(sizeof(U) > 0) : how(2) {} };
+struct Named { int how = 0; Named() = default; Named(const Named&) : how(1) {}
+    template <Big U, class = enable_if_t<(sizeof(U) > 0)>> Named(U&&) : how(2) {} };
+// The guard says no: the copy constructor.
+struct NotSelf { int how = 0; NotSelf() = default; NotSelf(const NotSelf&) : how(1) {}
+    template <class U, class = enable_if_t<!same<typename plain<U>::type, NotSelf>>> NotSelf(U&&) : how(2) {} };
+struct NoMember { int how = 0; NoMember() = default; NoMember(const NoMember&) : how(1) {}
+    template <class U, class = void_t<decltype(declval<U>().nothing)>> NoMember(U&&) : how(2) {} };
+
+template <class T> struct Derived : T {};
+template <class T> int take(T t) { return t.how; }
+template <class T> T give() { T t; return t; }
+template <class T> int all(int direct, int derived) {
+    T t; const T c;
+    T a = t; T b(t); T d = c; T* n = new T(t);
+    if (a.how != direct || b.how != direct || n->how != direct || take(t) != direct) return 1;
+    if (d.how != 1 || give<T>().how == 2) return 2;
+    Derived<T> s;
+    T e = s; T f(s);
+    if (e.how != derived || f.how != derived || take<T>(s) != derived) return 3;
+    return 0;
+}
+int main() {
+    if (int r = all<Default>(2, 2)) return 50 + r;
+    if (int r = all<Value>(2, 2)) return 54 + r;
+    if (int r = all<Param>(2, 2)) return 58 + r;
+    if (int r = all<Member>(2, 2)) return 62 + r;
+    if (int r = all<Other>(2, 2)) return 66 + r;
+    if (int r = all<Named>(2, 2)) return 70 + r;
+    if (int r = all<NotSelf>(1, 2)) return 74 + r;
+    if (int r = all<NoMember>(1, 1)) return 78 + r;
+    return 42;
+}
