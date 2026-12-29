@@ -61,6 +61,9 @@ public:
         : _data(), _comp(c) {
         while (first != last) { insert(*first); ++first; }
     }
+    template<__range_of<value_type> R> flat_set(from_range_t, R&& rg, const Compare& c = Compare()) : _data(), _comp(c) {
+        insert_range(static_cast<R&&>(rg));
+    }
     flat_set(initializer_list<value_type> il, const Compare& c = Compare())
         : _data(), _comp(c) {
         const Key* src = il.begin();
@@ -150,6 +153,9 @@ public:
     iterator insert(const_iterator, Key&& v) { return insert(static_cast<const Key&>(v)).first; }
     template<class InputIt> void insert(InputIt first, InputIt last) {
         while (first != last) { insert(*first); ++first; }
+    }
+    template<__range_of<value_type> R> void insert_range(R&& rg) {
+        for (auto&& x : rg) insert(static_cast<decltype(x)&&>(x));
     }
     void insert(initializer_list<value_type> il) {
         const Key* src = il.begin();

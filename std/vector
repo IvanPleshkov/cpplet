@@ -78,7 +78,7 @@ public:
         : _data(nullptr), _size(0), _cap(0), _alloc(a) {
         _make_range(first, last);
     }
-    template<class R> constexpr vector(from_range_t, R&& rg, const Allocator& a = Allocator())
+    template<__range_of<T> R> constexpr vector(from_range_t, R&& rg, const Allocator& a = Allocator())
         : _data(nullptr), _size(0), _cap(0), _alloc(a) {
         _make_range(ranges::begin(rg), ranges::end(rg));
     }
@@ -163,7 +163,7 @@ public:
     constexpr void assign(size_type n, const T& value) { _assign_counted(__vector_source<T>{__builtin_addressof(value), 0}, n); }
     constexpr void assign(initializer_list<T> il) { _assign_counted(__vector_source<T>{il.begin(), 1}, il.size()); }
     // https://en.cppreference.com/w/cpp/container/vector/assign_range
-    template<class R> constexpr void assign_range(R&& rg) { _assign_range(ranges::begin(rg), ranges::end(rg)); }
+    template<__range_of<T> R> constexpr void assign_range(R&& rg) { _assign_range(ranges::begin(rg), ranges::end(rg)); }
     // https://en.cppreference.com/w/cpp/container/vector/get_allocator
     constexpr allocator_type get_allocator() const noexcept { return _alloc; }
 
@@ -286,7 +286,7 @@ public:
         ++_size;
     }
     // https://en.cppreference.com/w/cpp/container/vector/append_range
-    template<class R> constexpr void append_range(R&& rg) {
+    template<__range_of<T> R> constexpr void append_range(R&& rg) {
         _insert_range(_size, ranges::begin(rg), ranges::end(rg));
     }
     // https://en.cppreference.com/w/cpp/container/vector/pop_back
@@ -343,7 +343,7 @@ public:
         return _insert_range(pos - _data, first, last);
     }
     // https://en.cppreference.com/w/cpp/container/vector/insert_range
-    template<class R> constexpr iterator insert_range(const_iterator pos, R&& rg) {
+    template<__range_of<T> R> constexpr iterator insert_range(const_iterator pos, R&& rg) {
         return _insert_range(pos - _data, ranges::begin(rg), ranges::end(rg));
     }
     constexpr iterator insert(const_iterator pos, initializer_list<T> il) {
@@ -625,8 +625,8 @@ private:
 
 template<class InputIt, class Allocator = allocator<typename iterator_traits<InputIt>::value_type>>
 vector(InputIt, InputIt, Allocator = Allocator()) -> vector<typename iterator_traits<InputIt>::value_type, Allocator>;
-template<class R, class Allocator = allocator<iter_value_t<decltype(ranges::begin(declval<R&>()))>>>
-vector(from_range_t, R&&, Allocator = Allocator()) -> vector<iter_value_t<decltype(ranges::begin(declval<R&>()))>, Allocator>;
+template<class R, class Allocator = allocator<__range_value<R>>>
+vector(from_range_t, R&&, Allocator = Allocator()) -> vector<__range_value<R>, Allocator>;
 
 // https://en.cppreference.com/w/cpp/container/vector/operator_cmp
 template<class T, class Allocator>
@@ -767,7 +767,7 @@ public:
     template<class InputIt>
     requires __iterator_argument<InputIt>
     constexpr vector(InputIt first, InputIt last, const Allocator& a = Allocator()) : _cells(first, last, a) {}
-    template<class R> constexpr vector(from_range_t, R&& rg, const Allocator& a = Allocator())
+    template<__range_of<bool> R> constexpr vector(from_range_t, R&& rg, const Allocator& a = Allocator())
         : _cells(from_range, static_cast<R&&>(rg), a) {}
     constexpr vector(const vector& x) = default;
     constexpr vector(vector&& x) = default;
@@ -783,7 +783,7 @@ public:
     constexpr void assign(InputIt first, InputIt last) { _cells.assign(first, last); }
     constexpr void assign(size_type n, const bool& value) { _cells.assign(n, value); }
     constexpr void assign(initializer_list<bool> il) { _cells.assign(il.begin(), il.end()); }
-    template<class R> constexpr void assign_range(R&& rg) { _cells.assign_range(static_cast<R&&>(rg)); }
+    template<__range_of<bool> R> constexpr void assign_range(R&& rg) { _cells.assign_range(static_cast<R&&>(rg)); }
     constexpr allocator_type get_allocator() const noexcept { return allocator_type(_cells.get_allocator()); }
 
     constexpr iterator begin() noexcept { return iterator(_cells.data()); }
@@ -826,7 +826,7 @@ public:
         return reference(_cells.emplace_back(static_cast<Args&&>(args)...));
     }
     constexpr void push_back(const bool& x) { _cells.emplace_back(x); }
-    template<class R> constexpr void append_range(R&& rg) { _cells.append_range(static_cast<R&&>(rg)); }
+    template<__range_of<bool> R> constexpr void append_range(R&& rg) { _cells.append_range(static_cast<R&&>(rg)); }
     constexpr void pop_back() { _cells.pop_back(); }
     template<class... Args> constexpr iterator emplace(const_iterator pos, Args&&... args) {
         return iterator(_cells.emplace(pos._at, static_cast<Args&&>(args)...));
@@ -838,7 +838,7 @@ public:
     constexpr iterator insert(const_iterator pos, InputIt first, InputIt last) {
         return iterator(_cells.insert(pos._at, first, last));
     }
-    template<class R> constexpr iterator insert_range(const_iterator pos, R&& rg) {
+    template<__range_of<bool> R> constexpr iterator insert_range(const_iterator pos, R&& rg) {
         return iterator(_cells.insert_range(pos._at, static_cast<R&&>(rg)));
     }
     constexpr iterator insert(const_iterator pos, initializer_list<bool> il) {

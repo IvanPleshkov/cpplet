@@ -447,7 +447,7 @@ public:
         }
     }
     // https://en.cppreference.com/w/cpp/string/basic_string/basic_string (11)
-    template<class R> constexpr basic_string(from_range_t, R&& rg, const Allocator& a = Allocator())
+    template<__range_of<CharT> R> constexpr basic_string(from_range_t, R&& rg, const Allocator& a = Allocator())
         : _data(nullptr), _size(0), _cap(0), _alloc(a) {
         _init_empty();
         auto last = ranges::end(rg);
@@ -624,18 +624,18 @@ public:
         return append(basic_string(first, last, _alloc));
     }
     // The four of [container.reqmts] for a range: a string made first, as the range may lie in this one.
-    template<class R> constexpr basic_string& append_range(R&& rg) {
+    template<__range_of<CharT> R> constexpr basic_string& append_range(R&& rg) {
         return append(basic_string(from_range, static_cast<R&&>(rg), _alloc));
     }
-    template<class R> constexpr basic_string& assign_range(R&& rg) {
+    template<__range_of<CharT> R> constexpr basic_string& assign_range(R&& rg) {
         return assign(basic_string(from_range, static_cast<R&&>(rg), _alloc));
     }
-    template<class R> constexpr iterator insert_range(const_iterator p, R&& rg) {
+    template<__range_of<CharT> R> constexpr iterator insert_range(const_iterator p, R&& rg) {
         const size_type pos = p - _data;
         insert(pos, basic_string(from_range, static_cast<R&&>(rg), _alloc));
         return _data + pos;
     }
-    template<class R> constexpr basic_string& replace_with_range(const_iterator i1, const_iterator i2, R&& rg) {
+    template<__range_of<CharT> R> constexpr basic_string& replace_with_range(const_iterator i1, const_iterator i2, R&& rg) {
         return replace(static_cast<size_type>(i1 - _data), static_cast<size_type>(i2 - i1),
                        basic_string(from_range, static_cast<R&&>(rg), _alloc));
     }

@@ -139,7 +139,7 @@ public:
     deque(InputIt first, InputIt last, const Allocator& a = Allocator()) : deque(a) {
         _append_range(first, last);
     }
-    template<class R> deque(from_range_t, R&& rg, const Allocator& a = Allocator()) : deque(a) {
+    template<__range_of<T> R> deque(from_range_t, R&& rg, const Allocator& a = Allocator()) : deque(a) {
         _append_range(ranges::begin(rg), ranges::end(rg));
     }
     deque(const deque& x) : deque(_traits::select_on_container_copy_construction(x._alloc)) {
@@ -205,7 +205,7 @@ public:
     void assign(size_type n, const T& value) { _assign_counted(__vector_source<T>{addressof(value), 0}, n); }
     void assign(initializer_list<T> il) { _assign_counted(__vector_source<T>{il.begin(), 1}, il.size()); }
     // https://en.cppreference.com/w/cpp/container/deque/assign_range
-    template<class R> void assign_range(R&& rg) { _assign_range(ranges::begin(rg), ranges::end(rg)); }
+    template<__range_of<T> R> void assign_range(R&& rg) { _assign_range(ranges::begin(rg), ranges::end(rg)); }
     allocator_type get_allocator() const noexcept { return _alloc; }
 
     iterator begin() noexcept { return _place<T>(0); }
@@ -284,8 +284,8 @@ public:
         return front();
     }
     // https://en.cppreference.com/w/cpp/container/deque/append_range
-    template<class R> void append_range(R&& rg) { _append_range(ranges::begin(rg), ranges::end(rg)); }
-    template<class R> void prepend_range(R&& rg) { _insert_range(0, ranges::begin(rg), ranges::end(rg)); }
+    template<__range_of<T> R> void append_range(R&& rg) { _append_range(ranges::begin(rg), ranges::end(rg)); }
+    template<__range_of<T> R> void prepend_range(R&& rg) { _insert_range(0, ranges::begin(rg), ranges::end(rg)); }
 
     void pop_front() { _drop_first(1); }
     void pop_back() { _drop_from(_size - 1); }
@@ -355,7 +355,7 @@ public:
     iterator insert(const_iterator pos, InputIt first, InputIt last) {
         return _insert_range(pos - cbegin(), first, last);
     }
-    template<class R> iterator insert_range(const_iterator pos, R&& rg) {
+    template<__range_of<T> R> iterator insert_range(const_iterator pos, R&& rg) {
         return _insert_range(pos - cbegin(), ranges::begin(rg), ranges::end(rg));
     }
     iterator insert(const_iterator pos, initializer_list<T> il) {
@@ -595,8 +595,8 @@ private:
 // https://en.cppreference.com/w/cpp/container/deque/deduction_guides
 template<class InputIt, class Allocator = allocator<typename iterator_traits<InputIt>::value_type>>
 deque(InputIt, InputIt, Allocator = Allocator()) -> deque<typename iterator_traits<InputIt>::value_type, Allocator>;
-template<class R, class Allocator = allocator<iter_value_t<decltype(ranges::begin(declval<R&>()))>>>
-deque(from_range_t, R&&, Allocator = Allocator()) -> deque<iter_value_t<decltype(ranges::begin(declval<R&>()))>, Allocator>;
+template<class R, class Allocator = allocator<__range_value<R>>>
+deque(from_range_t, R&&, Allocator = Allocator()) -> deque<__range_value<R>, Allocator>;
 
 template<class T, class Allocator>
 bool operator==(const deque<T, Allocator>& a, const deque<T, Allocator>& b) {

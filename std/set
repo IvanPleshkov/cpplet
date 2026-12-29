@@ -59,6 +59,10 @@ public:
         insert(first, last);
     }
     template<class InputIt> set(InputIt first, InputIt last, const Allocator& a) : set(first, last, Compare(), a) {}
+    template<__range_of<value_type> R> set(from_range_t, R&& rg, const Compare& c = Compare(), const Allocator& a = Allocator()) : _tree(c, a) {
+        insert_range(static_cast<R&&>(rg));
+    }
+    template<__range_of<value_type> R> set(from_range_t, R&& rg, const Allocator& a) : set(from_range, static_cast<R&&>(rg), Compare(), a) {}
     ~set() {}
     set& operator=(const set& o) { _tree = o._tree; return *this; }
     set& operator=(set&& o) noexcept(is_nothrow_move_assignable_v<Tree>) { _tree = static_cast<Tree&&>(o._tree); return *this; }
@@ -120,6 +124,9 @@ public:
     template<class InputIt> void insert(InputIt first, InputIt last) {
         while (first != last) { insert(*first); ++first; }
     }
+    template<__range_of<value_type> R> void insert_range(R&& rg) {
+        for (auto&& x : rg) insert(static_cast<decltype(x)&&>(x));
+    }
     void insert(initializer_list<Key> il) { insert(il.begin(), il.end()); }
     size_type erase(const Key& k) {
         auto first = lower_bound(k), last = upper_bound(k);
@@ -168,6 +175,8 @@ public:
 };
 
 // https://en.cppreference.com/w/cpp/container/set/deduction_guides
+template<class R, class Compare = less<__range_value<R>>, class Allocator = allocator<__range_value<R>>>
+set(from_range_t, R&&, Compare = Compare(), Allocator = Allocator()) -> set<__range_value<R>, Compare, Allocator>;
 template<class InputIt, class Compare = less<typename iterator_traits<InputIt>::value_type>, class Allocator = allocator<typename iterator_traits<InputIt>::value_type>>
 set(InputIt, InputIt, Compare = Compare(), Allocator = Allocator())
     -> set<typename iterator_traits<InputIt>::value_type, Compare, Allocator>;
@@ -253,6 +262,10 @@ public:
         insert(first, last);
     }
     template<class InputIt> multiset(InputIt first, InputIt last, const Allocator& a) : multiset(first, last, Compare(), a) {}
+    template<__range_of<value_type> R> multiset(from_range_t, R&& rg, const Compare& c = Compare(), const Allocator& a = Allocator()) : _tree(c, a) {
+        insert_range(static_cast<R&&>(rg));
+    }
+    template<__range_of<value_type> R> multiset(from_range_t, R&& rg, const Allocator& a) : multiset(from_range, static_cast<R&&>(rg), Compare(), a) {}
     ~multiset() {}
     multiset& operator=(const multiset& o) { _tree = o._tree; return *this; }
     multiset& operator=(multiset&& o) noexcept(is_nothrow_move_assignable_v<Tree>) { _tree = static_cast<Tree&&>(o._tree); return *this; }
@@ -315,6 +328,9 @@ public:
     template<class InputIt> void insert(InputIt first, InputIt last) {
         while (first != last) { insert(*first); ++first; }
     }
+    template<__range_of<value_type> R> void insert_range(R&& rg) {
+        for (auto&& x : rg) insert(static_cast<decltype(x)&&>(x));
+    }
     void insert(initializer_list<Key> il) { insert(il.begin(), il.end()); }
     size_type erase(const Key& k) {
         auto first = lower_bound(k), last = upper_bound(k);
@@ -363,6 +379,8 @@ public:
 };
 
 // https://en.cppreference.com/w/cpp/container/multiset/deduction_guides
+template<class R, class Compare = less<__range_value<R>>, class Allocator = allocator<__range_value<R>>>
+multiset(from_range_t, R&&, Compare = Compare(), Allocator = Allocator()) -> multiset<__range_value<R>, Compare, Allocator>;
 template<class InputIt, class Compare = less<typename iterator_traits<InputIt>::value_type>, class Allocator = allocator<typename iterator_traits<InputIt>::value_type>>
 multiset(InputIt, InputIt, Compare = Compare(), Allocator = Allocator())
     -> multiset<typename iterator_traits<InputIt>::value_type, Compare, Allocator>;

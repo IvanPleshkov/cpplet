@@ -103,7 +103,7 @@ public:
     forward_list(InputIt first, InputIt last, const Allocator& a = Allocator()) : forward_list(a) {
         _add_range(&_before, first, last);
     }
-    template<class R> forward_list(from_range_t, R&& rg, const Allocator& a = Allocator()) : forward_list(a) {
+    template<__range_of<T> R> forward_list(from_range_t, R&& rg, const Allocator& a = Allocator()) : forward_list(a) {
         _add_range(&_before, ranges::begin(rg), ranges::end(rg));
     }
     forward_list(const forward_list& x)
@@ -172,7 +172,7 @@ public:
     requires __iterator_argument<InputIt>
     void assign(InputIt first, InputIt last) { _assign_range(first, last); }
     void assign(initializer_list<T> il) { _assign_range(il.begin(), il.end()); }
-    template<class R> void assign_range(R&& rg) { _assign_range(ranges::begin(rg), ranges::end(rg)); }
+    template<__range_of<T> R> void assign_range(R&& rg) { _assign_range(ranges::begin(rg), ranges::end(rg)); }
     allocator_type get_allocator() const noexcept { return allocator_type(_alloc); }
 
     // https://en.cppreference.com/w/cpp/container/forward_list/before_begin
@@ -208,7 +208,7 @@ public:
     template<class... Args> reference emplace_front(Args&&... args) {
         return _value(_add(&_before, static_cast<Args&&>(args)...));
     }
-    template<class R> void prepend_range(R&& rg) { insert_range_after(before_begin(), static_cast<R&&>(rg)); }
+    template<__range_of<T> R> void prepend_range(R&& rg) { insert_range_after(before_begin(), static_cast<R&&>(rg)); }
     void pop_front() { erase_after(before_begin()); }
 
     // https://en.cppreference.com/w/cpp/container/forward_list/emplace_after
@@ -236,7 +236,7 @@ public:
     iterator insert_after(const_iterator pos, initializer_list<T> il) {
         return insert_after(pos, il.begin(), il.end());
     }
-    template<class R> iterator insert_range_after(const_iterator pos, R&& rg) {
+    template<__range_of<T> R> iterator insert_range_after(const_iterator pos, R&& rg) {
         forward_list made(get_allocator());
         _links* const back = made._add_range(&made._before, ranges::begin(rg), ranges::end(rg));
         return _splice_made(pos, made, back);
@@ -465,8 +465,8 @@ private:
 template<class InputIt, class Allocator = allocator<typename iterator_traits<InputIt>::value_type>>
 forward_list(InputIt, InputIt, Allocator = Allocator())
     -> forward_list<typename iterator_traits<InputIt>::value_type, Allocator>;
-template<class R, class Allocator = allocator<iter_value_t<decltype(ranges::begin(declval<R&>()))>>>
-forward_list(from_range_t, R&&, Allocator = Allocator()) -> forward_list<iter_value_t<decltype(ranges::begin(declval<R&>()))>, Allocator>;
+template<class R, class Allocator = allocator<__range_value<R>>>
+forward_list(from_range_t, R&&, Allocator = Allocator()) -> forward_list<__range_value<R>, Allocator>;
 
 template<class T, class Allocator>
 bool operator==(const forward_list<T, Allocator>& a, const forward_list<T, Allocator>& b) {

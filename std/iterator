@@ -280,6 +280,16 @@ concept forward_iterator = input_iterator<I> && derived_from<__iter_concept_t<I>
 // `vector<long>(3, 2)` and `list<T*>{nullptr, nullptr}` have no iterators.
 template<class I>
 concept __iterator_argument = !is_integral_v<I> && requires(I& i) { *i; ++i; };
+// The value type of a range, for the deduction guides of the containers.
+template<class R> using __range_value = iter_value_t<decltype(ranges::begin(declval<R&>()))>;
+// [container.intro.reqmts]: `container-compatible-range<T>`, what `append_range` and its like and the constructors
+// with `from_range` take.
+template<class R, class T>
+concept __range_of = requires(R& r) {
+    ranges::end(r);
+    requires input_iterator<decltype(ranges::begin(r))>;
+    requires convertible_to<iter_reference_t<decltype(ranges::begin(r))>, T>;
+};
 // An iterator that says of itself that its range can be walked again: what a
 // container asks before it counts the elements of a range. The tag decides, an
 // input iterator may well have all the operations of the concept above.

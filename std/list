@@ -105,7 +105,7 @@ public:
     list(InputIt first, InputIt last, const Allocator& a = Allocator()) : list(a) {
         _append_range(first, last);
     }
-    template<class R> list(from_range_t, R&& rg, const Allocator& a = Allocator()) : list(a) {
+    template<__range_of<T> R> list(from_range_t, R&& rg, const Allocator& a = Allocator()) : list(a) {
         _append_range(ranges::begin(rg), ranges::end(rg));
     }
     list(const list& x)
@@ -169,7 +169,7 @@ public:
     requires __iterator_argument<InputIt>
     void assign(InputIt first, InputIt last) { _assign_range(first, last); }
     void assign(initializer_list<T> il) { _assign_range(il.begin(), il.end()); }
-    template<class R> void assign_range(R&& rg) { _assign_range(ranges::begin(rg), ranges::end(rg)); }
+    template<__range_of<T> R> void assign_range(R&& rg) { _assign_range(ranges::begin(rg), ranges::end(rg)); }
     allocator_type get_allocator() const noexcept { return allocator_type(_alloc); }
 
     // https://en.cppreference.com/w/cpp/container/list/begin
@@ -216,8 +216,8 @@ public:
     template<class... Args> reference emplace_back(Args&&... args) {
         return *emplace(end(), static_cast<Args&&>(args)...);
     }
-    template<class R> void append_range(R&& rg) { insert_range(end(), static_cast<R&&>(rg)); }
-    template<class R> void prepend_range(R&& rg) { insert_range(begin(), static_cast<R&&>(rg)); }
+    template<__range_of<T> R> void append_range(R&& rg) { insert_range(end(), static_cast<R&&>(rg)); }
+    template<__range_of<T> R> void prepend_range(R&& rg) { insert_range(begin(), static_cast<R&&>(rg)); }
     void pop_front() { erase(begin()); }
     void pop_back() { erase(const_iterator(_end.prev)); }
 
@@ -244,7 +244,7 @@ public:
         return _splice_made(pos, made);
     }
     iterator insert(const_iterator pos, initializer_list<T> il) { return insert(pos, il.begin(), il.end()); }
-    template<class R> iterator insert_range(const_iterator pos, R&& rg) {
+    template<__range_of<T> R> iterator insert_range(const_iterator pos, R&& rg) {
         list made(get_allocator());
         made._append_range(ranges::begin(rg), ranges::end(rg));
         return _splice_made(pos, made);
@@ -463,8 +463,8 @@ private:
 // https://en.cppreference.com/w/cpp/container/list/deduction_guides
 template<class InputIt, class Allocator = allocator<typename iterator_traits<InputIt>::value_type>>
 list(InputIt, InputIt, Allocator = Allocator()) -> list<typename iterator_traits<InputIt>::value_type, Allocator>;
-template<class R, class Allocator = allocator<iter_value_t<decltype(ranges::begin(declval<R&>()))>>>
-list(from_range_t, R&&, Allocator = Allocator()) -> list<iter_value_t<decltype(ranges::begin(declval<R&>()))>, Allocator>;
+template<class R, class Allocator = allocator<__range_value<R>>>
+list(from_range_t, R&&, Allocator = Allocator()) -> list<__range_value<R>, Allocator>;
 
 template<class T, class Allocator>
 bool operator==(const list<T, Allocator>& a, const list<T, Allocator>& b) {

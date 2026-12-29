@@ -32,7 +32,7 @@ public:
     template<class InputIt>
         requires (!is_integral_v<InputIt>)
     queue(InputIt first, InputIt last) : c(first, last) {}
-    template<class R> queue(from_range_t, R&& rg) : c() { push_range(static_cast<R&&>(rg)); }
+    template<__range_of<value_type> R> queue(from_range_t, R&& rg) : c() { push_range(static_cast<R&&>(rg)); }
     template<class Alloc>
         requires uses_allocator_v<Container, Alloc>
     explicit queue(const Alloc& a) : c(a) {}
@@ -57,7 +57,7 @@ public:
     const_reference back() const { return c.back(); }
     void push(const value_type& x) { c.push_back(x); }
     void push(value_type&& x) { c.push_back(static_cast<value_type&&>(x)); }
-    template<class R> void push_range(R&& rg) {
+    template<__range_of<value_type> R> void push_range(R&& rg) {
         auto last = ranges::end(rg);
         for (auto it = ranges::begin(rg); it != last; ++it) c.emplace_back(*it);
     }
@@ -119,6 +119,9 @@ public:
     priority_queue(const Compare& x, Container&& y) : c(static_cast<Container&&>(y)), comp(x) {
         make_heap(c.begin(), c.end(), comp);
     }
+    template<__range_of<value_type> R> priority_queue(from_range_t, R&& rg, const Compare& x = Compare()) : c(), comp(x) {
+        push_range(static_cast<R&&>(rg));
+    }
     // [priqueue.cons]/4-6; no integral type is an iterator ([container.adaptors.general]/6.1).
     template<class InputIt>
         requires (!is_integral_v<InputIt>)
@@ -154,11 +157,9 @@ public:
         c.emplace_back(static_cast<Args&&>(args)...);
         push_heap(c.begin(), c.end(), comp);
     }
-    template<class R> void push_range(R&& rg) {
-        for (auto it = rg.begin(); it != rg.end(); ++it) {
-            c.push_back(*it);
-            push_heap(c.begin(), c.end(), comp);
-        }
+    template<__range_of<value_type> R> void push_range(R&& rg) {
+        for (auto&& x : rg) c.emplace_back(static_cast<decltype(x)&&>(x));
+        make_heap(c.begin(), c.end(), comp);
     }
     void pop() {
         pop_heap(c.begin(), c.end(), comp);

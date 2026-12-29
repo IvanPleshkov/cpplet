@@ -149,10 +149,10 @@ public:
     __hash_table(initializer_list<value_type> il, size_type n, const Allocator& a) : __hash_table(n, Hash(), Pred(), a) { insert(il); }
     __hash_table(initializer_list<value_type> il, size_type n, const Hash& hf, const Allocator& a) : __hash_table(n, hf, Pred(), a) { insert(il); }
     __hash_table(initializer_list<value_type> il, const Allocator& a) : __hash_table(a) { insert(il); }
-    template<class R> __hash_table(from_range_t, R&& rg, size_type n = 0, const Hash& hf = Hash(), const Pred& eql = Pred(),
+    template<__range_of<value_type> R> __hash_table(from_range_t, R&& rg, size_type n = 0, const Hash& hf = Hash(), const Pred& eql = Pred(),
                                    const Allocator& a = Allocator()) : __hash_table(n, hf, eql, a) { insert_range(static_cast<R&&>(rg)); }
-    template<class R> __hash_table(from_range_t, R&& rg, size_type n, const Allocator& a) : __hash_table(n, Hash(), Pred(), a) { insert_range(static_cast<R&&>(rg)); }
-    template<class R> __hash_table(from_range_t, R&& rg, size_type n, const Hash& hf, const Allocator& a) : __hash_table(n, hf, Pred(), a) { insert_range(static_cast<R&&>(rg)); }
+    template<__range_of<value_type> R> __hash_table(from_range_t, R&& rg, size_type n, const Allocator& a) : __hash_table(n, Hash(), Pred(), a) { insert_range(static_cast<R&&>(rg)); }
+    template<__range_of<value_type> R> __hash_table(from_range_t, R&& rg, size_type n, const Hash& hf, const Allocator& a) : __hash_table(n, hf, Pred(), a) { insert_range(static_cast<R&&>(rg)); }
     // [unord.req.general]: the hash function, the predicate and the maximum load factor are copied, also by a move:
     // the source keeps usable ones.
     __hash_table(const __hash_table& x, const Allocator& a) : __hash_table(0, x._hash, x._eq, a) {
@@ -245,7 +245,7 @@ public:
     void insert(initializer_list<value_type> il) {
         for (const value_type& v : il) _insert(v);
     }
-    template<class R> void insert_range(R&& rg) {
+    template<__range_of<value_type> R> void insert_range(R&& rg) {
         auto last = ranges::end(rg);
         for (auto it = ranges::begin(rg); it != last; ++it) _insert_any(*it);
     }

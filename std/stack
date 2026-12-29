@@ -29,7 +29,7 @@ public:
     template<class InputIt>
         requires (!is_integral_v<InputIt>)
     stack(InputIt first, InputIt last) : c(first, last) {}
-    template<class R> stack(from_range_t, R&& rg) : c() { push_range(static_cast<R&&>(rg)); }
+    template<__range_of<value_type> R> stack(from_range_t, R&& rg) : c() { push_range(static_cast<R&&>(rg)); }
     template<class Alloc>
         requires uses_allocator_v<Container, Alloc>
     explicit stack(const Alloc& a) : c(a) {}
@@ -52,7 +52,7 @@ public:
     const_reference top() const { return c.back(); }
     void push(const value_type& x) { c.push_back(x); }
     void push(value_type&& x) { c.push_back(static_cast<value_type&&>(x)); }
-    template<class R> void push_range(R&& rg) {
+    template<__range_of<value_type> R> void push_range(R&& rg) {
         auto last = ranges::end(rg);
         for (auto it = ranges::begin(rg); it != last; ++it) c.emplace_back(*it);
     }

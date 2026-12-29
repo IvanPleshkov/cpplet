@@ -75,6 +75,9 @@ public:
         : _data(), _comp(c) {
         while (first != last) { insert(*first); ++first; }
     }
+    template<__range_of<value_type> R> flat_map(from_range_t, R&& rg, const Compare& c = Compare()) : _data(), _comp(c) {
+        insert_range(static_cast<R&&>(rg));
+    }
     flat_map(initializer_list<value_type> il, const Compare& c = Compare())
         : _data(), _comp(c) {
         const value_type* src = il.begin();
@@ -170,6 +173,9 @@ public:
         requires (!is_integral_v<InputIt>)
     void insert(InputIt first, InputIt last) {
         while (first != last) { insert(*first); ++first; }
+    }
+    template<__range_of<value_type> R> void insert_range(R&& rg) {
+        for (auto&& x : rg) insert(static_cast<decltype(x)&&>(x));
     }
     void insert(initializer_list<value_type> il) {
         const value_type* src = il.begin();

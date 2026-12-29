@@ -54,7 +54,7 @@ public:
             ++first;
         }
     }
-    template<class R> constexpr inplace_vector(ranges::from_range_t, R&&) { throw 0; }
+    template<__range_of<T> R> constexpr inplace_vector(from_range_t, R&& rg) : size_(0) { append_range(static_cast<R&&>(rg)); }
     constexpr inplace_vector(const inplace_vector& other) : size_(0) {
         for (size_type i = 0; i < other.size_; ++i) storage_[i] = other.storage_[i];
         size_ = other.size_;
@@ -116,9 +116,9 @@ public:
     // Spec uses ranges::begin/end; ranges aren't wired so this
     // requires `R` to expose .begin()/.end() and routes through
     // push_back (mirror of std::vector::assign_range).
-    template<class R> constexpr void assign_range(R&& rg) {
+    template<__range_of<T> R> constexpr void assign_range(R&& rg) {
         clear();
-        for (auto it = rg.begin(); it != rg.end(); ++it) push_back(*it);
+        for (auto&& x : rg) push_back(static_cast<decltype(x)&&>(x));
     }
 
     // iterators
@@ -229,14 +229,14 @@ public:
         ++size_;
         return storage_[size_ - 1];
     }
-    template<class R> constexpr void append_range(R&& rg) {
-        for (auto it = rg.begin(); it != rg.end(); ++it) push_back(*it);
+    template<__range_of<T> R> constexpr void append_range(R&& rg) {
+        for (auto&& x : rg) push_back(static_cast<decltype(x)&&>(x));
     }
     // try_append_range returns an iterator to the first NOT-inserted
     // element (when the fixed cap N is exceeded), or rg.end() if all
     // fit. Spec returns ranges::borrowed_iterator_t — we return the
     // input iterator type directly.
-    template<class R> constexpr auto try_append_range(R&& rg) {
+    template<__range_of<T> R> constexpr auto try_append_range(R&& rg) {
         auto it = rg.begin();
         for (; it != rg.end(); ++it) {
             if (size_ >= N) return it;
@@ -295,10 +295,10 @@ public:
         size_ += n;
         return storage_ + idx;
     }
-    template<class R> constexpr iterator insert_range(const_iterator pos, R&& rg) {
+    template<__range_of<T> R> constexpr iterator insert_range(const_iterator pos, R&& rg) {
         size_type idx = pos - storage_;
         size_type before = size_;
-        for (auto it = rg.begin(); it != rg.end(); ++it) push_back(*it);
+        for (auto&& x : rg) push_back(static_cast<decltype(x)&&>(x));
         size_type added = size_ - before;
         if (added > 0 && idx < before) {
             for (size_type pass = 0; pass < added; ++pass) {

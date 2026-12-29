@@ -1,0 +1,42 @@
+// [map.cons], [multimap.cons], [flat.map.cons]: the constructors with `from_range` and `insert_range`. The maps had
+// neither.
+#include <flat_map>
+#include <map>
+#include <memory>
+#include <ranges>
+#include <string>
+#include <vector>
+
+struct Tag {};
+template<class C, class R> concept Inserts = requires(C& c, R&& r) { c.insert_range(static_cast<R&&>(r)); };
+using P = std::pair<int, std::string>;
+static_assert(Inserts<std::map<int, std::string>, std::vector<P>&> && !Inserts<std::map<int, std::string>, std::vector<int>&>);
+static_assert(!std::is_constructible_v<std::map<int, int>, std::from_range_t, std::vector<Tag>&>);
+
+int main() {
+    std::vector<P> v{{2, "two"}, {1, "one"}, {2, "zwei"}};
+    std::map<int, std::string> m(std::from_range, v);
+    if (m.size() != 2 || m[2] != "two" || m[1] != "one") return 50;
+    m.insert_range(std::vector<P>{{1, "eins"}, {3, "drei"}});
+    if (m.size() != 3 || m[1] != "one" || m[3] != "drei") return 51;
+    std::multimap<int, std::string> mm(std::from_range, v);
+    mm.insert_range(v);
+    if (mm.size() != 6 || mm.count(2) != 4) return 52;
+    std::map<int, std::string, std::greater<int>> down(std::from_range, v, std::greater<int>());
+    if (down.begin()->first != 2) return 53;
+    std::map d(std::from_range, v);
+    static_assert(std::is_same_v<decltype(d), std::map<int, std::string>>);
+    if (d.at(2) != "two") return 54;
+    // Every other map is a range of pairs with a constant key.
+    std::map<long, std::string> wide(std::from_range, m);
+    if (wide.size() != 3 || wide.at(3) != "drei") return 55;
+    std::flat_map<int, std::string> f(std::from_range, v);
+    f.insert_range(m);
+    if (f.size() != 3 || f.at(3) != "drei") return 56;
+    // The elements of an rvalue view move.
+    std::vector<std::pair<int, std::unique_ptr<int>>> owners;
+    owners.emplace_back(4, std::make_unique<int>(44));
+    std::map<int, std::unique_ptr<int>> o(std::from_range, owners | std::views::as_rvalue);
+    if (*o.at(4) != 44 || owners[0].second) return 57;
+    return 42;
+}

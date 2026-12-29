@@ -1,0 +1,60 @@
+// [container.intro.reqmts]: `append_range` and its like and the constructors with `from_range` take a range whose
+// elements convert to those of the container. A `requires` said yes to everything.
+#include <deque>
+#include <forward_list>
+#include <list>
+#include <memory>
+#include <queue>
+#include <ranges>
+#include <stack>
+#include <string>
+#include <unordered_set>
+#include <vector>
+
+template<class C, class R> concept Appends = requires(C& c, R&& r) { c.append_range(static_cast<R&&>(r)); };
+template<class C, class R> concept Assigns = requires(C& c, R&& r) { c.assign_range(static_cast<R&&>(r)); };
+template<class C, class R> concept Inserts = requires(C& c, R&& r) { c.insert_range(c.begin(), static_cast<R&&>(r)); };
+template<class C, class R> concept Prepends = requires(C& c, R&& r) { c.prepend_range(static_cast<R&&>(r)); };
+template<class C, class R> concept Pushes = requires(C& c, R&& r) { c.push_range(static_cast<R&&>(r)); };
+template<class C, class R> inline constexpr bool From = std::is_constructible_v<C, std::from_range_t, R>;
+
+struct Tag {};
+struct Explicit { explicit Explicit(int) {} };
+using V = std::vector<int>;
+static_assert(Appends<V, V&> && Appends<V, std::vector<short>> && Appends<V, int (&)[3]> && Appends<V, const std::list<char>&>);
+static_assert(!Appends<V, int> && !Appends<V, Tag> && !Appends<V, std::vector<Tag>&> && !Appends<V, std::vector<int*>>);
+static_assert(!Appends<std::vector<Explicit>, V&> && Appends<std::vector<Explicit>, std::vector<Explicit>&>);
+static_assert(!Appends<std::vector<std::unique_ptr<int>>, std::vector<std::unique_ptr<int>>&>);
+static_assert(Assigns<V, V&> && !Assigns<V, int> && !Assigns<V, std::vector<Tag>>);
+static_assert(Inserts<V, V&> && !Inserts<V, int> && !Inserts<V, std::vector<Tag>>);
+static_assert(From<V, V&> && !From<V, int> && !From<V, std::vector<Tag>>);
+static_assert(From<V, decltype(std::views::iota(1, 3))> && !From<std::vector<int*>, decltype(std::views::iota(1, 3))>);
+static_assert(Appends<std::vector<bool>, std::vector<bool>&> && !Appends<std::vector<bool>, std::vector<Tag>&>);
+static_assert(Appends<std::deque<int>, V&> && !Appends<std::deque<int>, Tag> && !Prepends<std::deque<int>, Tag> && Prepends<std::deque<int>, V&>);
+static_assert(From<std::deque<int>, V&> && !From<std::deque<int>, Tag>);
+static_assert(Appends<std::list<int>, V&> && !Appends<std::list<int>, Tag> && !Prepends<std::list<int>, Tag> && Inserts<std::list<int>, V&>);
+static_assert(Prepends<std::forward_list<int>, V&> && !Prepends<std::forward_list<int>, Tag> && !From<std::forward_list<int>, Tag>);
+static_assert(Appends<std::string, std::vector<char>&> && !Appends<std::string, std::vector<std::string>&> && !From<std::string, Tag>);
+static_assert(Pushes<std::queue<int>, V&> && !Pushes<std::queue<int>, Tag> && !Pushes<std::stack<int>, Tag>);
+static_assert(Pushes<std::priority_queue<int>, V&> && !Pushes<std::priority_queue<int>, Tag>);
+static_assert(From<std::unordered_set<int>, V&> && !From<std::unordered_set<int>, std::vector<Tag>&>);
+
+int main() {
+    V v{1, 2, 3};
+    v.append_range(std::list<short>{4, 5});
+    if (v != V{1, 2, 3, 4, 5}) return 50;
+    v.insert_range(v.begin() + 1, std::views::iota(7, 9));
+    if (v != V{1, 7, 8, 2, 3, 4, 5}) return 51;
+    v.assign_range("ab" | std::views::take(2));
+    if (v != V{'a', 'b'}) return 52;
+    std::vector<std::string> s(std::from_range, std::vector<const char*>{"x", "yz"});
+    if (s.size() != 2 || s[1] != "yz") return 53;
+    std::priority_queue<int> q(std::from_range, V{3, 9, 4});
+    q.push_range(V{5, 12});
+    if (q.top() != 12 || q.size() != 5) return 54;
+    q.pop();
+    if (q.top() != 9) return 55;
+    std::priority_queue<int, V, std::greater<int>> small(std::from_range, V{3, 9, 4}, std::greater<int>());
+    if (small.top() != 3) return 56;
+    return 42;
+}
