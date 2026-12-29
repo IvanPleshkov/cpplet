@@ -602,9 +602,9 @@ bool missing_with_template_bases(const Declaration& prim, const Node& args, std:
     if (const auto* hit = body->find_direct(leaf); hit && !hit->empty()) return false;
     SubstitutionMap mapping;
     for (std::size_t i = 0; i < head->children.size() && i < args.children.size(); ++i) {
-        const Node* const name = head->children[i] ? param_name(*head->children[i]) : nullptr;
-        if (!name || head->children[i]->is_pack || !args.children[i]) return false;
-        mapping[name->text] = args.children[i].get();
+        if (!head->children[i] || head->children[i]->is_pack || !args.children[i]) return false;
+        const Node* const name = param_name(*head->children[i]);   // none in `class = void`
+        if (name) mapping[name->text] = args.children[i].get();
     }
     const auto lacks = [&](const Node& base) {
         if (base.is_pack || base.children.empty() || !base.children[0]
@@ -649,12 +649,13 @@ bool missing_with_template_bases(const Declaration& prim, const Node& args, std:
 bool substituted_member_provably_missing(const Node& n, SymbolTable& st,
                                           const Scope* scope, int depth) {
     if (depth > 16) return false;
-    if (n.kind == NodeKind::QualifiedName && n.children.size() == 2
-        && n.children[0] && n.children[1]
-        && n.children[0]->kind == NodeKind::TemplateId
-        && n.children[1]->kind == NodeKind::NameRef) {
-        const Node& tid = *n.children[0];
-        std::string_view leaf = n.children[1]->text;
+    const std::size_t parts = n.kind == NodeKind::QualifiedName ? n.children.size() : 0;
+    const Node* const owner = parts > 1 ? n.children[parts - 2].get() : nullptr;
+    // (Of `std::C<A>::name` the class is what `C` was found to be.)
+    if (owner && owner->kind == NodeKind::TemplateId && n.children.back() && n.children.back()->kind == NodeKind::NameRef
+        && (parts == 2 || (!owner->children.empty() && owner->children[0] && owner->children[0]->resolved_decl))) {
+        const Node& tid = *owner;
+        std::string_view leaf = n.children.back()->text;
         if (tid.children.size() >= 2 && tid.children[0] && tid.children[1]
             && tid.children[1]->kind == NodeKind::TemplateArgList) {
             const Node* head = tid.children[0].get();
@@ -670,6 +671,8 @@ bool substituted_member_provably_missing(const Node& n, SymbolTable& st,
                 }
             }
             if (prim && prim->is_template) {
+                if (const Declaration* const made = class_template_instance_decl(tid, prim); made && !made->is_template)
+                    if (probe_class_member(made, leaf) == MemberVerdict::Missing) return true;
                 // Ask the picker with the args as substituted which class it is.
                 std::vector<const Node*> req_args;
                 for (const auto& a : tid.children[1]->children) {
@@ -2004,6 +2007,10 @@ bool is_undeduced_class(const Node& type, const Scope* scope) {
            && !t->children.empty() && t->children[0])
         t = t->children[0].get();
     return names_undeduced_class(*t, scope);
+}
+
+bool holds_missing_member(const Node& n, SymbolTable& st, const Scope* scope) {
+    return substituted_member_provably_missing(n, st, scope, 0);
 }
 
 bool has_undeduced_argument(const Node& type, const Scope* scope) {
