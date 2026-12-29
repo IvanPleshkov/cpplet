@@ -86,6 +86,7 @@ using SizeofQuery = std::function<std::optional<std::int64_t>(const Node&)>;
 struct SelectedDefinition {
     bool built_in = false;
     const Declaration* function = nullptr;
+    const Declaration* made_from = nullptr;   // the template or the function that `tree` is a copy of
     NodePtr tree;
     std::vector<std::unique_ptr<Scope>> scopes;
     std::vector<std::unique_ptr<Declaration>> names;

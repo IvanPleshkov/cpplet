@@ -388,6 +388,7 @@ bool has_object_call_requests(SymbolTable& st);
 // empty pick when there is no single best. `require_usable_parameters`
 // additionally requires proven parameter initialization/destruction without
 // materializing bodies; unknown refuses the newly enabled default argument.
+namespace overload_internal { struct PickResult; }
 struct UnevaluatedPick {
     const Declaration* decl = nullptr;
     bool is_template = false;
@@ -399,6 +400,9 @@ struct UnevaluatedPick {
 // is selected or a template argument is a pack or still dependent.
 semantics::SelectedDefinition constexpr_definition_of_call(SymbolTable& st, const Node& call,
                                                            Scope* scope);
+// The same for the constructor of `cls` that `args` select.
+semantics::SelectedDefinition constexpr_constructor(SymbolTable& st, const Declaration& cls, const std::vector<const Node*>& args,
+                                                    Scope* scope);
 // Of the functions that `operand` (`f`, `&n::f`) names at `scope`, the one of the type `type`,
 // written at `type_scope`, points or refers to ([over.over]/1); a template when only that has it.
 const Declaration* function_of_type(SymbolTable& st, const Node& operand, const Node& type,
@@ -422,13 +426,13 @@ UnevaluatedPick pick_unevaluated_among(
         const std::vector<Declaration*>& hit, const Node& member_access,
         bool recv_is_const, const Node& args, SymbolTable& st,
         const Scope* scope, std::size_t min_candidates = 2,
-        std::optional<bool>* nothrow = nullptr);
+        std::optional<bool>* nothrow = nullptr, overload_internal::PickResult* picked = nullptr);
 
 // The function `call` selects, for either form of a call: by name or through a
 // class object (`x.f(a)`, `p->f(a)` with a pointer `p`). Empty when unknown. `nothrow`, of
 // a member: what its exception specification says for this call, when that is known.
 UnevaluatedPick pick_unevaluated_callee(SymbolTable& st, const Node& call, Scope* scope,
-                                        std::optional<bool>* nothrow = nullptr);
+                                        std::optional<bool>* nothrow = nullptr, overload_internal::PickResult* picked = nullptr);
 
 // Is the object that `member_access` names its member in PROVABLY const?
 // Through `->` of a class too (`p->` with `p` a `shared_ptr<const C>`).

@@ -4794,6 +4794,29 @@ NodePtr static_member_constant(const Node& qn, SymbolTable& st,
             cast->children.push_back(std::move(si.tree));
             return cast;
         }
+    } else if (object && (object->kind == NodeKind::ArrayType || class_decl_for_type(*object, st, ms, st.instance_registry())
+                          || object->kind == NodeKind::TemplateId)
+               && !tree_has_dependent_name_ref(*object)) {
+        // `static constexpr P p{1, 2};` is `P{1, 2}`: the list alone says no type.
+        const NodeKind given = si.tree->kind;
+        auto made = std::make_unique<Node>();
+        made->kind = NodeKind::CallExpr;
+        made->start_loc = si.tree->start_loc;
+        made->end_loc = si.tree->end_loc;
+        made->tu_index = si.tree->tu_index;
+        made->tu_order = si.tree->tu_order;
+        made->children.push_back(deep_copy(*object));
+        if (given != NodeKind::InitList && given != NodeKind::ArgList) {
+            auto list = std::make_unique<Node>();
+            list->kind = object->kind == NodeKind::ArrayType ? NodeKind::InitList : NodeKind::ArgList;
+            list->start_loc = made->start_loc;
+            list->end_loc = made->end_loc;
+            list->children.push_back(std::move(si.tree));
+            made->children.push_back(std::move(list));
+        } else {
+            made->children.push_back(std::move(si.tree));
+        }
+        return made;
     }
     return std::move(si.tree);
 }
