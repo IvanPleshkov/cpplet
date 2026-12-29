@@ -2531,6 +2531,11 @@ ConstraintResult eval_requires_expr(const Node& re,
     };
     std::function<bool(const Node&)> well_formed;
     well_formed = [&](const Node& e) -> bool {
+        // The body of a lambda is no part of the expression ([temp.deduct.general]/9), its declaration is; a parameter
+        // `auto& s` has no type before the call.
+        if (e.kind == NodeKind::LambdaExpr)
+            return std::all_of(e.children.begin(), e.children.end(), [&](const NodePtr& c) {
+                return !c || c->kind == NodeKind::Block || well_formed(*c); });
         // `T1<V>{}`, `T1<V>::f()` where the constraints of `T1` refuse `V`.
         if (e.kind == NodeKind::TemplateId && class_constraints_fail(e, st, eval_scope)) return false;
         // `t.~T()` calls the destructor of a class, and none for a scalar ([expr.prim.id.dtor]).

@@ -1,0 +1,51 @@
+// The body of a lambda is no part of the expression that a requirement asks about ([temp.deduct.general]/9):
+// `requires { x.go([](auto& s) { return s.size(); }); }` was false, silently, because `s` had no type there.
+// Its declaration is a part: the types of the parameters, the return type written after `->`, the captures.
+struct Text {
+    int n = 3;
+    int size() const { return n; }
+    template <class F> auto go(F&& f) { return f(*this); }
+};
+template <class F, class T> concept Callable = requires(F f, T& t) { f(t); };
+struct Bare {};
+template <class X> int asked_of_bare() {
+    return (requires(X x) { x.go([](auto& s) { return s.size(); }); } ? 1 : 0) + (requires { [](auto& s) { return s.size(); }; } ? 2 : 0);
+}
+
+template <class X> int asked() {
+    int sum = 0;
+    if (requires(X x) { x.go([](auto& s) { return s.size(); }); }) sum += 1;
+    if (requires(X x) { x.go([](Text& s) { return s.size(); }); }) sum += 2;
+    if (requires(X x) { [](auto& s) { return s.size(); }(x); }) sum += 4;
+    if (requires(X x) { x.stop([](auto& s) { return s.size(); }); }) sum += 8;
+    if (requires { [](auto& s) { return s.size(); }; }) sum += 16;
+    return sum;
+}
+
+struct Bag { using item = Text; Text v[2]; template <class F> void visit(F f) const { for (auto& x : v) f(x); } };
+struct Other { template <class F> void visit(F) const {} };
+template <class T> concept Parameter = requires { [](typename T::item v) { return v; }; };
+template <class T> concept Result = requires { []() -> typename T::item { return {}; }; };
+template <class T> concept Called = requires { [](typename T::item* p) { return p; }(nullptr); };
+template <class T> concept OfMember = requires(T t) { [](decltype(t.size()) n) { return n; }; };
+template <class T> int total(const T& t) requires requires { t.visit([](const typename T::item& i) { return i.n; }); } {
+    int s = 0;
+    t.visit([&](const auto& i) { s += i.n; });
+    return s;
+}
+template <class T> int total(const T&) { return -1; }
+
+int main() {
+    if (asked<Text>() != 23) return 50;
+    if (asked_of_bare<Bare>() != 2) return 51;
+    if (!Callable<decltype([](auto& s) { return s.size(); }), Text>) return 52;
+    if (!Callable<decltype([](auto& s) -> int { return s.size(); }), Text>) return 53;
+    if (Callable<decltype([](int* s) { return *s; }), Text>) return 54;
+    Text t;
+    if (t.go([](auto& s) { return s.size() + 1; }) != 4) return 55;
+    static_assert(Parameter<Bag> && Result<Bag> && Called<Bag> && OfMember<Text>);
+    static_assert(!Parameter<Bare> && !Result<Bare> && !Called<Bare> && !OfMember<Bare>);
+    if (total(Bag{}) != 6) return 56;
+    if (total(Other{}) != -1) return 57;
+    return 42;
+}
