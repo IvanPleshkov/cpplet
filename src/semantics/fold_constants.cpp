@@ -96,6 +96,7 @@ struct FoldedValue {
     bool bool_val = false;
     IntKind ity = IntKind::Int;
     std::shared_ptr<const HeldValue> held = nullptr;
+    bool of_a_temporary = false;   // of a parameter `T&&`: no other name reaches the object, which may change
 };
 
 // A proven subobject of a constexpr aggregate with explicit positional
@@ -627,8 +628,8 @@ FoldedValue eval_binary(const target::TargetInfo& ti, const Node& expr, const Fo
                 return {FoldedValue::Bool, 0, l.bool_val == r.bool_val};
             case PunctuatorId::NotEqual:
                 return {FoldedValue::Bool, 0, l.bool_val != r.bool_val};
-            default:
-                return {};
+            default:   // `true + true`
+                return eval_binary(ti, expr, bool_as_int(l.bool_val), bool_as_int(r.bool_val));
         }
     }
     return {};
@@ -1924,6 +1925,30 @@ ConstantSubobject aggregate_object(const Node& type, const Node& init, int depth
 // Every parameter of `params` with what `args` gives it: converted to the declared type, or the object that a parameter of
 // class type is or refers to. One without a known value has none, and a body that reads it is unknown. Its argument is a
 // constant expression in a valid call. False: the call is not understood, or a number is not known.
+std::optional<PunctuatorId> operator_of_assignment(PunctuatorId op);
+
+// Does `arg`, given to a parameter `T&&`, make the object: `T{}`, `sizeof(T)`, `n + 1`? `std::move(x)` names one.
+bool makes_a_temporary(const Node& arg) {
+    const Node& e = *ast_helpers::peel_parens(&arg);
+    switch (e.kind) {
+        case NodeKind::IntegerLit: case NodeKind::BoolLit: case NodeKind::CharLit: case NodeKind::FloatLit:
+        case NodeKind::SizeofExpr: case NodeKind::SizeofType: case NodeKind::InitList:
+            return true;
+        case NodeKind::BinaryOp:
+            return !operator_of_assignment(e.punct_id) && e.punct_id != PunctuatorId::DotStar && e.punct_id != PunctuatorId::ArrowStar;
+        case NodeKind::UnaryOp:
+            return e.punct_id == PunctuatorId::Minus || e.punct_id == PunctuatorId::Plus || e.punct_id == PunctuatorId::Tilde
+                || e.punct_id == PunctuatorId::LogicalNot;
+        case NodeKind::CallExpr:
+            return !e.children.empty() && e.children[0]
+                && (e.children[0]->kind == NodeKind::BuiltinType || plain_class_of(e.children[0].get()));
+        case NodeKind::CastExpr: case NodeKind::NamedCast:
+            return !e.children.empty() && e.children[0] && e.children[0]->kind == NodeKind::BuiltinType;
+        default:
+            return false;
+    }
+}
+
 bool bind_parameters(const Node& params, const std::vector<const Node*>& args, int depth, const EvalCtx& ctx,
                      const EvalCtx& declared, ConstexprFrame& bound) {
     // No statement reads what `...` takes.
@@ -1948,6 +1973,8 @@ bool bind_parameters(const Node& params, const std::vector<const Node*>& args, i
         // A number that is not known makes the call unknown.
         const Node* const builtin = nttp_param_builtin(type);
         if (v.kind == FoldedValue::None && builtin && int_kind_of(*builtin)) return false;
+        v.of_a_temporary = named && named->kind == NodeKind::ReferenceType && named->punct_id == PunctuatorId::LogicalAnd
+            && makes_a_temporary(*arg);
         bound.emplace_back(param, std::move(v));
     }
     return true;
@@ -2717,8 +2744,10 @@ bool is_referred_to(const ConstexprFrame& frame, std::size_t slot) {
 // `v` as a slot of the frame holds it: converted to the declared type of the slot.
 bool store_in_frame(std::pair<const Node*, FoldedValue>& slot, const FoldedValue& v, const target::TargetInfo& ti) {
     // Another name of the object may be read as well.
-    const Node* const type = slot.first->kind == NodeKind::Capture || slot.first->children.empty() ? nullptr
-                                                                                                  : type_named(slot.first->children[0].get());
+    const Node* type = slot.first->kind == NodeKind::Capture || slot.first->children.empty() ? nullptr
+                                                                                            : type_named(slot.first->children[0].get());
+    const bool temporary = slot.first->kind == NodeKind::ParamDecl && slot.second.of_a_temporary;
+    if (temporary && type && type->kind == NodeKind::ReferenceType && !type->children.empty()) type = type_named(type->children[0].get());
     if (!type || type->kind == NodeKind::ReferenceType) return false;
     FoldedValue converted;
     if (ast_helpers::is_auto_builtin(*type)) {
@@ -2734,6 +2763,7 @@ bool store_in_frame(std::pair<const Node*, FoldedValue>& slot, const FoldedValue
     if (converted.kind == FoldedValue::None) return false;
     if (converted.kind == FoldedValue::Object) converted = object_value(copy_of(converted.held->object));
     slot.second = converted;
+    slot.second.of_a_temporary = temporary;
     return true;
 }
 

@@ -2355,6 +2355,15 @@ const Declaration* local_around_closure_in_template(SymbolTable& st, LookupReque
     return unevaluated || across_instances(st, *d, /*depth=*/1) == AcrossInstances::Same ? d : nullptr;
 }
 
+// `template <class T> int f() { auto l = []<class U>(U) requires same<T, int> { … }; … }`: in the closure of the
+// template itself the `T` of the clause is a parameter without an argument, not a name that nothing declares.
+bool parameter_around_closure_in_template(SymbolTable& st, LookupRequest req, const Node& name) {
+    req.lambda_template_stop = false;
+    const LookupResult res = lookup_visible_at(st, req, name.tu_order);
+    return !res.candidates.empty() && std::all_of(res.candidates.begin(), res.candidates.end(), [](const Declaration* d) {
+        return d->kind == DeclKind::TemplateParam && d->is_dependent; });
+}
+
 // `const int n = k * 2;` in a lambda, over a constant `k` around it: `n` is a constant too
 // ([expr.const]), and its initializer reads `k` itself, as that of a `constexpr` variable
 // does. The copy of `k` in the closure has no value that a fold could read.
@@ -2680,6 +2689,13 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                 res = LookupResult{};
                 res.candidates.push_back(local);
             }
+        if (g_in_requires_clause && !defining && !is_global_qualified_name(node)
+            && (res.candidates.empty() || (res.candidates.front()->owning_scope
+                                           && scope_pred::is_namespace_like(res.candidates.front()->owning_scope)))
+            && parameter_around_closure_in_template(st, req, node)) {
+            node.is_dependent = true;
+            return;
+        }
         // `[=] { return B<k>(); }` over `constexpr int k`: `k` is the variable,
         // not the closure's copy of it.
         if (g_constant_expression_depth > 0 && !defining && !res.is_ambiguous

@@ -1471,6 +1471,10 @@ struct CallCandidate {
     int guide = 0;            // of a class template, from 1: its place in [over.match.best.general]/2.10 to /2.12
 };
 
+// The type of each element of the function parameter pack `param`, `const A&... a`. False where it cannot be expanded.
+bool element_types_of_pack(const Node& param, const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
+                           std::vector<NodePtr>& types, SymbolTable& st);
+
 // The call has no best function ([over.match.best.general]/2), or that one is `barred`: but for the
 // `refused` ones and for templates that cannot be the best, every conversion is known, and none of
 // the other functions is better than all others. One that is declared after the call, which only

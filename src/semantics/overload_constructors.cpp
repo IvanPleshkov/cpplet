@@ -4425,6 +4425,29 @@ static std::optional<bool> proven_noexcept_condition(const Node& condition, Symb
     return waits ? std::nullopt : std::optional<bool>(nothrow);
 }
 
+static NodePtr node_at(const Node& place, NodeKind kind, NodePtr child) {
+    auto n = std::make_unique<Node>();
+    n->kind = kind;
+    n->start_loc = place.start_loc;
+    n->end_loc = place.end_loc;
+    if (child) n->children.push_back(std::move(child));
+    return n;
+}
+
+// See overload_internal.h.
+bool overload_internal::element_types_of_pack(const Node& param, const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
+                                              std::vector<NodePtr>& types, SymbolTable& st) {
+    const Node& type = *param.children[0];
+    const NodePtr list = node_at(param, NodeKind::TemplateArgList, type.kind == NodeKind::PackExpansion
+        ? deep_copy(type) : node_at(param, NodeKind::PackExpansion, deep_copy(type)));
+    SubstitutionResult made = substitute(*list, mapping, packs, st.target_info());
+    if (!made.ok || !made.tree
+        || std::any_of(made.tree->children.begin(), made.tree->children.end(),
+                       [](const NodePtr& t) { return !t || t->kind == NodeKind::PackExpansion; })) return false;
+    for (NodePtr& t : made.tree->children) types.push_back(std::move(t));
+    return true;
+}
+
 // Contract in overload.h.
 bool name_own_parameter_packs(const Node& function, const std::vector<const Node*>& where, const SubstitutionMap& mapping,
                               const SubstitutionPackMap& packs, SubstitutionPackMap& named, std::vector<NodePtr>& storage,
@@ -4445,33 +4468,19 @@ bool name_own_parameter_packs(const Node& function, const std::vector<const Node
                 || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && names_it(*c); });
         };
         if (std::none_of(where.begin(), where.end(), [&](const Node* n) { return n && names_it(*n); })) continue;
-        const auto make = [&](NodeKind kind, NodePtr child) {
-            auto n = std::make_unique<Node>();
-            n->kind = kind;
-            n->start_loc = p->start_loc;
-            n->end_loc = p->end_loc;
-            if (child) n->children.push_back(std::move(child));
-            return n;
-        };
-        const NodePtr list = make(NodeKind::TemplateArgList, type.kind == NodeKind::PackExpansion
-            ? deep_copy(type) : make(NodeKind::PackExpansion, deep_copy(type)));
-        SubstitutionResult types = substitute(*list, mapping, packs, st.target_info());
-        if (!types.ok || !types.tree) continue;
+        std::vector<NodePtr> types;
+        if (!element_types_of_pack(*p, mapping, packs, types, st)) continue;
         std::vector<const Node*> elements;
-        bool known = true;
-        for (NodePtr& t : types.tree->children) {
-            known = known && t && t->kind != NodeKind::PackExpansion;
-            if (!known) break;
+        for (NodePtr& t : types) {
             while (t->kind == NodeKind::ReferenceType && !t->children.empty() && t->children[0]) t = std::move(t->children[0]);
-            NodePtr cast = make(NodeKind::NamedCast, make(NodeKind::PointerType, std::move(t)));
+            NodePtr cast = node_at(*p, NodeKind::NamedCast, node_at(*p, NodeKind::PointerType, std::move(t)));
             cast->keyword_id = KeywordId::StaticCast;
-            cast->children.push_back(make(NodeKind::NullPtrLit, nullptr));
-            NodePtr object = make(NodeKind::UnaryOp, std::move(cast));
+            cast->children.push_back(node_at(*p, NodeKind::NullPtrLit, nullptr));
+            NodePtr object = node_at(*p, NodeKind::UnaryOp, std::move(cast));
             object->punct_id = PunctuatorId::Star;
             elements.push_back(object.get());
             storage.push_back(std::move(object));
         }
-        if (!known) continue;
         if (!any) named = packs;
         named[name] = std::move(elements);
         any = true;

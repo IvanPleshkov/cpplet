@@ -1,0 +1,104 @@
+// A requires-clause is evaluated where a requires-expression or a concept-id is an operand of it, where a call changes
+// the temporary bound to its `T&&` parameter, where a class has a parameter `auto`, and where a function has a
+// parameter pack.
+struct Bare {};
+struct Own { static constexpr bool b = true; };
+template <class T> concept Small = sizeof(T) <= 4;
+
+template <class V> requires (requires { V::b; } == false) int f1(V) { return 1; }
+template <class V> int f1(V) { return 2; }
+template <class V> constexpr bool none = !requires { V::b; };
+template <class V> requires (none<V> == true) int f2(V) { return 1; }
+template <class V> int f2(V) { return 2; }
+template <class T, class U> requires (Small<T> + Small<U> == 1) int f3(T, U) { return 1; }
+template <class T, class U> int f3(T, U) { return 2; }
+
+constexpr int bump(int&& k) { k += 1; return k; }
+constexpr int swapped(int&& a, int&& b) { int t = a; a = b; b = t; return a * 10 + b; }
+template <class T> requires (bump(sizeof(T)) == 5) int g1(T) { return 1; }
+template <class T> int g1(T) { return 2; }
+template <class T> requires (swapped(sizeof(T), 3) == 34) int g2(T) { return 1; }
+template <class T> int g2(T) { return 2; }
+
+template <auto V> struct Holds { decltype(V) v = V; };
+template <int N, auto... R> struct Many { char c[N + sizeof...(R)]; };
+template <class T> requires (sizeof(T) == 4) int h1(T) { return 1; }
+template <class T> int h1(T) { return 2; }
+template <auto N> requires (sizeof(Holds<N>) == 1) int h2() { return 1; }
+template <auto N> int h2() { return 2; }
+
+constexpr int count(auto... xs) { return (0 + ... + (xs, 1)); }
+template <class... X> constexpr int sum(const X&... xs) { return (xs + ... + 0); }
+template <class... X> constexpr int last(X&&... xs) { int r = 0; ((r = xs), ...); return r; }
+constexpr int depth() { return 0; }
+template <class H, class... T> constexpr int depth(H, T... rest) { return 1 + depth(rest...); }
+struct Add { template <class... X> constexpr int operator()(const X&... x) const { return (1 + ... + int(x)); } };
+template <class T> requires (count(T{}, T{}) == 2) int p1(T) { return 1; }
+template <class T> requires (count(T{}, T{}) == 3) int p1(T) { return 2; }
+template <class T> requires (count(T{}, T{}) == 4) struct Never {};
+template <class T> struct Which { static constexpr int is = 1; };
+template <class T> requires (count(T{}) == 2) struct Which<T> { static constexpr int is = 2; };
+template <class T> concept Unnamed = requires { typename Never<T>; };
+template <int N> concept Sums = sum(N, 1, 2) == 6;
+template <int N> concept Ends = last(1, 2, N) == 3;
+template <class T> concept Deep = depth(T{}, T{}, 'a') == 3;
+template <class T> concept Adds = Add{}(T(1), T(2)) == 4;
+
+// The resolver pins `end(...)` of one candidate to the `operator()` that it asked for; the clause is read again after that.
+template <class T> T&& make() noexcept;
+struct Row { int end() const { return 4; } };
+struct EndOf { template <class R> constexpr auto operator()(R& r) const { return r.end(); } };
+inline constexpr EndOf end{};
+template <class T> concept Eight = sizeof(T) == 8;
+template <class V> struct View {
+    template <class T> requires Eight<decltype(end(make<V&>()))> int f(T) { return 1; }
+    int f(...) { return 2; }
+    template <class T> requires (sizeof(end(make<V&>())) == 4) int g(T) { return 1; }
+    int g(...) { return 2; }
+};
+template <class T> requires Eight<decltype(end(make<Row&>()))> int fixed(T) { return 1; }
+int fixed(...) { return 2; }
+
+// A call as the whole clause: with an enumerator as argument, and of a static member function of a class template that
+// names other static members.
+enum class Flag : unsigned { none = 0, a = 1, b = 2, c = 4 };
+constexpr Flag operator|(Flag x, Flag y) { return Flag(unsigned(x) | unsigned(y)); }
+constexpr bool has(Flag x, Flag y) { return (unsigned(x) & unsigned(y)) != 0; }
+template <Flag f> requires (has(f, Flag::b)) int flag() { return 1; }
+template <Flag f> int flag() { return 2; }
+template <class T> struct Info {
+    static constexpr int rank = sizeof(T);
+    static constexpr int twice(int n) { return n * 2; }
+    static constexpr bool above(int n) { return twice(n) > rank; }
+    static constexpr bool below(int rank) { return rank < Info::rank; }
+};
+template <> struct Info<char> { static constexpr int rank = 9; static constexpr bool above(int n) { return n == 9; } };
+template <class T> requires (Info<T>::above(Info<T>::rank)) int info(T) { return 1; }
+template <class T> int info(T) { return 2; }
+template <class T> requires (Info<T>::above(2)) int over(T) { return 1; }
+template <class T> int over(T) { return 2; }
+template <class T> requires (Info<T>::below(4)) int under(T) { return 1; }
+template <class T> int under(T) { return 2; }
+
+int main() {
+    if (f1(Bare{}) != 1 || f1(Own{}) != 2) return 50;
+    if (f2(Bare{}) != 1 || f2(Own{}) != 2) return 51;
+    if (f3(1, 1LL) != 1 || f3(1, 1) != 2 || f3(1LL, 1LL) != 2) return 52;
+    if (g1(1) != 1 || g1(1LL) != 2) return 53;
+    if (g2(1) != 1 || g2(1LL) != 2) return 54;
+    if (h1(Holds<1>{}) != 1 || h1(Holds<1LL>{}) != 2) return 55;
+    if (h2<true>() != 1 || h2<1>() != 2) return 56;
+    if (h1(Many<2, 0, 0>{}) != 1 || h1(Many<2, 0>{}) != 2) return 57;
+    if (p1(1) != 1 || p1('a') != 1) return 58;
+    if (Unnamed<int>) return 59;
+    if (Which<int>::is != 1) return 60;
+    if (!Sums<3> || Sums<4>) return 61;
+    if (!Ends<3> || Ends<4>) return 62;
+    if (!Deep<int> || !Adds<int> || !Adds<char>) return 63;
+    if (View<Row>{}.f(1) != 2 || View<Row>{}.g(1) != 1) return 64;
+    if (fixed(1) != 2) return 65;
+    if (flag<Flag::a | Flag::b>() != 1 || flag<Flag::a | Flag::c>() != 2) return 66;
+    if (info(1) != 1 || info('a') != 1 || over('a') != 2 || over(1) != 2 || over(short(1)) != 1) return 67;
+    if (under(1LL) != 1 || under(1) != 2) return 68;
+    return 42;
+}

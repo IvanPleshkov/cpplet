@@ -540,6 +540,44 @@ semantics::SelectedDefinition definition_of_copy(SymbolTable& st, const Declarat
     return def;
 }
 
+bool declares_a_variable(const Node& n, std::string_view name) {
+    return ((n.kind == NodeKind::ParamDecl || n.kind == NodeKind::VarDecl) && n.children.size() > 1 && n.children[1]
+            && n.children[1]->text == name)
+        || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && declares_a_variable(*c, name); });
+}
+
+// `rank` and `twice(n)` in the body of a member of `Info<double>` are `Info<double>::rank` and `Info<double>::twice(n)`,
+// where they name static members of the template and `function` has no variable of that name.
+void name_class_of_members(NodePtr& n, const Scope& members, const Node& id, const Node& function) {
+    if (n->kind == NodeKind::NameRef && !n->is_global_qualified) {
+        const auto* const named = members.find_direct(n->text);
+        if (!named || named->empty() || !std::all_of(named->begin(), named->end(), [](const Declaration* d) {
+                return d && (d->kind == DeclKind::Variable || d->kind == DeclKind::Function) && d->is_static_member; })
+            || declares_a_variable(function, n->text)) return;
+        auto path = std::make_unique<Node>();
+        path->kind = NodeKind::QualifiedName;
+        path->start_loc = n->start_loc;
+        path->end_loc = n->end_loc;
+        path->tu_index = n->tu_index;
+        path->children.push_back(deep_copy(id));
+        n->resolved_decl = nullptr;
+        path->children.push_back(std::move(n));
+        n = std::move(path);
+        return;
+    }
+    const Node& head = id.children[0]->kind == NodeKind::QualifiedName ? *id.children[0]->children.back() : *id.children[0];
+    if (n->kind == NodeKind::QualifiedName && n->children.size() == 2 && n->children[0] && n->children[1]
+        && n->children[0]->kind == NodeKind::NameRef && n->children[0]->text == head.text) {   // `Info::rank`
+        n->children[0] = deep_copy(id);
+        n->resolved_decl = n->children[1]->resolved_decl = nullptr;
+        return;
+    }
+    const std::size_t end = n->kind == NodeKind::QualifiedName || n->kind == NodeKind::MemberAccess
+        ? std::min<std::size_t>(1, n->children.size()) : n->children.size();   // of a path the first name is looked up here
+    for (std::size_t i = 0; i < end; ++i)
+        if (n->children[i]) name_class_of_members(n->children[i], members, id, function);
+}
+
 // `Id<char>::f()`, a static member function of a class template: the first pick
 // of a specialisation asks before `Id<char>` is an instance.
 semantics::SelectedDefinition static_member_of_template_id(SymbolTable& st, const Node& callee) {
@@ -581,8 +619,10 @@ semantics::SelectedDefinition static_member_of_template_id(SymbolTable& st, cons
     SubstitutionResult copy = substitute(*f->ast_node, pick.spec ? pick.spec_mapping : bound,
                                          pick.spec_pack_mapping, st.target_info());
     if (!copy.ok || !copy.tree) return {};
-    if (Node* const body = copy.tree->children.empty() ? nullptr : copy.tree->children.back().get())
-        read_constants_of_specializations(*body, st, f->owning_scope);
+    if (NodePtr* const body = copy.tree->children.empty() || !copy.tree->children.back() ? nullptr : &copy.tree->children.back()) {
+        name_class_of_members(*body, *members, id, *copy.tree);
+        read_constants_of_specializations(**body, st, f->owning_scope);
+    }
     return definition_of_copy(st, *f, std::move(copy.tree));
 }
 
@@ -798,36 +838,49 @@ static semantics::SelectedDefinition definition_of_pick(SymbolTable& st, const P
             return def;
         }
     }
-    SubstitutionResult sr = substitute(*d->ast_node, pick.template_mapping,
-                                       pick.template_pack_mapping, st.target_info());
-    if (!sr.ok || !sr.tree) return {};
-    // `A...` / `A... a` stays one parameter in the copy: a parameter for each
-    // of the pack's types, where the body names no `a` to expand.
-    for (auto& list : sr.tree->children) {
-        if (!list || list->kind != NodeKind::ParamList || list->children.empty()
-            || !list->children.back() || !list->children.back()->is_pack) continue;
-        const NodePtr pack = std::move(list->children.back());
-        list->children.pop_back();
-        const auto types = pack->kind == NodeKind::ParamDecl && !pack->children.empty()
-            && pack->children[0] && pack->children[0]->kind == NodeKind::NameRef
-            ? pick.template_pack_mapping.find(pack->children[0]->text)
-            : pick.template_pack_mapping.end();
-        if (types == pick.template_pack_mapping.end()) return {};
-        const std::string_view name = pack->children.size() > 1 && pack->children[1]
-            ? pack->children[1]->text : std::string_view{};
-        const auto names_pack = [&](auto& self, const Node& n) -> bool {
-            if (n.kind == NodeKind::NameRef && n.text == name) return true;
-            for (const auto& c : n.children)
-                if (c && self(self, *c)) return true;
-            return false;
-        };
-        if (!name.empty() && names_pack(names_pack, *sr.tree)) return {};
-        for (const Node* type : types->second) {
+    // For `A... a` the copy has a parameter for each element, as an instance has, and the body names those.
+    NodePtr copy;
+    std::size_t list = 0;   // the place of the parameter list
+    SubstitutionPackMap packs = pick.template_pack_mapping;
+    std::vector<NodePtr> expanded;
+    for (std::size_t i = 0; i < d->ast_node->children.size() && !copy; ++i) {
+        const Node* const c = d->ast_node->children[i].get();
+        if (!c || c->kind != NodeKind::ParamList || c->children.empty() || !c->children.back() || !c->children.back()->is_pack) continue;
+        copy = deep_copy(*d->ast_node);
+        list = i;
+    }
+    if (copy) {
+        const NodePtr pack = std::move(copy->children[list]->children.back());
+        copy->children[list]->children.pop_back();
+        std::vector<NodePtr> types;
+        if (pack->kind != NodeKind::ParamDecl || pack->children.empty() || !pack->children[0]
+            || !element_types_of_pack(*pack, pick.template_mapping, pick.template_pack_mapping, types, st)) return {};
+        const Node* const name = pack->children.size() > 1 && pack->children[1] && pack->children[1]->kind == NodeKind::NameRef
+            && !pack->children[1]->text.empty() ? pack->children[1].get() : nullptr;
+        if (name) packs[name->text].clear();
+        for (NodePtr& type : types) {
             auto param = std::make_unique<Node>();
             param->kind = NodeKind::ParamDecl;
-            param->children.push_back(deep_copy(*type));
-            list->children.push_back(std::move(param));
+            param->start_loc = pack->start_loc;
+            param->end_loc = pack->end_loc;
+            param->children.push_back(std::move(type));
+            if (name) {
+                auto own = std::make_unique<Node>();
+                own->kind = NodeKind::NameRef;
+                own->text = st.intern(std::string(name->text) + '_' + std::to_string(expanded.size()));
+                own->start_loc = pack->start_loc;
+                own->end_loc = pack->end_loc;
+                packs[name->text].push_back(own.get());
+                param->children.push_back(std::move(own));
+            }
+            expanded.push_back(std::move(param));
         }
+    }
+    SubstitutionResult sr = substitute(copy ? *copy : *d->ast_node, pick.template_mapping, packs, st.target_info());
+    if (!sr.ok || !sr.tree) return {};
+    if (copy) {
+        Node& params = *sr.tree->children[list];
+        for (NodePtr& param : expanded) params.children.push_back(std::move(param));
     }
     if (Node* const body = sr.tree->children.empty() ? nullptr : sr.tree->children.back().get())
         read_constants_of_specializations(*body, st, d->owning_scope);

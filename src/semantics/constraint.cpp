@@ -6421,6 +6421,27 @@ bool holds_constraint(const Node& n, const Scope* scope) {
                        [&](const NodePtr& c) { return c && holds_constraint(*c, scope); });
 }
 
+// Puts `true` or `false` into `to`, a copy of the operand `from`, for each requires-expression and concept-id in it:
+// `requires { V::b; } == false`, `C<T> + C<U> == 1`. False when one of them has no value.
+bool put_values_of_constraints(const Node& from, NodePtr& to, const SubstitutionMap& mapping,
+                               const SubstitutionPackMap& packs, SymbolTable& st, const Scope* scope) {
+    if (from.kind == NodeKind::LambdaExpr) return true;
+    if (from.kind == NodeKind::RequiresExpr || (from.kind == NodeKind::TemplateId && is_concept_id_node(from, scope))) {
+        const ConstraintResult r = evaluate_constraint(from, mapping, packs, st, scope);
+        if (r.undecided) return false;
+        to = std::make_unique<Node>();
+        to->kind = NodeKind::BoolLit;
+        to->keyword_id = r.satisfied ? KeywordId::True : KeywordId::False;
+        to->start_loc = from.start_loc;
+        to->end_loc = from.end_loc;
+        return true;
+    }
+    for (std::size_t i = 0; i < from.children.size(); ++i)
+        if (from.children[i] && !put_values_of_constraints(*from.children[i], to->children[i], mapping, packs, st, scope))
+            return false;
+    return true;
+}
+
 // The value of `expr`, which names no template parameter, with every template of the
 // translation unit at hand: `C<int>::v` of a base of the class, `C<int>{}` converted to an
 // arithmetic type, `C<int>{}.v`.
@@ -6611,6 +6632,14 @@ ConstraintResult evaluate_constraint(const Node& expr,
                                   is_and, mapping, pack_mapping, st, scope);
         }
     }
+    if ((expr.kind == NodeKind::BinaryOp || expr.kind == NodeKind::CallExpr || expr.kind == NodeKind::CastExpr
+         || expr.kind == NodeKind::NamedCast) && holds_constraint(expr, scope)) {
+        NodePtr valued = deep_copy(expr);
+        if (!put_values_of_constraints(expr, valued, mapping, pack_mapping, st, scope)) return {true, nullptr, true};
+        ConstraintResult r = evaluate_constraint(*valued, mapping, pack_mapping, st, scope);
+        if (r.failed_at) r.failed_at = &expr;
+        return r;
+    }
     // A type that cannot be formed makes the atom invalid
     // ([temp.constr.atomic]/3): `is_invocable_v<F, iter_t<int>>`,
     // also behind a `!`.
@@ -6785,7 +6814,7 @@ ConstraintResult evaluate_constraint(const Node& expr,
             }
             // #3339 — `p.big(1)`, `is_even(4)`: a call the constant folder
             // computes, when its value is a `bool`.
-            NodePtr value = semantics::try_fold_constant(*sub.tree, st, scope);
+            NodePtr value = semantics::try_fold_constant(*sub.tree, st, scope, /*enumerators=*/true);
             if (value && value->kind == NodeKind::BoolLit) {
                 const bool v = (value->keyword_id == KeywordId::True);
                 return {v, v ? nullptr : &expr};
@@ -6831,6 +6860,10 @@ ConstraintResult evaluate_constraint(const Node& expr,
             std::vector<const Node*> used;
             variable_templates_used(*sub.tree, st, scope, used);
             if (!used.empty()) semantics::fold_variable_templates_in(*sub.tree, used, &st);
+            if (!used.empty() && holds_constraint(*sub.tree, scope)) {   // of `constexpr bool none = !requires { V::b; };`
+                const NodePtr named = deep_copy(*sub.tree);
+                (void)put_values_of_constraints(*named, sub.tree, {}, {}, st, scope);
+            }
             fold_intrinsic_operands_in_place(*sub.tree, st, scope);
             // #3139 — the atom's VALUE: a constexpr call with arguments
             // folds (`D / gcd(N, D)` behind a `ratio`'s `den`).

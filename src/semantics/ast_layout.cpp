@@ -94,35 +94,6 @@ bool alignas_operand_names_type(const Node& a) {
                && d && (d->kind == DeclKind::Type || d->kind == DeclKind::TypeAlias));
 }
 
-bool names_placeholder_nttp_template(const Node& n, int depth) {
-    if (depth > 32) return true;
-    if (n.kind == NodeKind::TemplateId) {
-        const Node* head = n.children.empty() ? nullptr : n.children[0].get();
-        const Declaration* prim = head ? class_template_primary(*head)
-                                       : nullptr;
-        const Node* td = prim ? prim->template_decl_node : nullptr;
-        // `decltype(f<int>())`: no class is named.
-        const Node* const last = head && head->kind == NodeKind::QualifiedName && !head->children.empty()
-            ? head->children.back().get() : head;
-        const Declaration* const other = !prim && last ? last->resolved_decl : nullptr;
-        const bool no_class = other && (other->kind == DeclKind::Function || other->kind == DeclKind::Variable);
-        if (!no_class && (!td || td->kind != NodeKind::TemplateDecl || td->children.empty()
-            || !td->children[0])) {
-            return true;
-        }
-        if (!no_class) for (const auto& param : td->children[0]->children) {
-            if (param && nttp_identity_of_param(*param)
-                             == NttpIdentity::TypedValue) {
-                return true;
-            }
-        }
-    }
-    for (const auto& c : n.children) {
-        if (c && names_placeholder_nttp_template(*c, depth + 1)) return true;
-    }
-    return false;
-}
-
 namespace {
 
 constexpr int kMaxDepth = 24;
@@ -263,7 +234,6 @@ bool type_shape(const Node& t, const Scope* scope, Ctx& c, int depth,
             if (const Node& denoted = reduced_alias_with_arguments(t, c.st, hold);
                 hold && undecided_alias_pick_count() == guesses && !names_alias_with_arguments(denoted))
                 return type_shape(denoted, scope, c, depth + 1, out, rec_out);
-            if (names_placeholder_nttp_template(t)) return false;
             const Declaration* cls = canonical_class_decl(
                 class_decl_for_type(t, c.st, scope, /*registry=*/nullptr));
             const AstRecord* r = class_record(cls, c, depth + 1);

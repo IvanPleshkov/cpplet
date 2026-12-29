@@ -2206,6 +2206,12 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                         && leaf->resolved_decl->kind == DeclKind::Variable) {
                         var = leaf->resolved_decl;
                     }
+                    // The name in a requires-clause that the resolver has pinned to the `operator()`: a copy of
+                    // the clause has lost that.
+                    if (leaf->kind == NodeKind::NameRef && !leaf->resolved_decl && !leaf->is_dependent && !leaf->text.empty())
+                        if (const Declaration* const named = lookup_single_decl(
+                                leaf->text, st, leaf->ordinary_lookup_scope ? leaf->ordinary_lookup_scope : scope, leaf);
+                            named && named->kind == DeclKind::Variable) var = named;
                 }
                 // c6f4b r2 — the dependent-argument cut and the memo:
                 // see `c6f4b_object_call_memo`.
