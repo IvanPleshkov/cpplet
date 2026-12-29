@@ -1,0 +1,14 @@
+// Ill-formed: each of the two is defined by itself. The compiler recursed until its stack was gone.
+template <class T> struct X {
+    struct Y { using t = typename X<T>::Y::t; };
+    struct Z { using t = typename X<T>::Z2::t; };
+    struct Z2 { using t = typename X<T>::Z::t; };
+    struct Fine { using t = typename X<T>::Other::t; };
+    struct Other { using t = T; };
+};
+int main() {
+    X<int>::Fine::t ok = 7;
+    X<int>::Y::t a;
+    X<int>::Z::t b;
+    return ok;
+}

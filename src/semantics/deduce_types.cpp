@@ -967,8 +967,14 @@ const Declaration* peel_alias_decl_to_class(
             target = decl.children[0].get();
         }
         if (!target) return nullptr;
+        // `struct Y { using t = typename X<T>::Y::t; };`: the target of the alias is the alias itself. The speller tells that
+        // error (`canonical::member_alias_cycles`).
+        static thread_local std::vector<const Declaration*> peeled;
+        if (std::find(peeled.begin(), peeled.end(), d) != peeled.end()) return nullptr;
+        peeled.push_back(d);
         const Declaration* next = resolve_class_decl_for_type(
             target, st, d->owning_scope, registry);
+        peeled.pop_back();
         if (!next || next == d) return nullptr;
         d = next;
     }

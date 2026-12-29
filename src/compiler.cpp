@@ -2062,13 +2062,17 @@ int Compiler::run_pipeline(Stage stop) {
     // error here, one segment before GATE 2, which is what stops
     // lowering and execution (#299). Every dump stage below sees it
     // too, so `--dump-instantiations` on a cyclic TU exits 1.
-    for (const canonical::MemberAliasCycleReport& cyc :
-             canonical::member_alias_cycles()) {
-        DiagnosticLocation loc;
-        loc.line = static_cast<std::uint32_t>(cyc.line);
-        loc.column = static_cast<std::uint32_t>(cyc.column);
-        diagnostics_.error(loc, cyc.message);
-    }
+    std::size_t cycles_told = 0;
+    const auto tell_member_alias_cycles = [&] {
+        const std::vector<canonical::MemberAliasCycleReport>& cycles = canonical::member_alias_cycles();
+        for (; cycles_told < cycles.size(); ++cycles_told) {
+            DiagnosticLocation loc;
+            loc.line = static_cast<std::uint32_t>(cycles[cycles_told].line);
+            loc.column = static_cast<std::uint32_t>(cycles[cycles_told].column);
+            diagnostics_.error(loc, cycles[cycles_told].message);
+        }
+    };
+    tell_member_alias_cycles();
 
     // Modes that stop after CORO with their own AST / symbol output.
     if (stop == Stage::ResolvedAst) {
@@ -2144,6 +2148,7 @@ int Compiler::run_pipeline(Stage stop) {
     }
     STEP("validate_array_initializers", validate_array_initializers(st, diagnostics_, *root));
     STEP("validate_member_types", validate_member_types(st, registry, diagnostics_, *root));
+    tell_member_alias_cycles();   // those that the search for the class of a member type has met
     STEP("validate_enumerators", semantics::validate_enumerators(*root, registry, target_->info, diagnostics_));
     STEP("validate_placeholders", validate_placeholders(st, registry, diagnostics_, *root));
     STEP("validate_deduced_const_mutations",
