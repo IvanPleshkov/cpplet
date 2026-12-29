@@ -1427,6 +1427,38 @@ Scope* synthesise_req_param_scope(const Node& re,
     return synth;
 }
 
+// `v(t)` that is resolved names the `operator()`, and a copy of it only the name `v`, which is found where the template is
+// written: a variable of the type `F`. So the object is declared beside the parameters.
+void declare_called_objects(const Node& n, const Node& re, const Scope* outer, SymbolTable& st, Scope*& synth) {
+    const Node* const callee = n.kind == NodeKind::CallExpr && !n.children.empty() ? n.children[0].get() : nullptr;
+    const Declaration* const op = callee && callee->kind == NodeKind::NameRef ? callee->resolved_decl : nullptr;
+    const Scope* const members = op && op->kind == DeclKind::Function && op->name == "operator()" && callee->text != op->name
+        ? op->owning_scope : nullptr;
+    if (members && members->kind == ScopeKind::Class && members->owning_decl
+        && !(synth && synth->find_direct(callee->text))) {
+        if (!synth) synth = st.make_scope(ScopeKind::Function, const_cast<Scope*>(outer), &re);
+        auto type = std::make_unique<Node>();
+        type->kind = NodeKind::NameRef;
+        type->text = members->owning_decl->name;
+        type->start_loc = callee->start_loc;
+        type->end_loc = callee->end_loc;
+        type->resolved_decl = members->owning_decl;
+        if (op->is_const_method) {
+            auto constant = std::make_unique<Node>();
+            constant->kind = NodeKind::QualifiedType;
+            constant->keyword_id = KeywordId::Const;
+            constant->start_loc = callee->start_loc;
+            constant->end_loc = callee->end_loc;
+            constant->children.push_back(std::move(type));
+            type = std::move(constant);
+        }
+        Declaration* const object = st.make_declaration(callee->text, DeclKind::Variable, synth, callee);
+        object->synthesized_type = std::move(type);
+    }
+    for (const NodePtr& c : n.children)
+        if (c) declare_called_objects(*c, re, outer, st, synth);
+}
+
 bool requires_parameter_provably_ill_formed(const Node& re, const SubstitutionMap& mapping,
                                             const SubstitutionPackMap& pack_mapping,
                                             SymbolTable& st, const Scope* scope) {
@@ -1456,14 +1488,29 @@ bool requires_parameter_provably_ill_formed(const Node& re, const SubstitutionMa
     return false;
 }
 
-void qualify_own_statics(Node& e, const Scope* in, SymbolTable& st, bool in_requirement = false);
+// Where a requirement is written and where it is evaluated: a parameter or a local variable there hides a member.
+struct RequirementScopes {
+    const Scope* written;
+    const Scope* evaluated;
+    bool declare(std::string_view name) const {
+        const auto from = [&](const Scope* s) {
+            for (; s && s->kind != ScopeKind::Class && s->kind != ScopeKind::Namespace && s->kind != ScopeKind::Global;
+                 s = s->parent)
+                if (const auto* const found = s->find_direct(name); found && !found->empty()) return true;
+            return false;
+        };
+        return from(written) || from(evaluated);
+    }
+};
+void qualify_own_statics(Node& e, const Scope* in, SymbolTable& st, const RequirementScopes* requirement = nullptr);
 
 // `make()` in a requirement of a member template of `View<R>`, which `written` is in: the `make` of the instance that
 // is asked, whose type is no `R`.
 void name_own_statics_of_instance(Node& e, const Scope* written, const Scope* scope, SymbolTable& st) {
     const Scope* in = scope_in_instance(written, current_substitution_scope());
     if (in == written) in = scope_in_instance(written, scope);
-    if (in != written) qualify_own_statics(e, in, st, /*in_requirement=*/true);
+    const RequirementScopes requirement{written, scope};
+    if (in != written) qualify_own_statics(e, in, st, &requirement);
 }
 
 // `{ expr } -> Concept[<args...>];` — verify the expression's
@@ -2256,7 +2303,9 @@ ConstraintResult eval_requires_expr(const Node& re,
     // their substituted types. `infer_type` runs against this scope
     // when evaluating compound-requirement result-type checks. Null
     // when the requires-expr has no parameter list.
-    Scope* inner_scope = one_parameter_scope(synthesise_req_param_scope(re, mapping, pack_mapping, st, scope), st);
+    Scope* parameters = synthesise_req_param_scope(re, mapping, pack_mapping, st, scope);
+    declare_called_objects(body, re, scope, st, parameters);
+    Scope* inner_scope = one_parameter_scope(parameters, st);
     const Scope* eval_scope = inner_scope ? inner_scope : scope;
     // [expr.prim.req.general]/2: what the requirements name are unevaluated operands.
     const UnevaluatedOperandScope unevaluated(eval_scope);
@@ -4248,7 +4297,7 @@ ConstraintResult eval_requires_expr(const Node& re,
         if (!sub.ok || !sub.tree || calls_against_typename(expr, mapping, pack_mapping, st, eval_scope)) return false;
         if (!tree_has_dependent_name_ref(*sub.tree)
             && request_qualifying_classes(*sub.tree, st)) req_undecided = true;
-        name_own_statics_of_instance(*sub.tree, definition_scope, scope, st);
+        name_own_statics_of_instance(*sub.tree, definition_scope, eval_scope, st);
         if (names_misused_member(*sub.tree, MemberUse::Value, st, eval_scope, access_scope)) return false;
         name_constructed_types(*sub.tree, st, eval_scope);
         return well_formed(*sub.tree) && !names_no_one_function(*sub.tree, st, eval_scope)
@@ -5867,12 +5916,17 @@ void note_cut_evaluation() {
 long cut_evaluation_count() { return g_cut_evaluations; }
 
 namespace {
+// The bare name in the call `e`, `limit` of `limit()` and `limit<T>()`.
+const Node* callee_name(const Node& e) {
+    const Node* name = e.kind == NodeKind::CallExpr && !e.children.empty() ? e.children[0].get() : nullptr;
+    if (name && name->kind == NodeKind::TemplateId && !name->children.empty()) name = name->children[0].get();
+    return name && name->kind == NodeKind::NameRef ? name : nullptr;
+}
 // The class whose static member functions alone the bare name in the call `e` finds from `in`, null when there is none:
 // `limit()` in `struct S { static constexpr int limit(); template <class T> requires (sizeof(T) <= limit()) void f(T); }`.
 const Scope* class_of_called_static(const Node& e, const Scope* in, SymbolTable& st) {
-    const Node* name = e.kind == NodeKind::CallExpr && !e.children.empty() ? e.children[0].get() : nullptr;
-    if (name && name->kind == NodeKind::TemplateId && !name->children.empty()) name = name->children[0].get();
-    if (!name || name->kind != NodeKind::NameRef || name->text.rfind("__", 0) == 0) return nullptr;
+    const Node* const name = callee_name(e);
+    if (!name || name->text.rfind("__", 0) == 0) return nullptr;
     for (const Scope* s = in; s; s = s->parent) {
         const auto* found = s->find_direct(name->text);
         if (s->kind == ScopeKind::Class) {
@@ -5940,9 +5994,11 @@ bool calls_own_static(const Node& e, const Scope* in, SymbolTable& st) {
                            [&](const NodePtr& c) { return c && calls_own_static(*c, in, st); }));
 }
 // `::n::S::limit()` for each such call: an expression is evaluated where the member is asked for, and there `limit` is no name.
-void qualify_own_statics(Node& e, const Scope* in, SymbolTable& st, bool in_requirement) {
+void qualify_own_statics(Node& e, const Scope* in, SymbolTable& st, const RequirementScopes* requirement) {
     if (e.kind == NodeKind::RequiresExpr) return;
-    if (const Scope* const cls = class_of_called_static(e, in, st)) {
+    const Node* const called = requirement && e.kind == NodeKind::CallExpr ? callee_name(e) : nullptr;
+    const bool hidden = called && requirement->declare(called->text);
+    if (const Scope* const cls = hidden ? nullptr : class_of_called_static(e, in, st)) {
         // `S::fits<T>()` is the template `S::fits` with its arguments.
         NodePtr& name = e.children[0]->kind == NodeKind::TemplateId ? e.children[0]->children[0] : e.children[0];
         NodePtr path = std::make_unique<Node>();
@@ -5954,15 +6010,15 @@ void qualify_own_statics(Node& e, const Scope* in, SymbolTable& st, bool in_requ
         path->children.push_back(std::move(name));
         // An id is resolved; a requirement looks for it once more, by its name.
         const Scope* const around = cls->owning_decl->owning_scope;
-        if (path->children[0]->kind == NodeKind::NameRef || (in_requirement && around && around->kind == ScopeKind::Namespace))
-            name_from_the_root(*path, *cls->owning_decl, *path->children.back(), !in_requirement);
+        if (path->children[0]->kind == NodeKind::NameRef || (requirement && around && around->kind == ScopeKind::Namespace))
+            name_from_the_root(*path, *cls->owning_decl, *path->children.back(), !requirement);
         name = std::move(path);
-    } else if (const Declaration* const head = head_of_called_path(e, in, st)) {
+    } else if (const Declaration* const head = hidden ? nullptr : head_of_called_path(e, in, st)) {
         Node& path = e.children[0]->kind == NodeKind::TemplateId ? *e.children[0]->children[0] : *e.children[0];
         name_from_the_root(path, *head, *path.children[0]);
     }
     for (const auto& c : e.children)
-        if (c) qualify_own_statics(*c, in, st, in_requirement);
+        if (c) qualify_own_statics(*c, in, st, requirement);
 }
 
 ConstraintResult judge_associated_constraints(const AssociatedConstraints& c, const SubstitutionMap& mapping,

@@ -155,9 +155,44 @@ inline bool late_template_id_starts_declaration(const Node& p, std::size_t i, Pu
                                            || next->kind == NodeKind::ParenGroup || next->kind == NodeKind::ParenExpr));
 }
 
+// Does an operator follow what the ptr-operator at `i` stands before, as in `B<N - 1>::v * *q > 2` and
+// `B<N - 1>::v && *f(q) ? 1 : 2`? Behind a declarator there is none. The operator of the operand has to be made before
+// the one that follows, which would take `q > 2`.
+inline bool operand_of_ptr_operator_is_no_declarator(const Node& p, std::size_t i) {
+    long k = 1;
+    const auto is_group = [&](long at) {
+        const Node* const n = peek(p, i, at);
+        return n && (n->kind == NodeKind::ParenGroup || n->kind == NodeKind::ParenExpr || n->kind == NodeKind::BracketGroup);
+    };
+    while (is_punct(peek(p, i, k), PunctuatorId::Star) || is_punct(peek(p, i, k), PunctuatorId::Amp)
+           || is_punct(peek(p, i, k), PunctuatorId::LogicalAnd) || is_kw(peek(p, i, k), KeywordId::Const)
+           || is_kw(peek(p, i, k), KeywordId::Volatile)) ++k;
+    while (is_punct(peek(p, i, k + 1), PunctuatorId::ScopeResolution)) k += 2;   // `*ns::q > 2`
+    const Node* const operand = peek(p, i, k);
+    if (!operand || operand->kind == NodeKind::TokenPunct) return false;
+    if (operand->kind != NodeKind::NameRef && !is_group(k)) return is_expr_kind(operand->kind);
+    const bool grouped = is_group(k) || is_group(k + 1);
+    do ++k; while (is_group(k));
+    const Node* const next = peek(p, i, k);
+    if (!next || next->kind != NodeKind::TokenPunct) return false;
+    switch (next->punct_id) {
+    case PunctuatorId::Assign: case PunctuatorId::Comma: case PunctuatorId::Semicolon: case PunctuatorId::Colon:
+    case PunctuatorId::Ellipsis:
+        return false;
+    case PunctuatorId::Amp: case PunctuatorId::LogicalAnd: {   // `B<N - 1>::T** f() &;`
+        const Node* const behind = grouped ? peek(p, i, k + 1) : next;
+        return behind && !is_punct(behind, PunctuatorId::Semicolon) && !is_punct(behind, PunctuatorId::Assign)
+            && behind->kind != NodeKind::Block && behind->kind != NodeKind::TokenKw;
+    }
+    default:
+        return true;
+    }
+}
+
 // Is the ptr-operator at `i` the second one, or a later one, of a declarator whose type is still to be composed, as in
 // `B<N - 1>::T** pp = &p;`, or may it be, because the list `<N - 1>` waits?
 inline bool follows_ptr_operator_of_late_type(const Node& p, std::size_t i) {
+    if (operand_of_ptr_operator_is_no_declarator(p, i)) return false;
     std::size_t at = i;
     std::size_t first = i;
     for (;;) {

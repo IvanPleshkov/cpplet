@@ -1,0 +1,25 @@
+// `X<N - 1>::value * *q > 2`: the operand of the second `*` is `q`, not `q > 2`, though the list `<N - 1>` is made later.
+template <int N> struct Num { static constexpr int value = N; using type = int; };
+template <int N> constexpr int num = N;
+namespace ns { int k = 3; int* q = &k; }
+struct P { int k; int* p; int* get() { return p; } };
+template <int N> int f(int* q, int x) {
+    int** pp = &q;
+    int a[2] = {4, 5};
+    P s{7, &x};
+    P* sp = &s;
+    if (!(Num<N - 1>::value * *q > 2)) return 50;
+    if (Num<N - 1>::value * *q + 1 != 16) return 51;
+    if (!(Num<N - 1>::value && *q == 3) || !(Num<N - 1>::value && &x != q)) return 52;
+    if ((Num<N - 1>::value & **pp) != 1 || (Num<N - 1>::value & **pp | 8) != 9) return 53;
+    if (num<N - 1> * *q - 1 != 14 || num<N - 1> * *&x * 2 != 90) return 54;
+    if ((Num<N - 1>::value && *q ? 1 : 2) != 1) return 55;
+    if (Num<N - 1>::value * *ns::q % 4 != 3 || Num<N - 1>::value * *(q + 0) / 5 != 3) return 56;
+    if (Num<N - 1>::value * *s.p - 1 != 44 || Num<N - 1>::value * *sp->get() + 1 != 46) return 57;
+    if (Num<N - 1>::value * *a + 1 != 21 || Num<N - 1>::value * -*q + 1 != -14) return 58;
+    typename Num<N - 1>::type** rr = &q;
+    typename Num<N - 1>::type *const *cc = &q;
+    if (**rr + **cc != 6) return 59;
+    return 42;
+}
+int main() { int k = 3; return f<6>(&k, 9); }

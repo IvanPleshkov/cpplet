@@ -1,0 +1,18 @@
+// A list built by `cat` over two halves, in several sizes: each names the class `Seq<0, 0>::cat<…>` by a member type,
+// `Mk<2>::type::cat<…>`.
+template <int... I> struct Seq {
+    static constexpr int size = sizeof...(I);
+    static constexpr int sum = (I + ... + 0);
+    template <class O> struct cat;
+    template <int... J> struct cat<Seq<J...>> { using type = Seq<I..., (size + J)...>; };
+};
+template <int M> struct Mk { using type = typename Mk<M / 2>::type::template cat<typename Mk<M - M / 2>::type>::type; };
+template <> struct Mk<0> { using type = Seq<>; };
+template <> struct Mk<1> { using type = Seq<0>; };
+int main() {
+    if (Mk<3>::type::size * 10 + Mk<4>::type::size != 34) return 50;
+    if (Mk<5>::type::size != 5 || Mk<6>::type::size != 6) return 51;
+    if (Mk<7>::type::size != 7 || Mk<8>::type::size != 8 || Mk<9>::type::size != 9) return 52;
+    if (Mk<11>::type::sum != 55 || Mk<12>::type::sum != 66) return 53;
+    return 42;
+}
