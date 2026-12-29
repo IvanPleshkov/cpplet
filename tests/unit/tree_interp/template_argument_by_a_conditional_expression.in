@@ -1,0 +1,35 @@
+// The argument of a placeholder parameter has the type and the value of its expression ([temp.arg.nontype]/1),
+// also where that is a conditional expression or a comma: `S<true ? 2 : 1>` is `S<2>`.
+template<class A, class B> constexpr bool Same = false;
+template<class A> constexpr bool Same<A, A> = true;
+template<auto N> struct S { static constexpr auto v = N; using t = decltype(N); };
+template<auto... N> struct List { };
+constexpr int two = 2;
+constexpr char letter = 'c';
+enum class Color { red, green };
+
+template<auto N> struct Name { static constexpr int v = 0; };
+template<> struct Name<2> { static constexpr int v = 1; };
+template<> struct Name<2l> { static constexpr int v = 2; };
+template<> struct Name<true> { static constexpr int v = 3; };
+template<> struct Name<'c'> { static constexpr int v = 4; };
+
+template<auto N> int count() { static int n = 0; return ++n; }
+template<class T> constexpr bool of_size = Same<S<4>, S<sizeof(T) == 4 ? 4 : 8>>;
+
+int main() {
+    if (!Same<S<2>, S<true ? 2 : 1>> || !Same<S<2>, S<(4 ? 2 : 1)>> || !Same<S<2>, S<two ? 2 : 1>>) return 50;
+    if (!Same<S<2>, S<two == 2 ? two : 1>> || !Same<S<2>, S<(1, 2)>> || Same<S<2>, S<false ? 2 : 1>>) return 51;
+    if (!Same<S<2l>, S<true ? 2 : 1l>> || Same<S<2>, S<true ? 2 : 1l>>) return 52;             // the common type of the arms
+    if (!Same<S<'c'>, S<two ? letter : 'd'>> || !Same<S<99>, S<two ? letter : 1>>) return 53;
+    if (!Same<S<true>, S<two ? true : false>> || !Same<S<1>, S<two ? true : 2>>) return 54;
+    if (!Same<S<Color::red>, S<two ? Color::red : Color::green>>) return 55;
+    if (!Same<S<two ? 2u : 1>::t, unsigned> || !Same<S<two ? short(1) : short(2)>::t, short>) return 56;
+    if (!Same<List<1, 2, 3>, List<two ? 1 : 0, two, (0, 3)>>) return 57;
+    if (Name<two ? 2 : 1>::v != 1 || Name<two ? 2l : 1>::v != 2 || Name<two ? true : false>::v != 3) return 58;
+    if (Name<two ? letter : letter>::v != 4 || Name<two ? true : 1>::v != 0) return 59;
+    count<'c'>(); count<two ? letter : 'a'>(); count<two ? 99 : 'a'>();
+    if (count<'c'>() != 3 || count<99>() != 2) return 60;
+    if (!of_size<int> || of_size<long long>) return 61;
+    return 42;
+}

@@ -3828,11 +3828,12 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
             // not-taken arm of every level. An arm that does not fold
             // leaves the selected value's own type (the pre-#1839
             // reading) — a named residue.
-            if (v.kind == FoldedValue::Int && depth <= 1) {
+            if ((v.kind == FoldedValue::Int || v.kind == FoldedValue::Bool) && depth <= 1) {
                 const FoldedValue o =
                     eval(*expr.children[taken ? 2 : 1], depth + 1, ctx);
-                if (o.kind == FoldedValue::Int) {
-                    return converted_to(ti, v, common_type(ti, v.ity, o.ity));
+                if (o.kind == FoldedValue::Int) {   // `true ? true : 2` is the `int` 1
+                    const FoldedValue mine = v.kind == FoldedValue::Bool ? bool_as_int(v.bool_val) : v;
+                    return converted_to(ti, mine, common_type(ti, mine.ity, o.ity));
                 }
             }
             return v;
@@ -4167,6 +4168,18 @@ std::optional<NttpLiteralType> nttp_literal_type(const Node& arg,
             if (!t) return std::nullopt;
             const std::optional<IntKind> k = int_kind_of(*t);
             return k ? typed(*k) : std::nullopt;
+        }
+        case NodeKind::CommaExpr:
+            return arg.resolved_decl || arg.children.empty() || !arg.children.back() ? std::nullopt
+                : nttp_literal_type(*arg.children.back(), ti);
+        case NodeKind::TernaryExpr: {   // the common type of the arms ([expr.cond]/7)
+            if (arg.children.size() != 3 || !arg.children[1] || !arg.children[2]) return std::nullopt;
+            const auto a = nttp_literal_type(*arg.children[1], ti);
+            const auto b = nttp_literal_type(*arg.children[2], ti);
+            if (!a || !b || a->category != b->category) return std::nullopt;
+            if (*a == *b) return a;
+            if (a->category != 3) return std::nullopt;
+            return typed(usual_arithmetic_int_kind(static_cast<IntKind>(a->detail), static_cast<IntKind>(b->detail), ti));
         }
         case NodeKind::UnaryOp:
         case NodeKind::BinaryOp:
@@ -7949,8 +7962,13 @@ void fold_template_arg_constants_q(Node& n, const target::TargetInfo& ti,
             if (owner && template_arg_binds_object(*owner, i)) continue;
             if (keep_deduced && !is_template_arg_literal(arg)) {
                 const Node* p = owner ? parameter_of_argument(*owner, i) : nullptr;
-                if (!p || (p->kind == NodeKind::TemplateNonTypeParam && !p->children.empty() && p->children[0]
-                           && type_contains_auto_anchor(*p->children[0]))) continue;
+                if (!p) continue;
+                // `S<true ? 2 : 1>` for `template <auto N> struct S`: the type is seen in the expression.
+                if (p->kind == NodeKind::TemplateNonTypeParam && !p->children.empty() && p->children[0]
+                    && type_contains_auto_anchor(*p->children[0])) {
+                    const Node& bare = *ast_helpers::peel_parens(&arg);
+                    if ((bare.kind != NodeKind::TernaryExpr && bare.kind != NodeKind::CommaExpr) || !nttp_literal_type(bare, ti)) continue;
+                }
             }
             if (auto folded = fold_template_arg_q(arg, ti, q, calls)) {
                 n.children[i] = std::move(folded);
