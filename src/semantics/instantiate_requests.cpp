@@ -1386,6 +1386,43 @@ const Node* class_behind_decltype_alias(const Node& n, SymbolTable& st) {
 // (`Instance::scan_waits_for_locals`).
 thread_local bool g_scan_waits_for_locals = false;
 
+// `Mk<1>::type::push`, whose `type` is an alias of `Seq<0>`: puts `Seq<0>::push` there. False while the instance that
+// has the alias is not made. A member class in the path, `Outer<int>::Mid::Inner`, stays as it is written.
+bool name_the_owner(Node& path, SymbolTable& st) {
+    while (path.children.size() > 2 && path.children[0]->kind == NodeKind::TemplateId
+           && path.children[1] && path.children[1]->kind == NodeKind::NameRef) {
+        NodePtr first = std::make_unique<Node>();
+        first->kind = NodeKind::QualifiedName;
+        first->start_loc = path.children[0]->start_loc;
+        first->end_loc = path.children[1]->end_loc;
+        first->children.push_back(deep_copy(*path.children[0]));
+        first->children.push_back(deep_copy(*path.children[1]));
+        const Declaration* member = qualified_member_type_decl(*first, st, nullptr);
+        const bool made = member != nullptr;
+        if (!made) {
+            const Declaration* const primary = class_template_primary(*path.children[0]->children[0]);
+            const Scope* const members = primary ? class_scope_of(*primary) : nullptr;
+            const auto* const named = members ? members->find_direct(path.children[1]->text) : nullptr;
+            member = named && named->size() == 1 ? named->front() : nullptr;
+        }
+        if (!member || member->kind != DeclKind::Type || member->is_template || !member->ast_node
+            || !ast_helpers::alias_target_of(*member->ast_node)) return true;
+        if (made) reduce_inferred_alias_ids(first, st);
+        const Node* const type = ast_helpers::peel_cv(first.get());
+        if (!made || !type || type->kind != NodeKind::TemplateId || type->children.size() < 2
+            || !args_are_concrete(*type->children[1])) return type && made && type->kind == NodeKind::NameRef;
+        NodePtr owner = deep_copy(*type);
+        path.children.erase(path.children.begin());
+        path.children[0] = std::move(owner);
+        path.resolved_decl = nullptr;
+        for (std::size_t i = 1; i < path.children.size(); ++i) {
+            Node& name = *path.children[i];
+            (name.kind == NodeKind::TemplateId && !name.children.empty() ? *name.children[0] : name).resolved_decl = nullptr;
+        }
+    }
+    return true;
+}
+
 void scan_for_requests(const Node& n,
                        const std::unordered_map<std::string_view, const Node*>& templates,
                        int depth,
@@ -1578,20 +1615,24 @@ void scan_for_requests(const Node& n,
                 // Lam>::Inner<false>` parses as
                 // `TID(QN(TID, NameRef Inner), <false>)`).
                 const Node* outer_use_site = nullptr;
+                Node* owner_path = nullptr;
                 if (n.children.size() >= 1 && n.children[0]
                     && n.children[0]->kind == NodeKind::QualifiedName
                     && !n.children[0]->children.empty()
                     && n.children[0]->children[0]) {
                     const Declaration* const pin = class_template_primary(*n.children[0]);
+                    NodePtr path;
                     if (n.children[0]->children[0]->kind == NodeKind::TemplateId) {
                         outer_use_site = n.children[0]->children[0].get();
+                        if (expanded_storage && n.children[0]->children.size() > 2) path = deep_copy(*n.children[0]);
                     } else if (expanded_storage && (!pin || class_scope_around(pin->owning_scope))) {
                         // `OI::Inner<false>` over `using OI = Outer<int, Lam>;`.
-                        NodePtr path = path_behind_alias(*n.children[0], st);
-                        if (path && path->children[0]->kind == NodeKind::TemplateId) {
-                            outer_use_site = path->children[0].get();
-                            expanded_storage->push_back(std::move(path));
-                        }
+                        path = path_behind_alias(*n.children[0], st);
+                    }
+                    if (path && path->children[0]->kind == NodeKind::TemplateId) {
+                        if (!name_the_owner(*path, st)) owner_path = path.get();
+                        outer_use_site = path->children[0].get();
+                        expanded_storage->push_back(std::move(path));
                     }
                 }
                 // #357: `templates` is keyed by the bare name, so a
@@ -1803,6 +1844,7 @@ void scan_for_requests(const Node& n,
                 } else {
                     queue.push_back(Request{chosen, &n,
                                              nullptr, depth, outer_use_site});
+                    queue.back().owner_path = owner_path;
                 }
             }
         } else if (alias_templates) {

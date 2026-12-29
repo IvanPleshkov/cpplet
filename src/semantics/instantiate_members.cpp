@@ -552,8 +552,13 @@ NodePtr path_behind_alias(const Node& qname, SymbolTable& st) {
     const Node* first = &qname;
     while ((first->kind == NodeKind::QualifiedName || first->kind == NodeKind::TemplateId)
            && !first->children.empty() && first->children[0]) {
-        if (first->kind == NodeKind::TemplateId && first->children[0]->kind == NodeKind::NameRef)
-            return nullptr;
+        if (first->kind == NodeKind::TemplateId && first->children[0]->kind == NodeKind::NameRef) {
+            // `Mk<1>::type::push` with `using type = Seq<0>;`.
+            NodePtr path = qname.kind == NodeKind::QualifiedName && qname.children.size() > 2
+                && qname.children[0].get() == first ? deep_copy(qname) : nullptr;
+            return path && instantiate_internal::name_the_owner(*path, st)
+                && path->children.size() < qname.children.size() ? std::move(path) : nullptr;
+        }
         first = first->children[0].get();
     }
     NodePtr path = std::make_unique<Node>();

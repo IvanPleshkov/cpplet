@@ -1,0 +1,34 @@
+// `typename Mk<M - 1>::type::template push<M - 1>`: the `push` of the list that the `type` of `Mk<M - 1>` is.
+template <int... I> struct Seq {
+    static constexpr int size = sizeof...(I);
+    static constexpr int sum = (0 + ... + I);
+    template <int J> struct push { using type = Seq<I..., J>; };
+    template <class O> struct cat;
+    template <int... J> struct cat<Seq<J...>> { using type = Seq<I..., J...>; };
+};
+template <int M> struct Mk { using type = typename Mk<M - 1>::type::template push<M - 1>::type; };
+template <> struct Mk<0> { using type = Seq<>; };
+template <int M> struct Named {
+    using before = typename Named<M - 1>::type;
+    using pushed = typename before::template push<M>;
+    using type = typename pushed::type;
+};
+template <> struct Named<0> { using type = Seq<>; };
+template <int M> struct Twice { using type = typename Twice<M - 1>::type::template cat<typename Twice<M - 1>::type>::type; };
+template <> struct Twice<0> { using type = Seq<7>; };
+template <class... T> struct List { static constexpr int size = sizeof...(T); template <class U> struct add { using type = List<T..., U>; }; };
+template <class L, class... T> struct Reverse { using type = L; };
+template <class L, class H, class... T> struct Reverse<L, H, T...> {
+    using type = typename Reverse<L, T...>::type::template add<H>::type;
+};
+template <class T, class U> constexpr bool same = false;
+template <class T> constexpr bool same<T, T> = true;
+int main() {
+    if (Mk<1>::type::size != 1 || Mk<6>::type::size != 6 || Mk<6>::type::sum != 15) return 50;
+    if (!same<Mk<4>::type, Seq<0, 1, 2, 3>>) return 51;
+    Named<5>::type five;
+    if (five.size != 5 || five.sum != 15) return 52;
+    if (Twice<2>::type::size != 4 || Twice<2>::type::sum != 28) return 53;
+    if (!same<Reverse<List<>, int, char, long>::type, List<long, char, int>>) return 54;
+    return 42;
+}

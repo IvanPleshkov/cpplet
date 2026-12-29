@@ -314,6 +314,8 @@ struct Request {
     // (`g_spec_pick_wait_out` below).
     int spec_waited_at = -1;
     int argument_waited_at = -1;   // the same for the type of an argument (`ArgumentWait`)
+    // `Mk<1>::type::push` while nothing says what `type` is (`name_the_owner`): `outer_use_site` is no owner yet.
+    Node* owner_path = nullptr;
     // The instance whose body the request was found in; null for one of the root.
     Instance* found_in = nullptr;
 };
@@ -323,6 +325,7 @@ void prefill_nested_arg_defaults(
     SymbolTable& st, bool in_path = false);
 const Declaration* specialized_declaration_of(const SymbolTable& st,
                                               const Declaration& definition);
+bool name_the_owner(Node& path, SymbolTable& st);
 const Node* pinned_class_template(const Node& tid, std::string_view nm);
 bool subtree_has_decltype(const Node& n);
 void fold_intrinsic_template_args(Node& n, SymbolTable& st);

@@ -433,6 +433,21 @@ int instantiate_all(SymbolTable& st,
         Request req = std::move(queue.front());
         queue.pop_front();
 
+        // `typename Mk<1>::type::template push<1>` waits for `Mk<1>` and what its `type` names.
+        if (req.owner_path) {
+            if (name_the_owner(*req.owner_path, st)) {
+                req.outer_use_site = req.owner_path->children[0].get();
+                req.owner_path = nullptr;
+            } else {
+                if (req.outer_waited_at != created && !queue.empty()) {
+                    req.outer_waited_at = created;
+                    queue.push_back(std::move(req));
+                } else if (req.found_in) {
+                    req.found_in->scan_waits_for_locals = true;   // found again in the next pass
+                }
+                continue;
+            }
+        }
         // #1175 — ORDER. `scan_for_requests` pushes a TemplateId's own
         // request BEFORE it recurses into the head, so the inner
         // request of `Outer<int>::Box<int*>` is dequeued while
