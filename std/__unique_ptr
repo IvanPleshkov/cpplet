@@ -1,0 +1,327 @@
+#pragma once
+
+// `unique_ptr`: the part of <memory> for a header that needs no other smart pointer.
+// https://en.cppreference.com/w/cpp/memory/unique_ptr
+
+#include "__allocator"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/memory/default_delete
+template<class T> struct default_delete {
+    constexpr default_delete() noexcept = default;
+    template<class U>
+        requires is_convertible_v<U*, T*>
+    constexpr default_delete(const default_delete<U>&) noexcept {}
+    constexpr void operator()(T* ptr) const {
+        static_assert(sizeof(T) > 0, "the type of a deleted object is complete");
+        delete ptr;
+    }
+};
+template<class T> struct default_delete<T[]> {
+    constexpr default_delete() noexcept = default;
+    template<class U>
+        requires is_convertible_v<U(*)[], T(*)[]>
+    constexpr default_delete(const default_delete<U[]>&) noexcept {}
+    template<class U>
+        requires is_convertible_v<U(*)[], T(*)[]>
+    constexpr void operator()(U* ptr) const {
+        static_assert(sizeof(U) > 0, "the type of a deleted object is complete");
+        delete[] ptr;
+    }
+};
+
+// [unique.ptr.single.general]/3 — `remove_reference_t<D>::pointer` where the deleter
+// has one, `T*` otherwise.
+template<class T, class D> struct __unique_ptr_pointer { using type = T*; };
+template<class T, class D>
+    requires requires { typename remove_reference_t<D>::pointer; }
+struct __unique_ptr_pointer<T, D> { using type = typename remove_reference_t<D>::pointer; };
+
+// https://en.cppreference.com/w/cpp/memory/unique_ptr
+template<class T, class D = default_delete<T>>
+class unique_ptr {
+public:
+    using pointer = typename __unique_ptr_pointer<T, D>::type;
+    using element_type = T;
+    using deleter_type = D;
+
+    // [unique.ptr.single.ctor]
+    constexpr unique_ptr() noexcept
+        requires (is_default_constructible_v<D> && !is_pointer_v<D>)
+        : ptr_(), del_() {}
+    constexpr unique_ptr(nullptr_t) noexcept
+        requires (is_default_constructible_v<D> && !is_pointer_v<D>)
+        : ptr_(), del_() {}
+    constexpr explicit unique_ptr(type_identity_t<pointer> p) noexcept
+        requires (is_default_constructible_v<D> && !is_pointer_v<D>)
+        : ptr_(p), del_() {}
+    // /5-8: `const D&` is `A&` for a deleter type `A&`, and a temporary does not bind to it.
+    constexpr unique_ptr(type_identity_t<pointer> p, const D& d) noexcept
+        requires is_constructible_v<D, const D&>
+        : ptr_(p), del_(static_cast<const D&>(d)) {}
+    constexpr unique_ptr(type_identity_t<pointer> p, remove_reference_t<D>&& d) noexcept
+        requires (!is_reference_v<D> && is_constructible_v<D, D>)
+        : ptr_(p), del_(static_cast<D&&>(d)) {}
+    unique_ptr(type_identity_t<pointer>, remove_reference_t<D>&&)
+        requires is_reference_v<D> = delete;
+    constexpr unique_ptr(unique_ptr&& u) noexcept
+        requires is_move_constructible_v<D>
+        : ptr_(u.release()), del_(static_cast<D&&>(u.del_)) {}
+    // /18-22: `unique_ptr<Base> b = std::move(d);`, and `d` is null afterwards.
+    template<class U, class E>
+        requires (is_convertible_v<typename unique_ptr<U, E>::pointer, pointer> && !is_array_v<U>
+                  && (is_reference_v<D> ? is_same_v<E, D> : is_convertible_v<E, D>))
+    constexpr unique_ptr(unique_ptr<U, E>&& u) noexcept
+        : ptr_(u.release()), del_(static_cast<E&&>(u.get_deleter())) {}
+    unique_ptr(const unique_ptr&) = delete;
+
+    constexpr ~unique_ptr() { if (ptr_ != nullptr) del_(ptr_); }
+
+    // [unique.ptr.single.asgn]
+    constexpr unique_ptr& operator=(unique_ptr&& u) noexcept
+        requires is_move_assignable_v<D>
+    {
+        reset(u.release());
+        del_ = static_cast<D&&>(u.del_);
+        return *this;
+    }
+    template<class U, class E>
+        requires (is_convertible_v<typename unique_ptr<U, E>::pointer, pointer> && !is_array_v<U>
+                  && is_assignable_v<D&, E&&>)
+    constexpr unique_ptr& operator=(unique_ptr<U, E>&& u) noexcept {
+        reset(u.release());
+        del_ = static_cast<E&&>(u.get_deleter());
+        return *this;
+    }
+    constexpr unique_ptr& operator=(nullptr_t) noexcept { reset(); return *this; }
+    unique_ptr& operator=(const unique_ptr&) = delete;
+
+    // [unique.ptr.single.observers]
+    constexpr add_lvalue_reference_t<T> operator*() const noexcept(noexcept(*declval<pointer>())) { return *ptr_; }
+    constexpr pointer operator->() const noexcept { return ptr_; }
+    constexpr pointer get() const noexcept { return ptr_; }
+    constexpr deleter_type& get_deleter() noexcept { return del_; }
+    constexpr const deleter_type& get_deleter() const noexcept { return del_; }
+    constexpr explicit operator bool() const noexcept { return ptr_ != nullptr; }
+
+    // [unique.ptr.single.modifiers]
+    constexpr pointer release() noexcept { pointer p = ptr_; ptr_ = pointer(); return p; }
+    constexpr void reset(pointer p = pointer()) noexcept {
+        pointer old = ptr_;
+        ptr_ = p;
+        if (old != nullptr) del_(old);
+    }
+    constexpr void swap(unique_ptr& u) noexcept {
+        using std::swap;
+        swap(ptr_, u.ptr_);
+        swap(del_, u.del_);
+    }
+
+private:
+    pointer ptr_;
+    [[no_unique_address]] D del_;
+};
+
+template<class T, class D>
+class unique_ptr<T[], D> {
+public:
+    using pointer = typename __unique_ptr_pointer<T, D>::type;
+    using element_type = T;
+    using deleter_type = D;
+
+private:
+    // [unique.ptr.runtime.ctor]/3 — what a `U` has to be: the same pointer, or a pointer to an array
+    // element whose array converts (`int*` for `const int[]`, never `Derived*` for `Base[]`).
+    template<class U> static constexpr bool __takes =
+        is_same_v<U, pointer>
+        || (is_same_v<pointer, element_type*> && is_pointer_v<U>
+            && is_convertible_v<remove_pointer_t<U>(*)[], element_type(*)[]>);
+    // [unique.ptr.runtime.ctor]/4, [unique.ptr.runtime.asgn]/1
+    template<class U, class E> static constexpr bool __converts =
+        is_array_v<U> && is_same_v<pointer, element_type*>
+        && is_same_v<typename unique_ptr<U, E>::pointer, typename unique_ptr<U, E>::element_type*>
+        && is_convertible_v<typename unique_ptr<U, E>::element_type(*)[], element_type(*)[]>;
+
+public:
+    // [unique.ptr.runtime.ctor]
+    constexpr unique_ptr() noexcept
+        requires (is_default_constructible_v<D> && !is_pointer_v<D>)
+        : ptr_(), del_() {}
+    constexpr unique_ptr(nullptr_t) noexcept
+        requires (is_default_constructible_v<D> && !is_pointer_v<D>)
+        : ptr_(), del_() {}
+    template<class U>
+        requires (__takes<U> && is_default_constructible_v<D> && !is_pointer_v<D>)
+    constexpr explicit unique_ptr(U p) noexcept : ptr_(p), del_() {}
+    template<class U>
+        requires ((__takes<U> || is_same_v<U, nullptr_t>) && is_constructible_v<D, const D&>)
+    constexpr unique_ptr(U p, const D& d) noexcept : ptr_(p), del_(static_cast<const D&>(d)) {}
+    template<class U>
+        requires ((__takes<U> || is_same_v<U, nullptr_t>) && !is_reference_v<D> && is_constructible_v<D, D>)
+    constexpr unique_ptr(U p, remove_reference_t<D>&& d) noexcept : ptr_(p), del_(static_cast<D&&>(d)) {}
+    template<class U>
+        requires ((__takes<U> || is_same_v<U, nullptr_t>) && is_reference_v<D>)
+    unique_ptr(U, remove_reference_t<D>&&) = delete;
+    constexpr unique_ptr(unique_ptr&& u) noexcept
+        requires is_move_constructible_v<D>
+        : ptr_(u.release()), del_(static_cast<D&&>(u.del_)) {}
+    template<class U, class E>
+        requires (__converts<U, E> && (is_reference_v<D> ? is_same_v<E, D> : is_convertible_v<E, D>))
+    constexpr unique_ptr(unique_ptr<U, E>&& u) noexcept
+        : ptr_(u.release()), del_(static_cast<E&&>(u.get_deleter())) {}
+    unique_ptr(const unique_ptr&) = delete;
+
+    constexpr ~unique_ptr() { if (ptr_ != nullptr) del_(ptr_); }
+
+    // [unique.ptr.runtime.asgn]
+    constexpr unique_ptr& operator=(unique_ptr&& u) noexcept
+        requires is_move_assignable_v<D>
+    {
+        reset(u.release());
+        del_ = static_cast<D&&>(u.del_);
+        return *this;
+    }
+    template<class U, class E>
+        requires (__converts<U, E> && is_assignable_v<D&, E&&>)
+    constexpr unique_ptr& operator=(unique_ptr<U, E>&& u) noexcept {
+        reset(u.release());
+        del_ = static_cast<E&&>(u.get_deleter());
+        return *this;
+    }
+    constexpr unique_ptr& operator=(nullptr_t) noexcept { reset(); return *this; }
+    unique_ptr& operator=(const unique_ptr&) = delete;
+
+    // [unique.ptr.runtime.observers]
+    constexpr T& operator[](size_t i) const { return ptr_[i]; }
+    constexpr pointer get() const noexcept { return ptr_; }
+    constexpr deleter_type& get_deleter() noexcept { return del_; }
+    constexpr const deleter_type& get_deleter() const noexcept { return del_; }
+    constexpr explicit operator bool() const noexcept { return ptr_ != nullptr; }
+
+    // [unique.ptr.runtime.modifiers]
+    constexpr pointer release() noexcept { pointer p = ptr_; ptr_ = pointer(); return p; }
+    template<class U>
+        requires __takes<U>
+    constexpr void reset(U p) noexcept {
+        pointer old = ptr_;
+        ptr_ = p;
+        if (old != nullptr) del_(old);
+    }
+    constexpr void reset(nullptr_t p = nullptr) noexcept {
+        pointer old = ptr_;
+        ptr_ = p;
+        if (old != nullptr) del_(old);
+    }
+    constexpr void swap(unique_ptr& u) noexcept {
+        using std::swap;
+        swap(ptr_, u.ptr_);
+        swap(del_, u.del_);
+    }
+
+private:
+    pointer ptr_;
+    [[no_unique_address]] D del_;
+};
+
+// https://en.cppreference.com/w/cpp/memory/unique_ptr/make_unique
+template<class T, class... Args>
+    requires (!is_array_v<T>)
+unique_ptr<T> make_unique(Args&&... args) { return unique_ptr<T>(new T(static_cast<Args&&>(args)...)); }
+template<class T>
+    requires is_unbounded_array_v<T>
+unique_ptr<T> make_unique(size_t n) {
+    using E = typename remove_extent<T>::type;
+    // [unique.ptr.create]/4: `new remove_extent_t<T>[n]()` — the elements
+    // are VALUE-initialised (zero for a scalar). Without the `()` they
+    // were indeterminate, which the cell model hid by zero-filling and
+    // the byte heap (#2300 T7a) reads as uninitialised.
+    unique_ptr<T> r(new E[n]());
+    return r;
+}
+template<class T, class... Args>
+    requires is_bounded_array_v<T>
+void make_unique(Args&&...) = delete;
+// https://en.cppreference.com/w/cpp/memory/unique_ptr/make_unique_for_overwrite
+//
+// [unique.ptr.create]/7, /10: DEFAULT-initialised — `new T` /
+// `new remove_extent_t<T>[n]` — so a scalar is indeterminate until
+// written (reading it first traps under the byte heap, #2300 T7a).
+template<class T>
+    requires (!is_array_v<T>)
+unique_ptr<T> make_unique_for_overwrite() {
+    unique_ptr<T> r(new T);
+    return r;
+}
+template<class T>
+    requires is_unbounded_array_v<T>
+unique_ptr<T> make_unique_for_overwrite(size_t n) {
+    using E = typename remove_extent<T>::type;
+    unique_ptr<T> r(new E[n]);
+    return r;
+}
+template<class T, class... Args>
+    requires is_bounded_array_v<T>
+void make_unique_for_overwrite(Args&&...) = delete;
+
+template<class T, class D>
+    requires is_swappable_v<D>
+constexpr void swap(unique_ptr<T, D>& x, unique_ptr<T, D>& y) noexcept { x.swap(y); }
+// [unique.ptr.special]/6-19. `less<CT>` / `less<pointer>` is the
+// built-in `<` over object pointers here (<functional> is not
+// included by <memory>).
+template<class T1, class D1, class T2, class D2>
+bool operator==(const unique_ptr<T1, D1>& x, const unique_ptr<T2, D2>& y) { return x.get() == y.get(); }
+template<class T1, class D1, class T2, class D2>
+bool operator<(const unique_ptr<T1, D1>& x, const unique_ptr<T2, D2>& y) {
+    using CT = common_type_t<typename unique_ptr<T1, D1>::pointer, typename unique_ptr<T2, D2>::pointer>;
+    return static_cast<CT>(x.get()) < static_cast<CT>(y.get());
+}
+template<class T1, class D1, class T2, class D2>
+bool operator>(const unique_ptr<T1, D1>& x, const unique_ptr<T2, D2>& y) { return y < x; }
+template<class T1, class D1, class T2, class D2>
+bool operator<=(const unique_ptr<T1, D1>& x, const unique_ptr<T2, D2>& y) { return !(y < x); }
+template<class T1, class D1, class T2, class D2>
+bool operator>=(const unique_ptr<T1, D1>& x, const unique_ptr<T2, D2>& y) { return !(x < y); }
+template<class T1, class D1, class T2, class D2>
+    requires three_way_comparable_with<typename unique_ptr<T1, D1>::pointer, typename unique_ptr<T2, D2>::pointer>
+compare_three_way_result_t<typename unique_ptr<T1, D1>::pointer, typename unique_ptr<T2, D2>::pointer>
+operator<=>(const unique_ptr<T1, D1>& x, const unique_ptr<T2, D2>& y) {
+    return compare_three_way()(x.get(), y.get());
+}
+template<class T, class D>
+bool operator==(const unique_ptr<T, D>& x, nullptr_t) noexcept { return !x; }
+template<class T, class D>
+bool operator<(const unique_ptr<T, D>& x, nullptr_t) {
+    return x.get() < static_cast<typename unique_ptr<T, D>::pointer>(nullptr);
+}
+template<class T, class D>
+bool operator<(nullptr_t, const unique_ptr<T, D>& y) {
+    return static_cast<typename unique_ptr<T, D>::pointer>(nullptr) < y.get();
+}
+template<class T, class D>
+bool operator>(const unique_ptr<T, D>& x, nullptr_t) { return nullptr < x; }
+template<class T, class D>
+bool operator>(nullptr_t, const unique_ptr<T, D>& y) { return y < nullptr; }
+template<class T, class D>
+bool operator<=(const unique_ptr<T, D>& x, nullptr_t) { return !(nullptr < x); }
+template<class T, class D>
+bool operator<=(nullptr_t, const unique_ptr<T, D>& y) { return !(y < nullptr); }
+template<class T, class D>
+bool operator>=(const unique_ptr<T, D>& x, nullptr_t) { return !(x < nullptr); }
+template<class T, class D>
+bool operator>=(nullptr_t, const unique_ptr<T, D>& y) { return !(nullptr < y); }
+template<class T, class D>
+    requires three_way_comparable<typename unique_ptr<T, D>::pointer>
+compare_three_way_result_t<typename unique_ptr<T, D>::pointer>
+operator<=>(const unique_ptr<T, D>& x, nullptr_t) {
+    return compare_three_way()(x.get(), static_cast<typename unique_ptr<T, D>::pointer>(nullptr));
+}
+
+template<class T, class D> struct hash<unique_ptr<T, D>> {
+    size_t operator()(const unique_ptr<T, D>& p) const noexcept {
+        return hash<typename unique_ptr<T, D>::pointer>()(p.get());
+    }
+};
+
+}  // namespace std

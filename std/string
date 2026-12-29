@@ -15,7 +15,7 @@
 // parameter declared through the alias lowers with no type at all
 // (the C6 family-F census sites).
 #include "cstdint"
-#include "memory"
+#include "__allocator"
 #include "iterator"
 #include "initializer_list"
 #include "compare"

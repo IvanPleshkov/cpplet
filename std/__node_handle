@@ -6,7 +6,7 @@
 // with the element in its member `value` of an anonymous union.
 
 #include "iterator"
-#include "memory"
+#include "__allocator"
 #include "tuple"
 #include "utility"
 

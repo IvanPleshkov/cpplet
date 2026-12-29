@@ -3,7 +3,7 @@
 // Internal: the table of the four unordered containers ([unord.req]), which add
 // to it only what is of their own.
 
-#include "memory"
+#include "__allocator"
 #include "iterator"
 #include "initializer_list"
 #include "__function_objects"

@@ -259,57 +259,9 @@ inline void* aligned_alloc(size_t alignment, size_t size) noexcept {
     if (alignment == 0 || (alignment & (alignment - 1)) != 0) return nullptr;
     return __cpplet_malloc(size, alignment);
 }
-
-// https://en.cppreference.com/w/cpp/string/byte/atoi
-// Parse leading whitespace, optional sign, then decimal digits.
-inline int atoi(const char* str) {
-    size_t i = 0;
-    while (str[i] == ' ' || str[i] == '\t' || str[i] == '\n' ||
-           str[i] == '\v' || str[i] == '\f' || str[i] == '\r') ++i;
-    bool neg = false;
-    if (str[i] == '+') ++i;
-    else if (str[i] == '-') { neg = true; ++i; }
-    int n = 0;
-    while (str[i] >= '0' && str[i] <= '9') {
-        int digit = str[i] - '0';
-        n = n * 10 + digit;
-        ++i;
-    }
-    return neg ? -n : n;
-}
-inline long atol(const char* str) {
-    size_t i = 0;
-    while (str[i] == ' ' || str[i] == '\t' || str[i] == '\n' ||
-           str[i] == '\v' || str[i] == '\f' || str[i] == '\r') ++i;
-    bool neg = false;
-    if (str[i] == '+') ++i;
-    else if (str[i] == '-') { neg = true; ++i; }
-    long n = 0;
-    while (str[i] >= '0' && str[i] <= '9') {
-        long digit = str[i] - '0';
-        n = n * 10 + digit;
-        ++i;
-    }
-    return neg ? -n : n;
-}
-inline long long atoll(const char* str) {
-    size_t i = 0;
-    while (str[i] == ' ' || str[i] == '\t' || str[i] == '\n' ||
-           str[i] == '\v' || str[i] == '\f' || str[i] == '\r') ++i;
-    bool neg = false;
-    if (str[i] == '+') ++i;
-    else if (str[i] == '-') { neg = true; ++i; }
-    long long n = 0;
-    while (str[i] >= '0' && str[i] <= '9') {
-        long long digit = str[i] - '0';
-        n = n * 10 + digit;
-        ++i;
-    }
-    return neg ? -n : n;
-}
 }  // namespace __c
 using __c::malloc; using __c::calloc; using __c::realloc; using __c::free;
-using __c::aligned_alloc; using __c::atoi; using __c::atol; using __c::atoll;
+using __c::aligned_alloc;
 // https://en.cppreference.com/w/cpp/string/byte/strtof
 // (strtod / strtof / strtold defined below alongside strtol family.)
 // https://en.cppreference.com/w/cpp/string/byte/strtol
@@ -421,8 +373,13 @@ inline unsigned long strtoul(const char* str, char** str_end, int base) {
     if (range) errno = ERANGE;
     return (unsigned long)v;
 }
+// https://en.cppreference.com/w/cpp/string/byte/atoi
+inline int atoi(const char* str) { return (int)strtol(str, nullptr, 10); }
+inline long atol(const char* str) { return strtol(str, nullptr, 10); }
+inline long long atoll(const char* str) { return strtoll(str, nullptr, 10); }
 }  // namespace __c
 using __c::strtoll; using __c::strtol; using __c::strtoull; using __c::strtoul;
+using __c::atoi; using __c::atol; using __c::atoll;
 // https://en.cppreference.com/w/cpp/string/byte/strtof
 // C 7.24.1.5 (strtod / strtof / strtold), [cstdlib.syn]. ONE correctly
 // rounded conversion (#1975): leading white space (`isspace` in the C

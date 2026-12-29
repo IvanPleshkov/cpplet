@@ -2,7 +2,7 @@
 
 // https://en.cppreference.com/w/cpp/header/scoped_allocator
 
-#include "memory"
+#include "__allocator"
 #include "type_traits"
 
 namespace std {
