@@ -685,6 +685,11 @@ private:
         const Node* const around = q->children.size() > 2 ? q->children[q->children.size() - 3].get() : nullptr;
         m.deeper = q->children.size() > 2
             && !(around && around->resolved_decl && around->resolved_decl->kind == DeclKind::Namespace);
+        // `O::D` with `using O = V<int>::Q<char>;`
+        if (const Node* const head = before->children.empty() ? nullptr : before->children[0].get();
+            head && head->kind == NodeKind::QualifiedName)
+            m.deeper |= std::any_of(head->children.begin(), head->children.end() - 1,
+                                    [](const NodePtr& c) { return c && c->kind == NodeKind::TemplateId; });
         m.owner = before;
         m.name = last;
         m.args = args;

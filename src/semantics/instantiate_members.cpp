@@ -82,11 +82,25 @@ const Declaration* pinned_class_template(const Node& tid) {
     return d;
 }
 
+namespace {
+bool append_flat_parts(const Node& head, ChildList& parts);
+}
+
 // `M` of `Al<int>::M`, a class, an enumeration or a class template of the body that
 // the arguments select: an entity of its own, no alias of one. Null for anything else.
 const Declaration* type_of_instance(const Node& path, SymbolTable& st) {
+    // `Al<int>::R<char>::M` has one template-id in front; `R<char>` of `Al<int>` is a step of its own.
+    ChildList parts;
+    if (path.kind == NodeKind::QualifiedName && path.children.size() > 1 && path.children[0]
+        && append_flat_parts(*path.children[0], parts)) {
+        for (std::size_t i = 1; i < path.children.size(); ++i) {
+            if (!path.children[i]) return nullptr;
+            parts.push_back(deep_copy(*path.children[i]));
+        }
+    }
+    const ChildList& steps = parts.empty() ? path.children : parts;
     const Declaration* cls = nullptr;
-    for (const auto& c : path.children) {
+    for (const auto& c : steps) {
         if (!c) return nullptr;
         const Node* id = c.get();
         for (int hop = 0; hop < 16 && !cls && id && id->kind == NodeKind::NameRef; ++hop)
@@ -99,12 +113,21 @@ const Declaration* type_of_instance(const Node& path, SymbolTable& st) {
             cls = m.spec ? m.spec : primary;
             continue;
         }
+        const bool last = &c == &steps.back();
+        if (cls && !last && c->kind == NodeKind::TemplateId && c->children[0] && c->children[0]->kind == NodeKind::NameRef) {
+            const Scope* const around = class_scope_of(*cls);
+            const auto* const member = around ? around->find_direct(c->children[0]->text) : nullptr;
+            const Declaration* const of = member && member->size() == 1 ? member->front() : nullptr;
+            if (!of || !of->is_template || !of->ast_node || of->ast_node->kind != NodeKind::ClassDecl
+                || !st.specializations_of(of).empty()) return nullptr;
+            cls = of;
+            continue;
+        }
         if (c->kind != NodeKind::NameRef) return nullptr;
         if (!cls) continue;   // a namespace in front of the template
         const Scope* const scope = class_scope_of(*cls);
         const auto* const named = scope ? scope->find_direct(c->text) : nullptr;
         if (!named || named->empty()) return nullptr;
-        const bool last = &c == &path.children.back();
         for (const Declaration* d : *named)
             if (!d || !d->ast_node || (d->ast_node->kind != NodeKind::ClassDecl
                                        && d->ast_node->kind != NodeKind::EnumDecl)
@@ -708,9 +731,10 @@ bool append_flat_parts(const Node& head, ChildList& parts) {
 // specialisation `K<char>` of the member template `K` of `O<int>` ([temp.mem]/1,
 // [temp.mem.class]). Returns that spelling, null for any other name.
 NodePtr with_flat_member_template_head(const Node& qname) {
-    const Node* const head = qname.children.size() == 2 ? qname.children[0].get() : nullptr;
+    const Node* const head = qname.children.size() >= 2 ? qname.children[0].get() : nullptr;
     NodePtr flat = std::make_unique<Node>();
-    if (!head || !qname.children[1] || !append_flat_parts(*head, flat->children)) return nullptr;
+    if (!head || std::any_of(qname.children.begin(), qname.children.end(), [](const NodePtr& c) { return !c; })
+        || !append_flat_parts(*head, flat->children)) return nullptr;
     flat->kind = NodeKind::QualifiedName;
     flat->start_loc = qname.start_loc;
     flat->end_loc = qname.end_loc;
@@ -719,7 +743,8 @@ NodePtr with_flat_member_template_head(const Node& qname) {
              && id->children[0]->kind == NodeKind::QualifiedName && !id->children[0]->children.empty();
          id = id->children[0]->children[0].get())
         flat->is_global_qualified = flat->is_global_qualified || id->children[0]->is_global_qualified;
-    flat->children.push_back(deep_copy(*qname.children[1]));
+    // `O<int>::K<char>::In::dur`, too.
+    for (std::size_t i = 1; i < qname.children.size(); ++i) flat->children.push_back(deep_copy(*qname.children[i]));
     return flat;
 }
 
@@ -887,8 +912,13 @@ NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
                && c->children[1]
                && c->children[1]->kind == NodeKind::TemplateArgList;
     };
+    // `O<int>::K<char>::In::dur` goes through `K<char>` as `O<int>::K<char>::dur` does.
+    const auto outermost = std::find_if(qname.children.begin(), qname.children.end() - 1,
+        [](const NodePtr& c) { return c && c->kind == NodeKind::TemplateId; });
+    const bool through_member_template = outermost != qname.children.end() - 1
+        && std::any_of(outermost + 1, qname.children.end() - 1, [&](const NodePtr& c) { return member_template_step(c.get()); });
     if (qname.children.size() >= 3 && head_p
-        && member_template_step(head_p)) {
+        && (member_template_step(head_p) || through_member_template)) {
         // The outer specialisation is the FIRST template-id of the
         // chain (everything after a class names its members); the
         // components between it and the leaf are nested classes and

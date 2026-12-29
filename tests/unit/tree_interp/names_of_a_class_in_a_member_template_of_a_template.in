@@ -1,0 +1,73 @@
+// In a member template of a class template a class names itself, its siblings and the classes around it as
+// they are named from outside ([temp.local]/1): `view<int>::outer<false>::item::me` is that `item`.
+template<class A, class B> constexpr bool Same = false;
+template<class A> constexpr bool Same<A, A> = true;
+template<class D> struct face { };
+template<class T> struct name { static inline int n = 0; };
+template<bool C, class A, class B> struct pick { using type = A; };
+template<class A, class B> struct pick<false, A, B> { using type = B; };
+
+template<class V> struct view {
+    template<bool C> struct outer {
+        using me = outer;
+        using around = view;
+        using my_face = face<outer>;
+        struct item {
+            using me = item;
+            using my_face = face<item>;
+            using up = outer;
+        };
+        using sibling = item;
+        using pointer = item*;
+        using its_face = face<item>;
+        template<class U> struct deep {
+            using me = deep;
+            using of = item;
+            struct leaf { using up = deep; using all = outer; using top = view; };
+        };
+    };
+};
+
+template<class V> struct ring {
+    V d[3];
+    template<bool C> struct iter {
+        using self = iter;
+        using reference = typename pick<C, const V&, V&>::type;
+        typename pick<C, const V*, V*>::type p;
+        reference operator*() const { return *p; }
+        self& operator++() { ++p; return *this; }
+        self operator++(int) { self t = *this; ++p; return t; }
+        friend bool operator==(const self& a, const self& b) { return a.p == b.p; }
+        template<class T> bool is() const { return Same<T, self>; }
+    };
+    iter<false> begin() { return {d}; }
+    iter<false> end() { return {d + 3}; }
+    iter<true> begin() const { return {d}; }
+    iter<true> end() const { return {d + 3}; }
+};
+template<class T> int taken(T, typename T::self) { return 1; }
+template<class T> int taken(T, long) { return 2; }
+
+int main() {
+    using O = view<int>::outer<false>;
+    if (!Same<O, O::me> || !Same<view<int>, O::around> || !Same<face<O>, O::my_face>) return 50;
+    if (!Same<O::item, O::item::me> || !Same<face<O::item>, O::item::my_face> || !Same<O, O::item::up>) return 51;
+    if (!Same<O::item, O::sibling> || !Same<O::item*, O::pointer> || !Same<face<O::item>, O::its_face>) return 52;
+    if (!Same<O::deep<char>, O::deep<char>::me> || !Same<O::item, O::deep<char>::of>) return 53;
+    if (!Same<O::deep<char>, O::deep<char>::leaf::up> || !Same<O, O::deep<char>::leaf::all>
+        || !Same<view<int>, O::deep<char>::leaf::top>) return 54;
+    if (Same<view<int>::outer<true>::sibling, O::item> || Same<view<char>::outer<false>::item::me, O::item>
+        || Same<O::deep<int>::me, O::deep<char>>) return 55;
+    name<O::item>::n = 5; ++name<O::item::me>::n;
+    name<face<O>>::n = 7; ++name<O::my_face>::n;
+    if (name<view<int>::outer<false>::item>::n != 6 || name<face<view<int>::outer<false>>>::n != 8) return 56;
+    ring<int> r{{1, 2, 3}};
+    const ring<int>& c = r;
+    int sum = 0;
+    for (int& x : r) sum += x++;
+    for (int x : c) sum += x;
+    if (sum != 15) return 57;
+    if (!r.begin().is<ring<int>::iter<false>>() || r.begin().is<ring<int>::iter<true>>()) return 58;
+    if (taken(r.begin(), r.end()) != 1 || *r.begin()++ != 2) return 59;
+    return 42;
+}

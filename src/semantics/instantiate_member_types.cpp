@@ -264,6 +264,33 @@ ClassMember class_declares_member(const Declaration& cls,
 
 namespace {
 
+// The path `V<int>, R<char>, In` in the shape that `V<int>::R<char>::In` has where it is written: a member template's
+// id has the path before it in its head. Two spellings of one type are compared node by node.
+NodePtr path_as_written(NodePtr path) {
+    if (path->kind != NodeKind::QualifiedName) return path;
+    for (std::size_t i = 1; i < path->children.size(); ++i) {
+        const Node* const step = path->children[i].get();
+        if (!step || step->kind != NodeKind::TemplateId || step->children.size() != 2 || !step->children[0]
+            || step->children[0]->kind != NodeKind::NameRef) continue;
+        NodePtr head = std::make_unique<Node>();
+        head->kind = NodeKind::QualifiedName;
+        head->start_loc = path->start_loc;
+        head->end_loc = path->end_loc;
+        head->tu_index = path->tu_index;
+        head->is_global_qualified = path->is_global_qualified;
+        NodePtr id = std::move(path->children[i]);
+        for (std::size_t k = 0; k < i; ++k) head->children.push_back(std::move(path->children[k]));
+        head->children.push_back(std::move(id->children[0]));
+        id->children[0] = std::move(head);
+        path->children.erase(path->children.begin(), path->children.begin() + static_cast<std::ptrdiff_t>(i));
+        path->children[0] = std::move(id);
+        path->is_global_qualified = false;
+        i = 0;
+    }
+    if (path->children.size() == 1) return std::move(path->children[0]);
+    return path;
+}
+
 // c6f1p-k2 — a member alias's target is written in its class's scope
 // ([basic.lookup.unqual]/8: a name used in a member declaration is
 // looked up in the class, its bases, then the enclosing scopes), but
@@ -559,6 +586,17 @@ bool rehome_class_member_names(
                     }
                     front.push_back(deep_copy(*qname.children[h]));
                 }
+                if (front.size() > 1) {
+                    NodePtr path = std::make_unique<Node>();
+                    path->kind = NodeKind::QualifiedName;
+                    path->start_loc = p.start_loc;
+                    path->end_loc = p.end_loc;
+                    path->children = std::move(front);
+                    path = path_as_written(std::move(path));
+                    front.clear();
+                    if (path->kind != NodeKind::QualifiedName) front.push_back(std::move(path));
+                    else for (auto& part : path->children) front.push_back(std::move(part));
+                }
                 if (injected) p.children.erase(p.children.begin());
                 p.children.insert(p.children.begin(),
                                   std::make_move_iterator(front.begin()),
@@ -580,7 +618,7 @@ bool rehome_class_member_names(
                 ok = false;
                 return;
             }
-            p.children[i] = std::move(q);
+            p.children[i] = path_as_written(std::move(q));
         }
     };
     // The target itself may BE the name (`using dur = In;`): walk it
