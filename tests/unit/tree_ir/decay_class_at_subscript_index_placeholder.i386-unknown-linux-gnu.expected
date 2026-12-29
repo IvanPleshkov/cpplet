@@ -1,0 +1,50 @@
+(Module
+  (Class Idx
+    (Field v (Int int))
+    (Methods ~Idx))
+  (Function Idx::~Idx
+    (Returns (Void))
+    (Param this (Pointer (Struct Idx)))
+    (Body
+      (Block)))
+  (Function main
+    (Returns (Int int))
+    (Local a (Array (Int int) 3))
+    (Local i (Struct Idx))
+    (Body
+      (Block
+        (Block
+          (VarDecl a)
+          (ExprStmt
+            (Assign
+              (Subscript
+                (VarRef a)
+                (IntConst 0))
+              (IntConst 1)))
+          (ExprStmt
+            (Assign
+              (Subscript
+                (VarRef a)
+                (IntConst 1))
+              (IntConst 2)))
+          (ExprStmt
+            (Assign
+              (Subscript
+                (VarRef a)
+                (IntConst 2))
+              (IntConst 3))))
+        (VarDecl i
+          (Construct Idx
+            (IntConst 1)))
+        (Return
+          (LValueToRValue
+            (Subscript
+              (VarRef a)
+              (Placeholder "by-address class `Idx` read as a value at a non-owning position (built-in subscript index): that is a bitwise image of a live object, not an owned copy (#1050 B8)" @32:12))))
+        (Cleanup
+          (ExprStmt
+            (Call ~Idx
+              (UnaryOp AddrOf
+                (VarRef i))))))))
+  (Entry main))
+<unknown>:32:14: error: no viable conversion from 'Idx' to 'int'

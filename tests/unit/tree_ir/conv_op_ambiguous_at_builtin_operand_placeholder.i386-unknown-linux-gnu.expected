@@ -1,0 +1,75 @@
+(Module
+  (Class D
+    (Field v (Int int))
+    (Methods ~D operator int operator unsigned int))
+  (Function D::~D
+    (Returns (Void))
+    (Param this (Pointer (Struct D)))
+    (Body
+      (Block)))
+  (Function D::operator int
+    (Returns (Int int))
+    (Param this (Pointer (Struct D)))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (FieldAccess D.v
+              (UnaryOp Deref
+                (VarRef this))))))))
+  (Function D::operator unsigned int
+    (Returns (Int unsigned int))
+    (Param this (Pointer (Struct D)))
+    (Body
+      (Block
+        (Return
+          (Convert
+            (LValueToRValue
+              (FieldAccess D.v
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function main
+    (Returns (Int int))
+    (Local a (Array (Int int) 3))
+    (Local d (Struct D))
+    (Local __tmp_0 (Struct D))
+    (Body
+      (Block
+        (Block
+          (VarDecl a)
+          (ExprStmt
+            (Assign
+              (Subscript
+                (VarRef a)
+                (IntConst 0))
+              (IntConst 1)))
+          (ExprStmt
+            (Assign
+              (Subscript
+                (VarRef a)
+                (IntConst 1))
+              (IntConst 2)))
+          (ExprStmt
+            (Assign
+              (Subscript
+                (VarRef a)
+                (IntConst 2))
+              (IntConst 3))))
+        (VarDecl d
+          (Construct D
+            (IntConst 1)))
+        (Return
+          (LValueToRValue
+            (Subscript
+              (VarRef a)
+              (Call operator int
+                (UnaryOp AddrOf
+                  (Materialize
+                    (LValueToRValue
+                      (VarRef d))))))))
+        (Cleanup
+          (ExprStmt
+            (Call ~D
+              (UnaryOp AddrOf
+                (VarRef d))))))))
+  (Entry main))
