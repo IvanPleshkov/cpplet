@@ -13,6 +13,11 @@
 #include "type_traits"
 #include "__functional_base"
 
+namespace std {
+template<class T, size_t Extent> class span;
+template<class CharT, class Traits> class basic_string_view;
+}
+
 namespace std::ranges {
 
 // [range.move.wrap]: a `movable-box`, the function or value that a view keeps. It can be assigned for every `T` that can
@@ -414,12 +419,12 @@ public:
     constexpr explicit reverse_view(V v) : base_(static_cast<V&&>(v)) {}
     constexpr V base() const& { return base_; }
     constexpr V base() && { return static_cast<V&&>(base_); }
-    // reverse_view's iterator is std::reverse_iterator<iterator_t<V>>;
-    // the underlying range must be common (begin == end same type) and
-    // bidirectional. reverse_iterator wraps an iterator pointing at
-    // the element AFTER the one it logically refers to.
+    // reverse_view's iterator is std::reverse_iterator<iterator_t<V>>, which
+    // wraps an iterator pointing at the element AFTER the one it logically
+    // refers to. Where the end of the range is a sentinel, that is looked for.
     constexpr __rev_iter begin() {
-        return __rev_iter(ranges::end(base_));
+        if constexpr (common_range<V>) return __rev_iter(ranges::end(base_));
+        else return __rev_iter(ranges::next(ranges::begin(base_), ranges::end(base_)));
     }
     constexpr __rev_iter end() {
         return __rev_iter(ranges::begin(base_));
@@ -2872,6 +2877,24 @@ struct __transform_fn {
         return transform_view<all_t<R>, F>(views::all(static_cast<R&&>(r)), static_cast<F&&>(f));
     }
 };
+// [range.take.overview]/2, [range.drop.overview]/2: what a cut leaves of these views is a view of their
+// kind, `"abc"sv | drop(1)` a string_view.
+template<class T> struct __cut_type {};
+template<class E, size_t N> struct __cut_type<span<E, N>> { using take = span<E>; using drop = take; };
+template<class C, class Tr> struct __cut_type<basic_string_view<C, Tr>> { using take = basic_string_view<C, Tr>; using drop = take; };
+template<class I, class S, subrange_kind K> struct __cut_type<subrange<I, S, K>> { using take = subrange<I>; using drop = subrange<I, S, K>; };
+template<class W, class B> struct __cut_type<iota_view<W, B>> { using take = iota_view<W, W>; using drop = iota_view<W, B>; };
+template<class T> concept __cut_keeps_type = requires { typename __cut_type<T>::take; }
+    && random_access_range<T> && sized_range<T>;
+template<class T> inline constexpr bool __is_empty_view = false;
+template<class T> inline constexpr bool __is_empty_view<empty_view<T>> = true;
+template<class T> inline constexpr bool __is_iota_view = false;
+template<class W, class B> inline constexpr bool __is_iota_view<iota_view<W, B>> = true;
+template<class T> inline constexpr bool __is_repeat_view = false;
+template<class T, class B> inline constexpr bool __is_repeat_view<repeat_view<T, B>> = copy_constructible<T>;
+template<class T> inline constexpr bool __keeps_size = false;
+template<class I, class S> inline constexpr bool __keeps_size<subrange<I, S, subrange_kind::sized>> = !sized_sentinel_for<S, I>;
+
 // https://en.cppreference.com/w/cpp/ranges/take_view
 struct __take_fn {
     template<class D>
@@ -2880,7 +2903,20 @@ struct __take_fn {
     }
     template<class R, class D>
     constexpr auto operator()(R&& r, D count) const {
-        return take_view<all_t<R>>(views::all(static_cast<R&&>(r)), count);
+        using T = remove_cvref_t<R>;
+        using N = range_difference_t<R>;
+        if constexpr (__is_empty_view<T>) return T(static_cast<R&&>(r));
+        else if constexpr (__cut_keeps_type<T>) {
+            using U = typename __cut_type<T>::take;
+            const auto first = ranges::begin(r);
+            const auto last = first + ranges::__least<N>(ranges::distance(r), count);
+            if constexpr (__is_iota_view<T>) return U(*first, *last);
+            else return U(first, last);
+        } else if constexpr (__is_repeat_view<T>) {
+            N n = count;
+            if constexpr (sized_range<T>) n = ranges::__least<N>(ranges::distance(r), n);
+            return repeat_view(*ranges::begin(r), n);
+        } else return take_view<all_t<R>>(views::all(static_cast<R&&>(r)), count);
     }
 };
 // https://en.cppreference.com/w/cpp/ranges/take_while_view
@@ -2902,7 +2938,23 @@ struct __drop_fn {
     }
     template<class R, class D>
     constexpr auto operator()(R&& r, D count) const {
-        return drop_view<all_t<R>>(views::all(static_cast<R&&>(r)), count);
+        using T = remove_cvref_t<R>;
+        using N = range_difference_t<R>;
+        if constexpr (__is_empty_view<T>) return T(static_cast<R&&>(r));
+        else if constexpr (__cut_keeps_type<T>) {
+            using U = typename __cut_type<T>::drop;
+            const N size = ranges::distance(r);
+            const N n = ranges::__least<N>(size, count);
+            if constexpr (__is_iota_view<T>) return U(*(ranges::begin(r) + n), *ranges::end(r));
+            else if constexpr (__keeps_size<T>)
+                return U(ranges::begin(r) + n, ranges::end(r), static_cast<make_unsigned_t<N>>(size - n));
+            else return U(ranges::begin(r) + n, ranges::end(r));
+        } else if constexpr (__is_repeat_view<T>) {
+            if constexpr (sized_range<T>) {
+                const N size = ranges::distance(r);
+                return repeat_view(*ranges::begin(r), N(size - ranges::__least<N>(size, count)));
+            } else return T(static_cast<R&&>(r));
+        } else return drop_view<all_t<R>>(views::all(static_cast<R&&>(r)), count);
     }
 };
 // https://en.cppreference.com/w/cpp/ranges/drop_while_view
@@ -2957,8 +3009,6 @@ struct __reverse_fn : range_adaptor_closure<__reverse_fn> {
 // [range.as.const.overview]: a view of constants made of the parts, where there is one.
 template<class T> inline constexpr bool __is_ref_view = false;
 template<class X> inline constexpr bool __is_ref_view<ref_view<X>> = true;
-template<class T> inline constexpr bool __is_empty_view = false;
-template<class X> inline constexpr bool __is_empty_view<empty_view<X>> = true;
 struct __as_const_fn : range_adaptor_closure<__as_const_fn> {
     template<class R> constexpr auto operator()(R&& r) const {
         using U = remove_cvref_t<R>;

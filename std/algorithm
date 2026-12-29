@@ -21,16 +21,78 @@ namespace std {
 
 template<class T1, class T2> struct pair;
 
-template<class T, class Proj = identity, class Comp = ranges::less>
-struct min_max_result { T min; T max; };
-template<class I, class O> struct in_out_result { I in; O out; };
-template<class I, class O1, class O2> struct in_out_out_result { I in; O1 out1; O2 out2; };
-template<class I1, class I2, class O> struct in_in_out_result { I1 in1; I2 in2; O out; };
-template<class I, class F> struct in_fun_result { I in; F fun; };
-template<class I, class T> struct in_value_result { I in; T value; };
-template<class I> struct in_found_result { I in; bool found; };
-
 namespace ranges {
+// https://en.cppreference.com/w/cpp/algorithm/ranges/return_types
+// The conversions are what makes `borrowed_iterator_t<R>` of a temporary, `dangling`, out of an iterator.
+template<class I, class O> struct in_out_result {
+    [[no_unique_address]] I in;
+    [[no_unique_address]] O out;
+    template<class I2, class O2>
+        requires (convertible_to<const I&, I2> && convertible_to<const O&, O2>)
+    constexpr operator in_out_result<I2, O2>() const & { return {in, out}; }
+    template<class I2, class O2>
+        requires (convertible_to<I, I2> && convertible_to<O, O2>)
+    constexpr operator in_out_result<I2, O2>() && { return {std::move(in), std::move(out)}; }
+};
+template<class I, class O1, class O2> struct in_out_out_result {
+    [[no_unique_address]] I in;
+    [[no_unique_address]] O1 out1;
+    [[no_unique_address]] O2 out2;
+    template<class I2, class O1b, class O2b>
+        requires (convertible_to<const I&, I2> && convertible_to<const O1&, O1b> && convertible_to<const O2&, O2b>)
+    constexpr operator in_out_out_result<I2, O1b, O2b>() const & { return {in, out1, out2}; }
+    template<class I2, class O1b, class O2b>
+        requires (convertible_to<I, I2> && convertible_to<O1, O1b> && convertible_to<O2, O2b>)
+    constexpr operator in_out_out_result<I2, O1b, O2b>() && { return {std::move(in), std::move(out1), std::move(out2)}; }
+};
+template<class I1, class I2, class O> struct in_in_out_result {
+    [[no_unique_address]] I1 in1;
+    [[no_unique_address]] I2 in2;
+    [[no_unique_address]] O out;
+    template<class I1b, class I2b, class O2>
+        requires (convertible_to<const I1&, I1b> && convertible_to<const I2&, I2b> && convertible_to<const O&, O2>)
+    constexpr operator in_in_out_result<I1b, I2b, O2>() const & { return {in1, in2, out}; }
+    template<class I1b, class I2b, class O2>
+        requires (convertible_to<I1, I1b> && convertible_to<I2, I2b> && convertible_to<O, O2>)
+    constexpr operator in_in_out_result<I1b, I2b, O2>() && { return {std::move(in1), std::move(in2), std::move(out)}; }
+};
+template<class I, class F> struct in_fun_result {
+    [[no_unique_address]] I in;
+    [[no_unique_address]] F fun;
+    template<class I2, class F2>
+        requires (convertible_to<const I&, I2> && convertible_to<const F&, F2>)
+    constexpr operator in_fun_result<I2, F2>() const & { return {in, fun}; }
+    template<class I2, class F2>
+        requires (convertible_to<I, I2> && convertible_to<F, F2>)
+    constexpr operator in_fun_result<I2, F2>() && { return {std::move(in), std::move(fun)}; }
+};
+template<class I, class T> struct in_value_result {
+    [[no_unique_address]] I in;
+    [[no_unique_address]] T value;
+    template<class I2, class T2>
+        requires (convertible_to<const I&, I2> && convertible_to<const T&, T2>)
+    constexpr operator in_value_result<I2, T2>() const & { return {in, value}; }
+    template<class I2, class T2>
+        requires (convertible_to<I, I2> && convertible_to<T, T2>)
+    constexpr operator in_value_result<I2, T2>() && { return {std::move(in), std::move(value)}; }
+};
+template<class I> struct in_found_result {
+    [[no_unique_address]] I in;
+    bool found;
+    template<class I2> requires convertible_to<const I&, I2>
+    constexpr operator in_found_result<I2>() const & { return {in, found}; }
+    template<class I2> requires convertible_to<I, I2>
+    constexpr operator in_found_result<I2>() && { return {std::move(in), found}; }
+};
+template<class T> struct min_max_result {
+    [[no_unique_address]] T min;
+    [[no_unique_address]] T max;
+    template<class T2> requires convertible_to<const T&, T2>
+    constexpr operator min_max_result<T2>() const & { return {min, max}; }
+    template<class T2> requires convertible_to<T, T2>
+    constexpr operator min_max_result<T2>() && { return {std::move(min), std::move(max)}; }
+};
+
 template<class I, class F> using for_each_result = in_fun_result<I, F>;
 template<class I, class F> using for_each_n_result = in_fun_result<I, F>;
 template<class I, class O> using copy_result = in_out_result<I, O>;
@@ -56,9 +118,8 @@ template<class I1, class I2, class O> using set_union_result = in_in_out_result<
 template<class I1, class I2, class O> using set_intersection_result = in_in_out_result<I1, I2, O>;
 template<class I, class O> using set_difference_result = in_out_result<I, O>;
 template<class I1, class I2, class O> using set_symmetric_difference_result = in_in_out_result<I1, I2, O>;
-template<class T> using min_max_result = std::min_max_result<T>;
-template<class T> using minmax_result = std::min_max_result<T>;
-template<class I> using minmax_element_result = std::min_max_result<I>;
+template<class T> using minmax_result = min_max_result<T>;
+template<class I> using minmax_element_result = min_max_result<I>;
 template<class I> using next_permutation_result = in_found_result<I>;
 template<class I> using prev_permutation_result = in_found_result<I>;
 template<class I, class T> using fold_left_with_iter_result = in_value_result<I, T>;
@@ -1534,7 +1595,7 @@ struct __find_last_if_fn {
     }
     template<class R, class Pred, class Proj = identity>
         requires __cpo_fn_arg<Pred, R>
-    constexpr auto operator()(R&& r, Pred pred, Proj proj = {}) const {
+    constexpr borrowed_subrange_t<R> operator()(R&& r, Pred pred, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), pred, proj);
     }
 };
@@ -1546,7 +1607,7 @@ struct __find_last_fn {
     }
     template<class R, class T, class Proj = identity>
         requires __cpo_projection<Proj, R>
-    constexpr auto operator()(R&& r, const T& v, Proj proj = {}) const {
+    constexpr borrowed_subrange_t<R> operator()(R&& r, const T& v, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), v, proj);
     }
 };
@@ -1558,7 +1619,7 @@ struct __find_last_if_not_fn {
     }
     template<class R, class Pred, class Proj = identity>
         requires __cpo_fn_arg<Pred, R>
-    constexpr auto operator()(R&& r, Pred pred, Proj proj = {}) const {
+    constexpr borrowed_subrange_t<R> operator()(R&& r, Pred pred, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), pred, proj);
     }
 };
@@ -1579,7 +1640,7 @@ struct __find_end_fn {
     }
     template<class R1, class R2, class Pred = ranges::equal_to, class P1 = identity, class P2 = identity>
         requires (__cpo_rangeish<R1> && __cpo_rangeish<R2>)
-    constexpr auto operator()(R1&& r1, R2&& r2, Pred pred = {}, P1 p1 = {}, P2 p2 = {}) const {
+    constexpr borrowed_subrange_t<R1> operator()(R1&& r1, R2&& r2, Pred pred = {}, P1 p1 = {}, P2 p2 = {}) const {
         return (*this)(std::ranges::begin(r1), __cpo_end(r1), std::ranges::begin(r2), __cpo_end(r2), pred, p1, p2);
     }
 };
@@ -1595,61 +1656,41 @@ struct __find_first_of_fn {
     }
     template<class R1, class R2, class Pred = ranges::equal_to, class P1 = identity, class P2 = identity>
         requires (__cpo_rangeish<R1> && __cpo_rangeish<R2>)
-    constexpr auto operator()(R1&& r1, R2&& r2, Pred pred = {}, P1 p1 = {}, P2 p2 = {}) const {
+    constexpr borrowed_iterator_t<R1> operator()(R1&& r1, R2&& r2, Pred pred = {}, P1 p1 = {}, P2 p2 = {}) const {
         return (*this)(std::ranges::begin(r1), __cpo_end(r1), std::ranges::begin(r2), __cpo_end(r2), pred, p1, p2);
     }
 };
-// The sorting CPOs ([alg.sort], [alg.nth.element]): the comparator
-// forms default `Comp` so a braced `{}` comparator (`sort(r, {},
-// proj)`) falls back to `ranges::less`; the one-range / iterator-pair
-// forms without a comparator stay separate so they keep calling the
-// plain `<` std:: form. Still open: every form returns `void`, where
-// [alg.sort] returns the `last` iterator (`borrowed_iterator_t<R>` for
-// the range forms).
+// The sorting CPOs ([alg.sort], [alg.nth.element]). They return the end of the
+// range as an iterator, `dangling` for a range that is a temporary.
 struct __sort_fn {
-    template<class It, class S>
-        requires __cpo_common_pair<S, It>
-    constexpr void operator()(It first, S last) const {
-        std::sort(first, last);
-    }
     template<class It, class S, class Comp = ranges::less, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr void operator()(It first, S last, Comp comp, Proj proj = {}) const {
-        std::sort(first, last, __cpo_comp(comp, proj));
-    }
-    template<class R>
-    constexpr void operator()(R&& r) const {
-        std::sort(std::ranges::begin(r), std::ranges::end(r));
+    constexpr It operator()(It first, S last, Comp comp = {}, Proj proj = {}) const {
+        It end = __cpo_last(first, last);
+        std::sort(first, end, __cpo_comp(comp, proj));
+        return end;
     }
     template<class R, class Comp = ranges::less, class Proj = identity>
         requires __cpo_fn_arg<Comp, R>
-    constexpr void operator()(R&& r, Comp comp, Proj proj = {}) const {
-        std::sort(std::ranges::begin(r), std::ranges::end(r), __cpo_comp(comp, proj));
+    constexpr borrowed_iterator_t<R> operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), comp, proj);
     }
 };
 struct __stable_sort_fn {
-    template<class It, class S>
-        requires __cpo_common_pair<S, It>
-    constexpr void operator()(It first, S last) const {
-        std::stable_sort(first, last);
-    }
     template<class It, class S, class Comp = ranges::less, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr void operator()(It first, S last, Comp comp, Proj proj = {}) const {
-        std::stable_sort(first, last, __cpo_comp(comp, proj));
-    }
-    template<class R>
-    constexpr void operator()(R&& r) const {
-        std::stable_sort(std::ranges::begin(r), std::ranges::end(r));
+    constexpr It operator()(It first, S last, Comp comp = {}, Proj proj = {}) const {
+        It end = __cpo_last(first, last);
+        std::stable_sort(first, end, __cpo_comp(comp, proj));
+        return end;
     }
     template<class R, class Comp = ranges::less, class Proj = identity>
         requires __cpo_fn_arg<Comp, R>
-    constexpr void operator()(R&& r, Comp comp, Proj proj = {}) const {
-        std::stable_sort(std::ranges::begin(r), std::ranges::end(r),
-                         __cpo_comp(comp, proj));
+    constexpr borrowed_iterator_t<R> operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), comp, proj);
     }
 };
-// `partial_sort(r, middle, …)` / `nth_element(r, nth, …)` take the
+// `partial_sort(r, middle, ...)` / `nth_element(r, nth, ...)` take the
 // range first and an iterator into it second; the iterator-pair forms
 // take three iterators, split as for `sort` above: a raw array decays
 // into the pair form too, so the pair form asks for a `last` of the
@@ -1657,47 +1698,29 @@ struct __stable_sort_fn {
 // `__cpo_fn_arg` keeps `partial_sort(arr, arr + 2, arr + 5)` out of
 // the comparator form.
 struct __partial_sort_fn {
-    template<class It, class S>
-        requires __cpo_common_pair<S, It>
-    constexpr void operator()(It first, It middle, S last) const {
-        std::partial_sort(first, middle, last);
-    }
     template<class It, class S, class Comp = ranges::less, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr void operator()(It first, It middle, S last, Comp comp, Proj proj = {}) const {
-        std::partial_sort(first, middle, last, __cpo_comp(comp, proj));
-    }
-    template<class R, class It>
-    constexpr void operator()(R&& r, It middle) const {
-        std::partial_sort(std::ranges::begin(r), middle, std::ranges::end(r));
+    constexpr It operator()(It first, It middle, S last, Comp comp = {}, Proj proj = {}) const {
+        It end = __cpo_last(middle, last);
+        std::partial_sort(first, middle, end, __cpo_comp(comp, proj));
+        return end;
     }
     template<class R, class It, class Comp = ranges::less, class Proj = identity>
         requires __cpo_fn_arg<Comp, R>
-    constexpr void operator()(R&& r, It middle, Comp comp, Proj proj = {}) const {
-        std::partial_sort(std::ranges::begin(r), middle, std::ranges::end(r),
-                          __cpo_comp(comp, proj));
+    constexpr borrowed_iterator_t<R> operator()(R&& r, It middle, Comp comp = {}, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), middle, __cpo_end(r), comp, proj);
     }
 };
 struct __is_sorted_fn {
-    template<class It, class S>
-        requires __cpo_common_pair<S, It>
-    constexpr bool operator()(It first, S last) const {
-        return std::is_sorted(first, last);
-    }
     template<class It, class S, class Comp = ranges::less, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr bool operator()(It first, S last, Comp comp, Proj proj = {}) const {
-        return std::is_sorted(first, last, __cpo_comp(comp, proj));
-    }
-    template<class R>
-    constexpr bool operator()(R&& r) const {
-        return std::is_sorted(std::ranges::begin(r), std::ranges::end(r));
+    constexpr bool operator()(It first, S last, Comp comp = {}, Proj proj = {}) const {
+        return std::is_sorted(first, __cpo_last(first, last), __cpo_comp(comp, proj));
     }
     template<class R, class Comp = ranges::less, class Proj = identity>
         requires __cpo_fn_arg<Comp, R>
-    constexpr bool operator()(R&& r, Comp comp, Proj proj = {}) const {
-        return std::is_sorted(std::ranges::begin(r), std::ranges::end(r),
-                              __cpo_comp(comp, proj));
+    constexpr bool operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), comp, proj);
     }
 };
 struct __is_sorted_until_fn {
@@ -1708,30 +1731,22 @@ struct __is_sorted_until_fn {
     }
     template<class R, class Comp = ranges::less, class Proj = identity>
         requires __cpo_fn_arg<Comp, R>
-    constexpr auto operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
+    constexpr borrowed_iterator_t<R> operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), comp, proj);
     }
 };
 struct __nth_element_fn {
-    template<class It, class S>
-        requires __cpo_common_pair<S, It>
-    constexpr void operator()(It first, It nth, S last) const {
-        std::nth_element(first, nth, last);
-    }
     template<class It, class S, class Comp = ranges::less, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr void operator()(It first, It nth, S last, Comp comp, Proj proj = {}) const {
-        std::nth_element(first, nth, last, __cpo_comp(comp, proj));
-    }
-    template<class R, class It>
-    constexpr void operator()(R&& r, It nth) const {
-        std::nth_element(std::ranges::begin(r), nth, std::ranges::end(r));
+    constexpr It operator()(It first, It nth, S last, Comp comp = {}, Proj proj = {}) const {
+        It end = __cpo_last(nth, last);
+        std::nth_element(first, nth, end, __cpo_comp(comp, proj));
+        return end;
     }
     template<class R, class It, class Comp = ranges::less, class Proj = identity>
         requires __cpo_fn_arg<Comp, R>
-    constexpr void operator()(R&& r, It nth, Comp comp, Proj proj = {}) const {
-        std::nth_element(std::ranges::begin(r), nth, std::ranges::end(r),
-                         __cpo_comp(comp, proj));
+    constexpr borrowed_iterator_t<R> operator()(R&& r, It nth, Comp comp = {}, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), nth, __cpo_end(r), comp, proj);
     }
 };
 struct __for_each_fn {
@@ -1743,7 +1758,7 @@ struct __for_each_fn {
     }
     template<class R, class F, class Proj = identity>
         requires __cpo_fn_arg<F, R>
-    constexpr auto operator()(R&& r, F f, Proj proj = {}) const {
+    constexpr in_fun_result<borrowed_iterator_t<R>, F> operator()(R&& r, F f, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(f), proj);
     }
 };
@@ -1762,7 +1777,7 @@ struct __copy_fn {
         return {std::move(first), std::move(out)};
     }
     template<class R, class Out>
-    constexpr auto operator()(R&& r, Out out) const {
+    constexpr in_out_result<borrowed_iterator_t<R>, Out> operator()(R&& r, Out out) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(out));
     }
 };
@@ -1779,7 +1794,7 @@ struct __copy_if_fn {
     }
     template<class R, class Out, class Pred, class Proj = identity>
         requires __cpo_element_fn<Pred, Proj, R>
-    constexpr auto operator()(R&& r, Out out, Pred pred, Proj proj = {}) const {
+    constexpr in_out_result<borrowed_iterator_t<R>, Out> operator()(R&& r, Out out, Pred pred, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(out), pred, proj);
     }
 };
@@ -1798,7 +1813,7 @@ struct __copy_backward_fn {
         return {end, std::copy_backward(first, end, out)};
     }
     template<class R, class Out>
-    constexpr auto operator()(R&& r, Out out) const {
+    constexpr in_out_result<borrowed_iterator_t<R>, Out> operator()(R&& r, Out out) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(out));
     }
 };
@@ -1810,7 +1825,7 @@ struct __move_fn {
         return {std::move(first), std::move(out)};
     }
     template<class R, class Out>
-    constexpr auto operator()(R&& r, Out out) const {
+    constexpr in_out_result<borrowed_iterator_t<R>, Out> operator()(R&& r, Out out) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(out));
     }
 };
@@ -1822,7 +1837,7 @@ struct __move_backward_fn {
         return {end, std::move_backward(first, end, out)};
     }
     template<class R, class Out>
-    constexpr auto operator()(R&& r, Out out) const {
+    constexpr in_out_result<borrowed_iterator_t<R>, Out> operator()(R&& r, Out out) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(out));
     }
 };
@@ -1864,7 +1879,7 @@ struct __fill_fn {
         return first;
     }
     template<class R, class T>
-    constexpr auto operator()(R&& r, const T& v) const {
+    constexpr borrowed_iterator_t<R> operator()(R&& r, const T& v) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), v);
     }
 };
@@ -1882,7 +1897,7 @@ struct __generate_fn {
         return first;
     }
     template<class R, class F>
-    constexpr auto operator()(R&& r, F gen) const {
+    constexpr borrowed_iterator_t<R> operator()(R&& r, F gen) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(gen));
     }
 };
@@ -1938,14 +1953,18 @@ struct __max_fn {
     template<class R>
         requires __cpo_rangeish<R>
     constexpr range_value_t<R> operator()(R&& r) const {
-        return *std::max_element(std::ranges::begin(r), std::ranges::end(r));
+        ranges::less comp;
+        return __cpo_best<range_value_t<R>>(std::ranges::begin(r), std::ranges::end(r), [&](auto&& best, auto&& next) -> bool {
+            return comp(best, next);
+        });
     }
     template<class R, class Compare = ranges::less, class Proj = identity>
         requires (__cpo_rangeish<R> && !__cpo_rangeish<Compare>
                   && !is_pointer_v<Compare>)
     constexpr range_value_t<R> operator()(R&& r, Compare comp, Proj proj = {}) const {
-        return *std::max_element(std::ranges::begin(r), std::ranges::end(r),
-                                  __cpo_comp(comp, proj));
+        return __cpo_best<range_value_t<R>>(std::ranges::begin(r), std::ranges::end(r), [&](auto&& best, auto&& next) -> bool {
+            return std::invoke(comp, std::invoke(proj, best), std::invoke(proj, next));
+        });
     }
 };
 struct __minmax_fn {
@@ -1988,7 +2007,7 @@ struct __min_element_fn {
     }
     template<class R, class Comp = ranges::less, class Proj = identity>
         requires __cpo_fn_arg<Comp, R>
-    constexpr auto operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
+    constexpr borrowed_iterator_t<R> operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), comp, proj);
     }
 };
@@ -2000,7 +2019,7 @@ struct __max_element_fn {
     }
     template<class R, class Comp = ranges::less, class Proj = identity>
         requires __cpo_fn_arg<Comp, R>
-    constexpr auto operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
+    constexpr borrowed_iterator_t<R> operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), comp, proj);
     }
 };
@@ -2013,7 +2032,7 @@ struct __minmax_element_fn {
     }
     template<class R, class Comp = ranges::less, class Proj = identity>
         requires __cpo_fn_arg<Comp, R>
-    constexpr auto operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
+    constexpr minmax_result<borrowed_iterator_t<R>> operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), comp, proj);
     }
 };
@@ -2115,7 +2134,7 @@ struct __transform_fn {
     }
     template<class R, class Out, class F, class Proj = identity>
         requires (!__cpo_rangeish<Out&> && __cpo_element_fn<F, Proj, R>)
-    constexpr auto operator()(R&& r, Out out, F f, Proj proj = {}) const {
+    constexpr in_out_result<borrowed_iterator_t<R>, Out> operator()(R&& r, Out out, F f, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(out), std::move(f), proj);
     }
     template<class It1, class S1, class It2, class S2, class Out, class F, class P1 = identity, class P2 = identity>
@@ -2127,7 +2146,7 @@ struct __transform_fn {
     }
     template<class R1, class R2, class Out, class F, class P1 = identity, class P2 = identity>
         requires (__cpo_rangeish<R1> && __cpo_rangeish<R2>)
-    constexpr auto operator()(R1&& r1, R2&& r2, Out out, F f, P1 p1 = {}, P2 p2 = {}) const {
+    constexpr in_in_out_result<borrowed_iterator_t<R1>, borrowed_iterator_t<R2>, Out> operator()(R1&& r1, R2&& r2, Out out, F f, P1 p1 = {}, P2 p2 = {}) const {
         return (*this)(std::ranges::begin(r1), __cpo_end(r1), std::ranges::begin(r2), __cpo_end(r2),
                        std::move(out), std::move(f), p1, p2);
     }
@@ -2141,7 +2160,7 @@ struct __reverse_fn {
         return end;
     }
     template<class R>
-    constexpr auto operator()(R&& r) const {
+    constexpr borrowed_iterator_t<R> operator()(R&& r) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r));
     }
 };
@@ -2153,7 +2172,7 @@ struct __reverse_copy_fn {
         return {end, std::reverse_copy(first, end, out)};
     }
     template<class R, class Out>
-    constexpr auto operator()(R&& r, Out out) const {
+    constexpr in_out_result<borrowed_iterator_t<R>, Out> operator()(R&& r, Out out) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(out));
     }
 };
@@ -2165,7 +2184,7 @@ struct __rotate_fn {
         return subrange<It>(std::rotate(first, middle, end), end);
     }
     template<class R, class It>
-    constexpr auto operator()(R&& r, It middle) const {
+    constexpr borrowed_subrange_t<R> operator()(R&& r, It middle) const {
         return (*this)(std::ranges::begin(r), middle, __cpo_end(r));
     }
 };
@@ -2177,7 +2196,7 @@ struct __rotate_copy_fn {
         return {end, std::rotate_copy(first, middle, end, out)};
     }
     template<class R, class It, class Out>
-    constexpr auto operator()(R&& r, It middle, Out out) const {
+    constexpr in_out_result<borrowed_iterator_t<R>, Out> operator()(R&& r, It middle, Out out) const {
         return (*this)(std::ranges::begin(r), middle, __cpo_end(r), std::move(out));
     }
 };
@@ -2190,7 +2209,7 @@ struct __remove_fn {
     }
     template<class R, class T, class Proj = identity>
         requires __cpo_projection<Proj, R>
-    constexpr auto operator()(R&& r, const T& v, Proj proj = {}) const {
+    constexpr borrowed_subrange_t<R> operator()(R&& r, const T& v, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), v, proj);
     }
 };
@@ -2204,7 +2223,7 @@ struct __remove_if_fn {
     }
     template<class R, class Pred, class Proj = identity>
         requires __cpo_fn_arg<Pred, R>
-    constexpr auto operator()(R&& r, Pred pred, Proj proj = {}) const {
+    constexpr borrowed_subrange_t<R> operator()(R&& r, Pred pred, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), pred, proj);
     }
 };
@@ -2216,7 +2235,7 @@ struct __remove_copy_fn {
     }
     template<class R, class Out, class T, class Proj = identity>
         requires __cpo_projection<Proj, R>
-    constexpr auto operator()(R&& r, Out out, const T& v, Proj proj = {}) const {
+    constexpr in_out_result<borrowed_iterator_t<R>, Out> operator()(R&& r, Out out, const T& v, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(out), v, proj);
     }
 };
@@ -2228,7 +2247,7 @@ struct __remove_copy_if_fn {
     }
     template<class R, class Out, class Pred, class Proj = identity>
         requires __cpo_element_fn<Pred, Proj, R>
-    constexpr auto operator()(R&& r, Out out, Pred pred, Proj proj = {}) const {
+    constexpr in_out_result<borrowed_iterator_t<R>, Out> operator()(R&& r, Out out, Pred pred, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(out), pred, proj);
     }
 };
@@ -2242,7 +2261,7 @@ struct __replace_fn {
     }
     template<class R, class T1, class T2, class Proj = identity>
         requires __cpo_projection<Proj, R>
-    constexpr auto operator()(R&& r, const T1& old, const T2& neu, Proj proj = {}) const {
+    constexpr borrowed_iterator_t<R> operator()(R&& r, const T1& old, const T2& neu, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), old, neu, proj);
     }
 };
@@ -2256,7 +2275,7 @@ struct __replace_if_fn {
     }
     template<class R, class Pred, class T, class Proj = identity>
         requires __cpo_projection<Proj, R>
-    constexpr auto operator()(R&& r, Pred pred, const T& neu, Proj proj = {}) const {
+    constexpr borrowed_iterator_t<R> operator()(R&& r, Pred pred, const T& neu, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), pred, neu, proj);
     }
 };
@@ -2272,7 +2291,7 @@ struct __replace_copy_if_fn {
     }
     template<class R, class Out, class Pred, class T, class Proj = identity>
         requires __cpo_projection<Proj, R>
-    constexpr auto operator()(R&& r, Out out, Pred pred, const T& neu, Proj proj = {}) const {
+    constexpr in_out_result<borrowed_iterator_t<R>, Out> operator()(R&& r, Out out, Pred pred, const T& neu, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(out), pred, neu, proj);
     }
 };
@@ -2284,7 +2303,7 @@ struct __replace_copy_fn {
     }
     template<class R, class Out, class T1, class T2, class Proj = identity>
         requires __cpo_projection<Proj, R>
-    constexpr auto operator()(R&& r, Out out, const T1& old, const T2& neu, Proj proj = {}) const {
+    constexpr in_out_result<borrowed_iterator_t<R>, Out> operator()(R&& r, Out out, const T1& old, const T2& neu, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(out), old, neu, proj);
     }
 };
@@ -2297,7 +2316,7 @@ struct __unique_fn {
     }
     template<class R, class Comp = ranges::equal_to, class Proj = identity>
         requires __cpo_fn_arg<Comp, R>
-    constexpr auto operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
+    constexpr borrowed_subrange_t<R> operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), comp, proj);
     }
 };
@@ -2310,7 +2329,7 @@ struct __unique_copy_fn {
     }
     template<class R, class Out, class Comp = ranges::equal_to, class Proj = identity>
         requires __cpo_element_relation<Comp, Proj, R>
-    constexpr auto operator()(R&& r, Out out, Comp comp = {}, Proj proj = {}) const {
+    constexpr in_out_result<borrowed_iterator_t<R>, Out> operator()(R&& r, Out out, Comp comp = {}, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(out), comp, proj);
     }
 };
@@ -2324,7 +2343,7 @@ struct __lower_bound_fn {
     }
     template<class R, class T, class Comp = ranges::less, class Proj = identity>
         requires __cpo_value_relation<Comp, Proj, R, T>
-    constexpr auto operator()(R&& r, const T& v, Comp comp = {}, Proj proj = {}) const {
+    constexpr borrowed_iterator_t<R> operator()(R&& r, const T& v, Comp comp = {}, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), v, comp, proj);
     }
 };
@@ -2337,7 +2356,7 @@ struct __upper_bound_fn {
     }
     template<class R, class T, class Comp = ranges::less, class Proj = identity>
         requires __cpo_value_relation<Comp, Proj, R, T>
-    constexpr auto operator()(R&& r, const T& v, Comp comp = {}, Proj proj = {}) const {
+    constexpr borrowed_iterator_t<R> operator()(R&& r, const T& v, Comp comp = {}, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), v, comp, proj);
     }
 };
@@ -2350,7 +2369,7 @@ struct __equal_range_fn {
     }
     template<class R, class T, class Comp = ranges::less, class Proj = identity>
         requires __cpo_value_relation<Comp, Proj, R, T>
-    constexpr auto operator()(R&& r, const T& v, Comp comp = {}, Proj proj = {}) const {
+    constexpr borrowed_subrange_t<R> operator()(R&& r, const T& v, Comp comp = {}, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), v, comp, proj);
     }
 };
@@ -2381,7 +2400,7 @@ struct __merge_fn {
     }
     template<class R1, class R2, class Out, class Comp = ranges::less, class P1 = identity, class P2 = identity>
         requires (__cpo_rangeish<R1> && __cpo_rangeish<R2>)
-    constexpr auto operator()(R1&& r1, R2&& r2, Out out, Comp comp = {}, P1 p1 = {}, P2 p2 = {}) const {
+    constexpr in_in_out_result<borrowed_iterator_t<R1>, borrowed_iterator_t<R2>, Out> operator()(R1&& r1, R2&& r2, Out out, Comp comp = {}, P1 p1 = {}, P2 p2 = {}) const {
         return (*this)(std::ranges::begin(r1), __cpo_end(r1), std::ranges::begin(r2), __cpo_end(r2), std::move(out), comp, p1, p2);
     }
 };
@@ -2395,7 +2414,7 @@ struct __inplace_merge_fn {
     }
     template<class R, class It, class Comp = ranges::less, class Proj = identity>
         requires __cpo_fn_arg<Comp, R>
-    constexpr auto operator()(R&& r, It middle, Comp comp = {}, Proj proj = {}) const {
+    constexpr borrowed_iterator_t<R> operator()(R&& r, It middle, Comp comp = {}, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), middle, __cpo_end(r), comp, proj);
     }
 };
@@ -2430,7 +2449,7 @@ struct __set_union_fn {
     }
     template<class R1, class R2, class Out, class Comp = ranges::less, class P1 = identity, class P2 = identity>
         requires (__cpo_rangeish<R1> && __cpo_rangeish<R2>)
-    constexpr auto operator()(R1&& r1, R2&& r2, Out out, Comp comp = {}, P1 p1 = {}, P2 p2 = {}) const {
+    constexpr in_in_out_result<borrowed_iterator_t<R1>, borrowed_iterator_t<R2>, Out> operator()(R1&& r1, R2&& r2, Out out, Comp comp = {}, P1 p1 = {}, P2 p2 = {}) const {
         return (*this)(std::ranges::begin(r1), __cpo_end(r1), std::ranges::begin(r2), __cpo_end(r2), std::move(out), comp, p1, p2);
     }
 };
@@ -2449,7 +2468,7 @@ struct __set_intersection_fn {
     }
     template<class R1, class R2, class Out, class Comp = ranges::less, class P1 = identity, class P2 = identity>
         requires (__cpo_rangeish<R1> && __cpo_rangeish<R2>)
-    constexpr auto operator()(R1&& r1, R2&& r2, Out out, Comp comp = {}, P1 p1 = {}, P2 p2 = {}) const {
+    constexpr in_in_out_result<borrowed_iterator_t<R1>, borrowed_iterator_t<R2>, Out> operator()(R1&& r1, R2&& r2, Out out, Comp comp = {}, P1 p1 = {}, P2 p2 = {}) const {
         return (*this)(std::ranges::begin(r1), __cpo_end(r1), std::ranges::begin(r2), __cpo_end(r2), std::move(out), comp, p1, p2);
     }
 };
@@ -2467,7 +2486,7 @@ struct __set_difference_fn {
     }
     template<class R1, class R2, class Out, class Comp = ranges::less, class P1 = identity, class P2 = identity>
         requires (__cpo_rangeish<R1> && __cpo_rangeish<R2>)
-    constexpr auto operator()(R1&& r1, R2&& r2, Out out, Comp comp = {}, P1 p1 = {}, P2 p2 = {}) const {
+    constexpr in_out_result<borrowed_iterator_t<R1>, Out> operator()(R1&& r1, R2&& r2, Out out, Comp comp = {}, P1 p1 = {}, P2 p2 = {}) const {
         return (*this)(std::ranges::begin(r1), __cpo_end(r1), std::ranges::begin(r2), __cpo_end(r2), std::move(out), comp, p1, p2);
     }
 };
@@ -2486,7 +2505,7 @@ struct __set_symmetric_difference_fn {
     }
     template<class R1, class R2, class Out, class Comp = ranges::less, class P1 = identity, class P2 = identity>
         requires (__cpo_rangeish<R1> && __cpo_rangeish<R2>)
-    constexpr auto operator()(R1&& r1, R2&& r2, Out out, Comp comp = {}, P1 p1 = {}, P2 p2 = {}) const {
+    constexpr in_in_out_result<borrowed_iterator_t<R1>, borrowed_iterator_t<R2>, Out> operator()(R1&& r1, R2&& r2, Out out, Comp comp = {}, P1 p1 = {}, P2 p2 = {}) const {
         return (*this)(std::ranges::begin(r1), __cpo_end(r1), std::ranges::begin(r2), __cpo_end(r2), std::move(out), comp, p1, p2);
     }
 };
@@ -2508,7 +2527,7 @@ struct __search_n_fn {
     }
     template<class R, class Size, class T, class Pred = ranges::equal_to, class Proj = identity>
         requires __cpo_value_relation<Pred, Proj, R, T>
-    constexpr auto operator()(R&& r, Size n, const T& v, Pred pred = {}, Proj proj = {}) const {
+    constexpr borrowed_subrange_t<R> operator()(R&& r, Size n, const T& v, Pred pred = {}, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), n, v, pred, proj);
     }
 };
@@ -2550,7 +2569,7 @@ struct __partition_fn {
     }
     template<class R, class Pred, class Proj = identity>
         requires __cpo_fn_arg<Pred, R>
-    constexpr auto operator()(R&& r, Pred pred, Proj proj = {}) const {
+    constexpr borrowed_subrange_t<R> operator()(R&& r, Pred pred, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), pred, proj);
     }
 };
@@ -2563,7 +2582,7 @@ struct __stable_partition_fn {
     }
     template<class R, class Pred, class Proj = identity>
         requires __cpo_fn_arg<Pred, R>
-    constexpr auto operator()(R&& r, Pred pred, Proj proj = {}) const {
+    constexpr borrowed_subrange_t<R> operator()(R&& r, Pred pred, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), pred, proj);
     }
 };
@@ -2591,7 +2610,7 @@ struct __partition_copy_fn {
     }
     template<class R, class O1, class O2, class Pred, class Proj = identity>
         requires __cpo_element_fn<Pred, Proj, R>
-    constexpr auto operator()(R&& r, O1 yes, O2 no, Pred pred, Proj proj = {}) const {
+    constexpr in_out_out_result<borrowed_iterator_t<R>, O1, O2> operator()(R&& r, O1 yes, O2 no, Pred pred, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(yes), std::move(no), pred, proj);
     }
 };
@@ -2603,7 +2622,7 @@ struct __partition_point_fn {
     }
     template<class R, class Pred, class Proj = identity>
         requires __cpo_fn_arg<Pred, R>
-    constexpr auto operator()(R&& r, Pred pred, Proj proj = {}) const {
+    constexpr borrowed_iterator_t<R> operator()(R&& r, Pred pred, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), pred, proj);
     }
 };
@@ -2617,7 +2636,7 @@ struct __push_heap_fn {
     }
     template<class R, class Comp = ranges::less, class Proj = identity>
         requires __cpo_fn_arg<Comp, R>
-    constexpr auto operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
+    constexpr borrowed_iterator_t<R> operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), comp, proj);
     }
 };
@@ -2631,7 +2650,7 @@ struct __pop_heap_fn {
     }
     template<class R, class Comp = ranges::less, class Proj = identity>
         requires __cpo_fn_arg<Comp, R>
-    constexpr auto operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
+    constexpr borrowed_iterator_t<R> operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), comp, proj);
     }
 };
@@ -2645,7 +2664,7 @@ struct __make_heap_fn {
     }
     template<class R, class Comp = ranges::less, class Proj = identity>
         requires __cpo_fn_arg<Comp, R>
-    constexpr auto operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
+    constexpr borrowed_iterator_t<R> operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), comp, proj);
     }
 };
@@ -2659,7 +2678,7 @@ struct __sort_heap_fn {
     }
     template<class R, class Comp = ranges::less, class Proj = identity>
         requires __cpo_fn_arg<Comp, R>
-    constexpr auto operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
+    constexpr borrowed_iterator_t<R> operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), comp, proj);
     }
 };
@@ -2683,7 +2702,7 @@ struct __is_heap_until_fn {
     }
     template<class R, class Comp = ranges::less, class Proj = identity>
         requires __cpo_fn_arg<Comp, R>
-    constexpr auto operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
+    constexpr borrowed_iterator_t<R> operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), comp, proj);
     }
 };
@@ -2697,7 +2716,7 @@ struct __next_permutation_fn {
     }
     template<class R, class Comp = ranges::less, class Proj = identity>
         requires __cpo_fn_arg<Comp, R>
-    constexpr auto operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
+    constexpr next_permutation_result<borrowed_iterator_t<R>> operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), comp, proj);
     }
 };
@@ -2711,7 +2730,7 @@ struct __prev_permutation_fn {
     }
     template<class R, class Comp = ranges::less, class Proj = identity>
         requires __cpo_fn_arg<Comp, R>
-    constexpr auto operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
+    constexpr prev_permutation_result<borrowed_iterator_t<R>> operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), comp, proj);
     }
 };
@@ -2749,7 +2768,7 @@ struct __shuffle_fn {
     }
     template<class R, class URBG>
         requires __cpo_rangeish<R>
-    auto operator()(R&& r, URBG&& g) const {
+    borrowed_iterator_t<R> operator()(R&& r, URBG&& g) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), g);
     }
 };
@@ -2772,7 +2791,7 @@ struct __shift_left_fn {
         return subrange<It>(first, std::shift_left(first, __cpo_last(first, last), n));
     }
     template<class R, class D>
-    constexpr auto operator()(R&& r, D n) const {
+    constexpr borrowed_subrange_t<R> operator()(R&& r, D n) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), n);
     }
 };
@@ -2784,7 +2803,7 @@ struct __shift_right_fn {
         return subrange<It>(std::shift_right(first, end, n), end);
     }
     template<class R, class D>
-    constexpr auto operator()(R&& r, D n) const {
+    constexpr borrowed_subrange_t<R> operator()(R&& r, D n) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), n);
     }
 };
@@ -2824,7 +2843,8 @@ struct __fold_left_with_iter_fn {
     template<class R, class T, class F>
         requires __cpo_rangeish<R>
     constexpr auto operator()(R&& r, T init, F f) const {
-        return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(init), std::move(f));
+        auto result = (*this)(std::ranges::begin(r), __cpo_end(r), std::move(init), std::move(f));
+        return in_value_result<borrowed_iterator_t<R>, decltype(result.value)>{std::move(result.in), std::move(result.value)};
     }
 };
 struct __fold_left_fn {
@@ -2871,7 +2891,8 @@ struct __fold_left_first_with_iter_fn {
     template<class R, class F>
         requires __cpo_rangeish<R>
     constexpr auto operator()(R&& r, F f) const {
-        return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(f));
+        auto result = (*this)(std::ranges::begin(r), __cpo_end(r), std::move(f));
+        return in_value_result<borrowed_iterator_t<R>, decltype(result.value)>{std::move(result.in), std::move(result.value)};
     }
 };
 struct __fold_left_first_fn {
@@ -3010,7 +3031,7 @@ struct __swap_ranges_fn {
     }
     template<class R1, class R2>
         requires (__cpo_rangeish<R1> && __cpo_rangeish<R2>)
-    constexpr auto operator()(R1&& r1, R2&& r2) const {
+    constexpr swap_ranges_result<borrowed_iterator_t<R1>, borrowed_iterator_t<R2>> operator()(R1&& r1, R2&& r2) const {
         return (*this)(std::ranges::begin(r1), __cpo_end(r1), std::ranges::begin(r2), __cpo_end(r2));
     }
 };
@@ -3046,7 +3067,7 @@ struct __partial_sort_copy_fn {
     }
     template<class R1, class R2, class Comp = ranges::less, class P1 = identity, class P2 = identity>
         requires (__cpo_rangeish<R1> && __cpo_rangeish<R2>)
-    constexpr auto operator()(R1&& r1, R2&& r2, Comp comp = {}, P1 p1 = {}, P2 p2 = {}) const {
+    constexpr partial_sort_copy_result<borrowed_iterator_t<R1>, borrowed_iterator_t<R2>> operator()(R1&& r1, R2&& r2, Comp comp = {}, P1 p1 = {}, P2 p2 = {}) const {
         return (*this)(std::ranges::begin(r1), __cpo_end(r1), std::ranges::begin(r2), __cpo_end(r2), comp, p1, p2);
     }
 };

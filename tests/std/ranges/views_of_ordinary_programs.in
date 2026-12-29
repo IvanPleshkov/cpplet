@@ -1,0 +1,46 @@
+// #3464: members of the views and the types the adaptors give, as ordinary programs use them.
+#include <algorithm>
+#include <list>
+#include <map>
+#include <ranges>
+#include <span>
+#include <sstream>
+#include <string_view>
+#include <vector>
+namespace vw = std::views;
+template<class A, class B> constexpr bool same = std::is_same_v<A, B>;
+int main() {
+    std::vector<int> v{1, 2, 7};
+    std::ranges::ref_view r(v);
+    if (r.back() != 7 || r.front() != 1 || r[1] != 2 || r.size() != 3 || r.empty() || !r || r.data() != v.data()) return 50;
+    r.back() = 8;
+    if (v[2] != 8 || std::ranges::ref_view(v).back() != 8) return 51;
+
+    std::map<int, int> m{{1, 2}, {3, 4}, {5, 6}};
+    int s = 0;
+    for (int x : m | vw::values | vw::transform([](int k) { return k * 2; }) | vw::take(2) | vw::reverse) s = s * 10 + x;
+    if (s != 84) return 52;
+    s = 0;
+    for (int k : m | vw::keys | vw::reverse) s = s * 10 + k;
+    if (s != 531) return 53;
+
+    std::istringstream in("3 9 4"), again("3 9 4"), more("5 2");
+    if (std::ranges::max(vw::istream<int>(in)) != 9 || std::ranges::min(vw::istream<int>(again)) != 3) return 54;
+    const auto [low, high] = std::ranges::minmax(vw::istream<int>(more));
+    if (low != 2 || high != 5) return 55;
+
+    std::string_view text = "abcdef";
+    static_assert(same<decltype(text | vw::drop(2)), std::string_view> && same<decltype(text | vw::take(2)), std::string_view>);
+    static_assert(same<decltype(std::span<int>(v) | vw::drop(1)), std::span<int>>);
+    static_assert(same<decltype(std::span<int, 3>(v) | vw::take(1)), std::span<int>>);
+    static_assert(same<decltype(vw::iota(0, 9) | vw::drop(1)), std::ranges::iota_view<int, int>>);
+    if ((text | vw::drop(2) | vw::take(3)) != "cde" || (text | vw::drop(9)).size() != 0) return 56;
+
+    auto it = std::ranges::max_element(std::vector<int>{1, 3} | vw::filter([](int x) { return x > 1; }));
+    static_assert(same<decltype(it), std::ranges::dangling>);
+    static_assert(same<decltype(std::ranges::find(std::vector<int>{1}, 1)), std::ranges::dangling>);
+    static_assert(same<decltype(std::ranges::find(vw::all(v), 1)), std::vector<int>::iterator>);
+    static_assert(same<decltype(std::ranges::find(std::string_view("ab"), 'b')), std::string_view::iterator>);
+    if (*std::ranges::find(vw::all(v), 2) != 2) return 57;
+    return 42;
+}

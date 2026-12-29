@@ -11,8 +11,6 @@
 
 namespace std {
 
-template<class I1, class I2 = I1> struct in_in_result { I1 in1; I2 in2; };
-
 // https://en.cppreference.com/w/cpp/algorithm/adjacent_find
 template<class ForwardIt> constexpr ForwardIt adjacent_find(ForwardIt first, ForwardIt last) {
     if (first == last) return last;
@@ -60,6 +58,17 @@ template<class ForwardIt, class Compare> constexpr ForwardIt min_element(Forward
 }
 
 namespace ranges {
+// https://en.cppreference.com/w/cpp/algorithm/ranges/return_types
+template<class I1, class I2> struct in_in_result {
+    [[no_unique_address]] I1 in1;
+    [[no_unique_address]] I2 in2;
+    template<class I1b, class I2b>
+        requires (convertible_to<const I1&, I1b> && convertible_to<const I2&, I2b>)
+    constexpr operator in_in_result<I1b, I2b>() const & { return {in1, in2}; }
+    template<class I1b, class I2b>
+        requires (convertible_to<I1, I1b> && convertible_to<I2, I2b>)
+    constexpr operator in_in_result<I1b, I2b>() && { return {std::move(in1), std::move(in2)}; }
+};
 template<class I1, class I2> using mismatch_result = in_in_result<I1, I2>;
 
 // A "range-ish" first argument for CPO overload splitting: the range
@@ -191,7 +200,7 @@ struct __find_fn {
     }
     template<class R, class T, class Proj = identity>
         requires __cpo_projection<Proj, R>
-    constexpr auto operator()(R&& r, const T& v, Proj proj = {}) const {
+    constexpr borrowed_iterator_t<R> operator()(R&& r, const T& v, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), v, proj);
     }
 };
@@ -205,7 +214,7 @@ struct __find_if_fn {
     }
     template<class R, class Pred, class Proj = identity>
         requires __cpo_fn_arg<Pred, R>
-    constexpr auto operator()(R&& r, Pred pred, Proj proj = {}) const {
+    constexpr borrowed_iterator_t<R> operator()(R&& r, Pred pred, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), pred, proj);
     }
 };
@@ -219,7 +228,7 @@ struct __find_if_not_fn {
     }
     template<class R, class Pred, class Proj = identity>
         requires __cpo_fn_arg<Pred, R>
-    constexpr auto operator()(R&& r, Pred pred, Proj proj = {}) const {
+    constexpr borrowed_iterator_t<R> operator()(R&& r, Pred pred, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), pred, proj);
     }
 };
@@ -239,7 +248,7 @@ struct __search_fn {
     }
     template<class R1, class R2, class Pred = ranges::equal_to, class P1 = identity, class P2 = identity>
         requires (__cpo_rangeish<R1> && __cpo_rangeish<R2>)
-    constexpr auto operator()(R1&& r1, R2&& r2, Pred pred = {}, P1 p1 = {}, P2 p2 = {}) const {
+    constexpr borrowed_subrange_t<R1> operator()(R1&& r1, R2&& r2, Pred pred = {}, P1 p1 = {}, P2 p2 = {}) const {
         return (*this)(std::ranges::begin(r1), __cpo_end(r1), std::ranges::begin(r2), __cpo_end(r2), pred, p1, p2);
     }
 };
@@ -251,24 +260,38 @@ struct __adjacent_find_fn {
     template<class It, class S>
         requires __cpo_common_pair<S, It>
     constexpr It operator()(It first, S last) const {
-        return std::adjacent_find(first, last);
+        return std::adjacent_find(first, __cpo_last(first, last));
     }
     template<class It, class S, class Pred>
         requires __cpo_common_pair<S, It>
     constexpr It operator()(It first, S last, Pred pred) const {
-        return std::adjacent_find(first, last, pred);
+        return std::adjacent_find(first, __cpo_last(first, last), pred);
     }
     template<class R>
         requires __cpo_rangeish<R>
-    constexpr auto operator()(R&& r) const {
-        return std::adjacent_find(std::ranges::begin(r), std::ranges::end(r));
+    constexpr borrowed_iterator_t<R> operator()(R&& r) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r));
     }
     template<class R, class Pred>
         requires (__cpo_rangeish<R> && __cpo_fn_arg<Pred, R>)
-    constexpr auto operator()(R&& r, Pred pred) const {
-        return std::adjacent_find(std::ranges::begin(r), std::ranges::end(r), pred);
+    constexpr borrowed_iterator_t<R> operator()(R&& r, Pred pred) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), pred);
     }
 };
+// The leftmost element that no other one beats, `beats(best, next)`, in one pass: the range may be readable only once.
+template<class T, class It, class S, class Beats>
+constexpr T __cpo_best(It first, S last, Beats beats) {
+    T best(*first);
+    while (++first != last) {
+        if constexpr (is_reference_v<iter_reference_t<It>>) {
+            if (beats(best, *first)) best = *first;
+        } else {
+            auto&& next = *first;
+            if (beats(best, next)) best = static_cast<decltype(next)>(next);
+        }
+    }
+    return best;
+}
 struct __min_fn {
     template<class T>
     constexpr const T& operator()(const T& a, const T& b) const {
@@ -295,14 +318,18 @@ struct __min_fn {
     template<class R>
         requires __cpo_rangeish<R>
     constexpr range_value_t<R> operator()(R&& r) const {
-        return *std::min_element(std::ranges::begin(r), std::ranges::end(r));
+        ranges::less comp;
+        return __cpo_best<range_value_t<R>>(std::ranges::begin(r), std::ranges::end(r), [&](auto&& best, auto&& next) -> bool {
+            return comp(next, best);
+        });
     }
     template<class R, class Compare = ranges::less, class Proj = identity>
         requires (__cpo_rangeish<R> && !__cpo_rangeish<Compare>
                   && !is_pointer_v<Compare>)
     constexpr range_value_t<R> operator()(R&& r, Compare comp, Proj proj = {}) const {
-        return *std::min_element(std::ranges::begin(r), std::ranges::end(r),
-                                  __cpo_comp(comp, proj));
+        return __cpo_best<range_value_t<R>>(std::ranges::begin(r), std::ranges::end(r), [&](auto&& best, auto&& next) -> bool {
+            return std::invoke(comp, std::invoke(proj, next), std::invoke(proj, best));
+        });
     }
 };
 struct __mismatch_fn {
@@ -317,7 +344,7 @@ struct __mismatch_fn {
     }
     template<class R1, class R2, class Pred = ranges::equal_to, class P1 = identity, class P2 = identity>
         requires (__cpo_rangeish<R1> && __cpo_rangeish<R2>)
-    constexpr auto operator()(R1&& r1, R2&& r2, Pred pred = {}, P1 p1 = {}, P2 p2 = {}) const {
+    constexpr in_in_result<borrowed_iterator_t<R1>, borrowed_iterator_t<R2>> operator()(R1&& r1, R2&& r2, Pred pred = {}, P1 p1 = {}, P2 p2 = {}) const {
         return (*this)(std::ranges::begin(r1), __cpo_end(r1), std::ranges::begin(r2), __cpo_end(r2), pred, p1, p2);
     }
 };

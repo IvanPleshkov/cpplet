@@ -165,10 +165,10 @@ public:
         requires requires(const D& d) { *ranges::begin(d); }
     { return *ranges::begin(__derived()); }
     constexpr decltype(auto) back()
-        requires requires(D& d) { *--ranges::end(d); }
+        requires requires(D& d) { *ranges::prev(ranges::end(d)); }
     { return *ranges::prev(ranges::end(__derived())); }
     constexpr decltype(auto) back() const
-        requires requires(const D& d) { *--ranges::end(d); }
+        requires requires(const D& d) { *ranges::prev(ranges::end(d)); }
     { return *ranges::prev(ranges::end(__derived())); }
     template<class T>
     constexpr decltype(auto) operator[](T&& t)
