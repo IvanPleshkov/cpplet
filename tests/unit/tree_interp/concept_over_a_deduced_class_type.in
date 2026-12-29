@@ -1,0 +1,39 @@
+// #3467 -- `C<decltype(i)>` waits until the initializer of `i` has given the class template its arguments.
+template <class A, class B> inline constexpr bool same = false;
+template <class A> inline constexpr bool same<A, A> = true;
+template <class T> concept Reads = requires(T t) { t.get() + 1; };
+
+template <class V, class F> struct Mapped {
+    V v; F f;
+    struct It { const Mapped* of; int i; int get() const { return of->f(of->v.at(i)); } };
+    It end() const { return {this, 1}; }
+};
+struct Three { int at(int i) const { return i + 3; } };
+template <class V, class F> auto mapped(V v, F f) { return Mapped<V, F>{v, f}; }
+
+template <class I> struct Back {
+    I i;
+    explicit Back(I x) : i(x) {}
+    int get() const requires requires(const I& x) { x.get(); } { return i.get(); }
+};
+struct No { };
+
+template <class T> int f(T x) {
+    Back b(x);
+    if constexpr (Reads<decltype(b)>) return b.get(); else return -1;
+}
+
+int main() {
+    auto t = mapped(Three{}, [](int x) { return x * 2; });
+    Back i(t.end());
+    const Back j(i);
+    Back n(No{});
+    if (!Reads<decltype(i)>) return 50;
+    if constexpr (Reads<decltype(i)>) { if (i.get() != 8) return 51; } else return 52;
+    const bool constant = Reads<decltype(j)>, none = Reads<decltype(n)>;
+    if (!constant || none) return 53;
+    static_assert(Reads<decltype(i)> && !Reads<decltype(n)>);
+    if (f(t.end()) != 8 || f(No{}) != -1) return 54;
+    if (!same<decltype(i), Back<decltype(t.end())>>) return 55;
+    return 42;
+}

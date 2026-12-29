@@ -5781,6 +5781,8 @@ bool evaluate_concept_id_to_bool(const Node& tid,
                                   bool& out) {
     const Declaration* cd = resolve_concept_id_decl(tid, st, scope);
     if (!cd) return false;
+    // `std::reverse_iterator i(e);`: a later round gives `decltype(i)` its arguments.
+    if (semantics::mentions_pending_ctad_decltype(tid)) return false;
     const SubstitutionContext written_in(scope);
     // Pin the resolved concept on the head so the `lookup_concept`
     // call inside `eval_concept_id` takes its fast path — without the

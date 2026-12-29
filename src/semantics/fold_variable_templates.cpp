@@ -6850,6 +6850,8 @@ bool has_unresolved_decltype_argument(const Node& n, SymbolTable* st,
     return false;
 }
 
+}  // namespace
+
 // #2760 — `n` mentions `decltype(v)` / `decltype((v))` of a variable
 // whose declared type is still the bare name of a class template
 // (`B b(3);` before `apply_ctad` rewrites the slot into `B<int>`), also
@@ -6877,6 +6879,8 @@ bool mentions_pending_ctad_decltype(const Node& n) {
         if (child && mentions_pending_ctad_decltype(*child)) return true;
     return false;
 }
+
+namespace {
 
 // `cls` in `n` with no argument list after it: the injected-class-name.
 bool names_class_without_arguments(const Node& n, std::string_view cls) {
