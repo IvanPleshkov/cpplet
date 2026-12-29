@@ -1284,7 +1284,10 @@ const Scope* lookup_scope_of_call(const Node& call, const Scope* written, const 
     if (!name || name->kind != NodeKind::NameRef) return written;
     const Scope* s = written;
     while (s && s->kind != ScopeKind::Class && !s->find_direct(name->text)) s = s->parent;
-    return s && s->kind == ScopeKind::Class && s->find_direct(name->text) ? scope_in_instance(written, scope) : written;
+    if (!s || s->kind != ScopeKind::Class || !s->find_direct(name->text)) return written;
+    // The constraint of a member template is asked for where the member is called.
+    const Scope* const member = scope_in_instance(written, current_substitution_scope());
+    return member != written ? member : scope_in_instance(written, scope);
 }
 
 // Where the concept being evaluated is named: in the declaration whose

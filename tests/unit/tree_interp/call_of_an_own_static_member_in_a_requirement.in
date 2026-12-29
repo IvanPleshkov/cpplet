@@ -1,0 +1,49 @@
+// A member template whose requirement calls a static member function of its own class template by its bare name. The
+// call was looked up in the template, where `R` has no type, and so every requirement of the kind was met, silently.
+template <class T> T&& make();
+template <class T, class A> concept MadeFrom = requires { T(make<A>()); };
+
+struct Item { int value; };
+
+template <class R> struct View {
+    static void lvalue(R&);
+    static void lvalue(R&&) = delete;
+    R* at;
+    template <class T> requires requires { lvalue(make<T>()); }
+    constexpr View(T&& t) : at(&static_cast<R&>(t)) {}
+
+    template <class T> requires requires { lvalue(make<T>()); }
+    static constexpr int kind(T&&) { return 1; }
+    template <class T> static constexpr int kind(const T&) { return 2; }
+};
+static_assert(MadeFrom<View<Item>, Item&> && !MadeFrom<View<Item>, Item> && !MadeFrom<View<Item>, const Item&>);
+static_assert(MadeFrom<View<const Item>, Item&> && MadeFrom<View<const Item>, const Item&>
+              && !MadeFrom<View<const Item>, Item> && !MadeFrom<View<const Item>, const Item>);
+static_assert(!MadeFrom<View<Item>, int> && !MadeFrom<View<int>, Item&> && MadeFrom<View<int>, int&>);
+
+// The same name in two classes, one a member of the other.
+template <class A> struct Outer {
+    static void f(A);
+    template <class B> struct Inner {
+        static void f(B*);
+        template <class T> requires requires { f(make<T>()); }
+        static constexpr int ask(T) { return 1; }
+        static constexpr int ask(...) { return 2; }
+    };
+    template <class T> requires requires { f(make<T>()); }
+    static constexpr int ask(T) { return 1; }
+    static constexpr int ask(...) { return 2; }
+};
+
+int main() {
+    Item item{4};
+    const Item fixed{5};
+    if (View<Item>::kind(item) != 1 || View<Item>::kind(Item{}) != 2 || View<Item>::kind(fixed) != 2) return 50;
+    if (View<const Item>::kind(item) != 1 || View<const Item>::kind(Item{}) != 2) return 51;
+    if (View<Item>(item).at->value + View<const Item>(fixed).at->value != 9) return 52;
+    int n = 0;
+    if (Outer<int>::ask(1) != 1 || Outer<int>::ask(&n) != 2 || Outer<int*>::ask(&n) != 1) return 53;
+    if (Outer<int>::Inner<int>::ask(&n) != 1 || Outer<int>::Inner<int>::ask(1) != 2) return 54;
+    if (Outer<int>::Inner<char>::ask(&n) != 2) return 55;
+    return 42;
+}
