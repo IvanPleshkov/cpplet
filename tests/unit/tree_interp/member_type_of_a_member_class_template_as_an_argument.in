@@ -1,0 +1,22 @@
+// #3456: the member type of a member class template, as an argument of a variable template, where only a call tells
+// the type: `Same<P<int>::arg<1>::type, int>` with `using type = typename decltype(two<I, A>())::type;`. The program
+// was rejected; the same type named by an alias first was read.
+template <class T> struct Id { using type = T; };
+template <class A, class B> inline constexpr bool Same = false;
+template <class A> inline constexpr bool Same<A, A> = true;
+template <int K, class H> auto two() { return Id<H>{}; }
+template <class H> auto one() { return Id<H>{}; }
+
+template <class A> struct P {
+    template <int I> struct arg { using type = typename decltype(two<I, A>())::type; };
+    template <int I> struct whole { using type = decltype(one<A>()); };
+};
+
+int main() {
+    if (!Same<P<int>::arg<1>::type, int>) return 50;
+    if (Same<P<char>::arg<1>::type, int>) return 51;
+    if (!Same<P<int>::whole<1>::type, Id<int>>) return 52;
+    using T = P<int>::arg<2>::type;
+    T t = 41;
+    return t + Same<T, int>;
+}
