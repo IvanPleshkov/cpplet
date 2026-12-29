@@ -17,6 +17,7 @@ namespace {
 struct Inherited {
     const Node* base = nullptr;   // `Self<int>` as a class writes it
     bool several = false;         // two bases: which one is not said
+    bool dependent = false;       // may it have the parameters of the template that `cls` is, `face<view<T>>`?
 };
 
 // The specialization of the class template `primary` among the bases of the class `cls`.
@@ -31,7 +32,7 @@ void find_base(const Node& cls, const Declaration& primary, SymbolTable& st, Inh
             const Declaration* d = head.resolved_decl;
             if (!d && head.kind == NodeKind::QualifiedName && !head.children.empty() && head.children.back())
                 d = head.children.back()->resolved_decl;
-            if (d != &primary || tree_has_dependent_name_ref(*type)) return;
+            if (d != &primary || (tree_has_dependent_name_ref(*type) && !(out.dependent && depth == 0))) return;
             out.several = out.base != nullptr;
             out.base = type;
             return;
@@ -61,6 +62,10 @@ public:
         if (!classes_.empty() && n.kind == NodeKind::TemplateId && n.children.size() > 1 && n.children[0] && n.children[1])
             for (std::size_t i = 0; i < n.children[1]->children.size(); ++i)
                 if (NodePtr& arg = n.children[1]->children[i]) name_type(arg, n.children[0].get(), i);
+        // `struct item : face {}` and `using F = face;` in a class derived from `face<view>`.
+        const std::size_t type = n.kind == NodeKind::BaseSpec ? 0 : 1;
+        if (!classes_.empty() && (n.kind == NodeKind::BaseSpec || n.kind == NodeKind::UsingAliasDecl)
+            && n.children.size() > type && n.children[type]) name_type(n.children[type]);
         for (const auto& c : n.children) if (c) visit(*c);
         if (cls) classes_.pop_back();
     }
@@ -101,6 +106,25 @@ private:
         return !found.candidates.empty() && std::all_of(found.candidates.begin(), found.candidates.end(), type_at);
     }
 
+    static bool names_class_template(const Declaration* d) {
+        return d && d->is_template && d->kind == DeclKind::Type && d->ast_node && d->ast_node->kind == NodeKind::ClassDecl;
+    }
+
+    // `view::face`, where the class `view` has the base `face<view>`; in `view` itself also as a template.
+    void name_member(NodePtr& slot, const Node* head, std::size_t i) {
+        if (slot->children.size() < 2 || !slot->children.back() || slot->children.back()->kind != NodeKind::NameRef) return;
+        const Declaration* const d = slot->resolved_decl ? slot->resolved_decl : slot->children.back()->resolved_decl;
+        const Node* const owner = slot->children[slot->children.size() - 2].get();
+        const Declaration* const cls = owner ? owner->resolved_decl : nullptr;
+        if (!names_class_template(d) || !cls || cls->kind != DeclKind::Type || !cls->ast_node
+            || cls->ast_node->kind != NodeKind::ClassDecl || (head && !takes_type(*head, i))) return;
+        Inherited in;
+        in.dependent = std::find(classes_.begin(), classes_.end(), cls->ast_node) != classes_.end();
+        if (cls->is_template && !in.dependent) return;
+        find_base(*cls->ast_node, *d, st_, in);
+        if (in.base && !in.several) slot = deep_copy(*in.base);
+    }
+
     // `Self`, argument `i` of the template `head`; or, without a `head`, in `Self*` and `const Self&`, where the
     // name is a type in any case.
     void name_type(NodePtr& slot, const Node* head = nullptr, std::size_t i = 0) {
@@ -111,11 +135,11 @@ private:
             for (auto& c : slot->children) if (c) name_type(c);
             return;
         case NodeKind::NameRef: break;
+        case NodeKind::QualifiedName: name_member(slot, head, i); return;
         default: return;
         }
         const Declaration* const d = slot->resolved_decl;
-        if (!d || !d->is_template || d->kind != DeclKind::Type || slot->is_global_qualified || !d->ast_node
-            || d->ast_node->kind != NodeKind::ClassDecl || (head && !takes_type(*head, i))) return;
+        if (!names_class_template(d) || slot->is_global_qualified || (head && !takes_type(*head, i))) return;
         for (auto cls = classes_.rbegin(); cls != classes_.rend(); ++cls) {
             if (*cls == d->ast_node) return;   // the class template itself
             Inherited in;

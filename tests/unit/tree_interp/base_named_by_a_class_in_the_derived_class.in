@@ -1,0 +1,62 @@
+// The name of a base class template in the class derived from it is the name of the base ([temp.local]/1),
+// also where a nested class derives from it and where an alias stands for it (#3455).
+template <class D> struct Face {
+    int k = 5;
+    int front() const { return 4; }
+};
+struct View : Face<View> {
+    struct Item : Face {};
+    struct Named : View::Face {};
+    using F = Face;
+    struct ByAlias : F {};
+};
+
+template <class A, class B = int> struct Pair { B k = 5; };
+struct Mid : Pair<char> {};
+struct Low : Mid {
+    struct Item : Pair { int two() { return k * 2; } };
+};
+
+template <class A> struct Value {
+    A k = 5;
+    Value() = default;
+    Value(A a) : k(a) {}
+};
+struct Holder : Value<int> {
+    struct Item : Value {
+        using Value::Value;
+        Item() : Value(9) {}
+    };
+};
+
+namespace n { template <class A> struct Far { A k = 5; }; }
+struct Near : n::Far<int> {
+    struct Item : Far {};
+    using F = Far;
+    F f;
+};
+
+template <class T> struct Outer : Value<char> {
+    struct Item : Face<T> { int x = 1; };
+    struct Plain : Outer::Value {};
+};
+
+// Another specialization than that of the class around.
+struct Other : Value<int> {
+    struct Item : Value<char> {};
+};
+
+int main() {
+    if (!__is_base_of(Face<View>, View::Item)) return 50;
+    if (!__is_base_of(Face<View>, View::Named)) return 51;
+    if (!__is_base_of(Face<View>, View::ByAlias) || !__is_same(View::F, Face<View>)) return 52;
+    if (View::Item().front() != 4 || View::Named().k != 5) return 53;
+    if (Low::Item().two() != 10 || !__is_base_of(Pair<char, int>, Low::Item)) return 54;
+    Holder::Item i, j(3);
+    if (i.k != 9 || j.k != 3) return 55;
+    Near near;
+    if (Near::Item().k != 5 || near.f.k != 5) return 56;
+    if (!__is_base_of(Value<char>, Outer<int>::Plain) || Outer<int>::Item().x != 1) return 57;
+    if (!__is_base_of(Value<char>, Other::Item) || __is_base_of(Value<int>, Other::Item)) return 58;
+    return 42;
+}
