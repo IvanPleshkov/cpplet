@@ -1,0 +1,74 @@
+// A template argument of class type is the value of its members ([temp.type]/2): one with a member left out,
+// by position or by name, is the one that writes the default member initializer.
+#include <array>
+#include <cstddef>
+#include <type_traits>
+namespace cfg {
+enum class Kind { x = 2, y, z = y + 3 };
+constexpr int kDefault = 7;
+struct S { Kind k = Kind::y; int n = kDefault; int m = n + 1; const int c = 3; };
+constexpr S named{.k = Kind::z};
+}
+template <cfg::S s> struct A { static constexpr int v = static_cast<int>(s.k) * 100 + s.n * 10 + s.m + s.c; };
+
+enum Flags : unsigned { None, Rd = 1, Wr = 2, Rw = Rd | Wr };
+constexpr int kBig = 1 << 4;
+struct O { unsigned f = None; int cap = kBig * 2; double d = 1; float g = 0.5f; bool on = false; };
+template <O o> constexpr int ov = static_cast<int>(o.f) * 1000 + o.cap;
+
+struct Pin { unsigned char port = 0, bit = 0; bool pullup = false; };
+struct Uart { Pin tx, rx = {1, 3}; std::size_t baud = 9600u; };
+template <Uart u> constexpr int pins() { return u.tx.port * 1000 + u.tx.bit * 100 + u.rx.port * 10 + u.rx.bit; }
+
+struct Lay { int dims[3] = {1, 2, 3}; char tag[4] = "ab"; };
+template <Lay l> struct T { static constexpr int v = l.dims[0] * 100 + l.dims[1] * 10 + l.dims[2]; static constexpr char c = l.tag[1]; };
+
+struct In { enum class Mode { a, b } mode = Mode::a; enum Color { Red, Green = 4 }; Color c = Green; };
+template <In i> int f() { return static_cast<int>(i.mode) * 10 + i.c; }
+
+template <class V> struct Opt { V v{}; bool has = false; };
+template <Opt<int> o> int g() { return o.has ? o.v : -1; }
+
+int less(int a, int b) { return a < b; }
+int more(int a, int b) { return a > b; }
+struct Cmp { int (*fn)(int, int) = less; int bias = 0; };
+template <Cmp c> int cmp(int a, int b) { return c.fn(a, b) + c.bias; }
+
+struct Pt { int x, y; };
+template <Pt p> int norm() { return p.x * p.x + p.y * p.y; }
+template <std::array<int, 4> a> int digits() { int s = 0; for (int x : a) s = s * 10 + x; return s; }
+constexpr std::array<int, 4> kArr{1, 2, 3, 4};
+
+struct Lim {
+    int lo, hi;
+    constexpr Lim(int a, int b) : lo(a), hi(b) {}
+    constexpr Lim(int b) : Lim(0, b) {}
+    constexpr bool has(int v) const { return v >= lo && v < hi; }
+};
+template <Lim l> struct Checked { int v; constexpr bool ok() const { return l.has(v); } };
+
+int main() {
+    if (A<cfg::S{}>::v != 381 || A<cfg::S{cfg::Kind::x}>::v != 281 || A<cfg::named>::v != 681) return 50;
+    if (!std::is_same_v<A<cfg::S{}>, A<cfg::S{cfg::Kind::y, 7}>>) return 51;
+    if (!std::is_same_v<A<cfg::named>, A<cfg::S{cfg::Kind::z}>> || std::is_same_v<A<cfg::S{}>, A<cfg::S{.n = 8}>>) return 52;
+    constexpr int cap = 5;
+    if (ov<O{}> != 32 || ov<O{Rw}> != 3032 || ov<O{.cap = cap}> != 5 || &ov<O{Rd | Wr, kBig + 16}> != &ov<O{Rw}>) return 53;
+    {
+        constexpr int cap = 6;
+        if (ov<O{.cap = cap}> != 6) return 54;
+    }
+    if (&ov<O{.d = 2}> == &ov<O{}> || &ov<O{.g = 0.5}> != &ov<O{}> || &ov<O{.on = true}> == &ov<O{}>) return 55;
+    if (pins<Uart{}>() != 13 || pins<Uart{.tx = {2, 5}}>() != 2513 || pins<Uart{Pin{2, 5}}>() != 2513) return 56;
+    if (pins<Uart{.rx = Pin{.port = 4, .pullup = true}, .baud = 1}>() != 40) return 57;
+    if (T<Lay{}>::v != 123 || T<Lay{{4, 5}}>::v != 450 || T<Lay{.tag = "xyz"}>::c != 'y') return 58;
+    if (!std::is_same_v<T<Lay{}>, T<Lay{.dims = {1, 2, 3}, .tag = {'a', 'b'}}>>) return 59;
+    if (f<In{}>() != 4 || f<In{In::Mode::b}>() != 14 || f<In{.c = In::Red}>() != 0) return 60;
+    if (g<Opt<int>{}>() != -1 || g<Opt<int>{4, true}>() != 4 || g<Opt<int>{.has = true}>() != 0) return 61;
+    if (cmp<Cmp{}>(1, 2) != 1 || cmp<Cmp{more}>(1, 2) != 0 || cmp<Cmp{&more, 5}>(1, 2) != 5 || cmp<Cmp{.bias = 7}>(1, 2) != 8) return 62;
+    constexpr Pt here{1, 2};
+    if (norm<Pt{}>() != 0 || norm<Pt{3}>() != 9 || norm<here>() != 5 || norm<{5, 6}>() != 61) return 63;
+    if (digits<std::array<int, 4>{1, 2}>() != 1200 || digits<kArr>() != 1234 || digits<{5, 6, 7, 8}>() != 5678) return 64;
+    if (!Checked<Lim(1, 5)>{3}.ok() || Checked<Lim{5}>{7}.ok() || !Checked<7>{6}.ok() || Checked<Lim(1, 5)>{0}.ok()) return 65;
+    if (!std::is_same_v<Checked<Lim(0, 7)>, Checked<7>> || std::is_same_v<Checked<Lim{5}>, Checked<7>>) return 66;
+    return 42;
+}

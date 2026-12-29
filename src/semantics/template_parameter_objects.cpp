@@ -23,11 +23,35 @@ namespace {
 
 using Path = std::vector<std::string_view>;
 
+// A data member of an aggregate.
+struct Member {
+    std::string_view name;
+    const Node* type = nullptr;
+    const Node* init = nullptr;
+    bool open = false;            // the initializer depends on a template parameter
+    std::int64_t bits = 0;        // of a bit-field
+};
+
 struct NamedClass {
     std::string_view name;
     Path in;   // the named namespaces around it
     bool lists = false;   // `P{1, 2}` may call another constructor than `P(1, 2)`
     std::string_view means = {};   // of an alias or a using-declaration: the last name of what it names
+    std::optional<std::vector<Member>> members = {};   // of a class without bases and constructor templates, all public
+    std::vector<const Node*> constructors = {};        // an aggregate has none
+    std::vector<std::string_view> params = {};         // of the template
+    std::vector<std::string_view> declares = {};       // in the class
+};
+
+struct Enumeration {
+    std::string_view name;
+    Path in;   // the named namespaces and the classes around it
+    const Node* decl = nullptr;
+    std::vector<const Node*> values = {};   // the enumerators
+    bool of_class = false;
+    bool local = false;
+
+    bool scoped() const { return decl->keyword_id != KeywordId::Invalid; }
 };
 
 // The parameter `index` of a template; every argument from there on for a pack.
@@ -39,10 +63,12 @@ struct ClassParam {
 };
 
 // A piece of an initializer made of literals: a bracket, the name of a member ('.'), a type ('t'), an
-// integer ('i'), a floating number ('f'), a string ('s') or a null pointer ('p').
+// integer ('i'), a floating number ('f'), a string ('s'), a null pointer ('p'), an address ('a'), the
+// begin of what a constructor gives the members ('c') or what a default member
+// initializer gives that is not a constant ('?').
 struct Part {
     char what = 0;
-    std::string text = {};      // two pieces with one text are the same
+    std::string text = {};      // two pieces with one text are the same; `=` first: converted to the type of the member
     std::int64_t integer = 0;   // for a string its prefix
     double number = 0;
 };
@@ -53,6 +79,8 @@ struct Object {
     std::vector<Part> parts = {};
     std::string_view name = {};
     Path in = {};
+    bool listed = false;          // in braces: no number changes its value
+    NodePtr made = nullptr;       // `init`, when it was written for the object
 };
 
 // What a name of a block, a class or a namespace declares.
@@ -124,12 +152,17 @@ private:
     std::unordered_map<std::string_view, std::vector<ClassParam>> templates_;
     std::unordered_map<std::string_view, std::vector<ClassParam>> autos_;   // the parameters `auto` of a template, without a class
     std::size_t closures_ = 0;
-    std::unordered_set<std::string_view> inner_names_;           // declared in a function, a class or a template
+    std::unordered_map<std::string_view, std::size_t> inner_names_;   // declared in a function, a class or a template, how often
+    std::vector<std::unique_ptr<Enumeration>> enumerations_;
+    std::unordered_map<std::string_view, std::vector<const Enumeration*>> enumerations_named_;
+    std::unordered_map<std::string_view, std::vector<std::pair<const Enumeration*, std::size_t>>> enumerators_;
+    std::vector<std::string_view> classes_around_;               // of the declaration being collected
     std::unordered_map<const NamedClass*, std::vector<Object>> objects_;
     std::unordered_map<const NamedClass*, SourceLocation> unclear_;   // may have equal arguments, this one and another: gets no objects
     std::unordered_set<const NamedClass*> spelled_;              // has an argument known by its spelling only, not a name
     std::unordered_map<std::string_view, std::vector<Declared>> names_;   // of the namespaces, up to the current declaration
     std::vector<NodePtr> kept_;                                  // what the objects point to
+    std::unordered_map<std::string_view, std::vector<const Node*>> specialized_;   // the arguments of the specializations
     std::unordered_set<std::string_view> others_;                // templates without a parameter of class type
     bool declaring_ = false;
     bool in_class_ = false;
@@ -175,8 +208,9 @@ private:
         }
         if (n.kind == NodeKind::TemplateDecl && !n.children.empty()) {
             const Node* const d = unwrap_modifiers(n.children.back().get());
-            if (d && in_namespace) add_class(*d, in);
-            if (n.children[0] && n.children[0]->kind == NodeKind::TemplateParamList) {
+            const bool params = n.children[0] && n.children[0]->kind == NodeKind::TemplateParamList;
+            if (d && in_namespace) add_class(*d, in, params ? n.children[0].get() : nullptr);
+            if (params) {
                 if (d) add_template(*n.children[0], *d, in);
                 const Inside template_scope(outer_params_);
                 add_names(*n.children[0], outer_params_);
@@ -187,12 +221,37 @@ private:
         } else if (in_namespace) {
             add_class(n, in);
         }
+        if (n.kind == NodeKind::EnumDecl) add_enumeration(n, in);
+        const Inside class_scope(classes_around_);
+        if (n.kind == NodeKind::ClassDecl) classes_around_.push_back(n.children.empty() ? std::string_view{} : last_name_text(n.children[0].get()));
+        if (n.kind == NodeKind::Block) classes_around_.push_back({});
         const bool container = n.kind == NodeKind::Root || n.kind == NodeKind::NamespaceBody || n.kind == NodeKind::DeclModifierList;
         for (const auto& c : n.children)
             if (c) collect(*c, in, in_namespace && container);
     }
 
-    void add_class(const Node& d, const Path& in) {
+    // An enumeration in a function, or in a class without a name, is not one that an initializer elsewhere can name.
+    void add_enumeration(const Node& d, const Path& in) {
+        auto e = std::make_unique<Enumeration>();
+        e->decl = &d;
+        e->in = in;
+        e->of_class = !classes_around_.empty();
+        for (const std::string_view c : classes_around_) {
+            e->local = e->local || c.empty();
+            e->in.push_back(c);
+        }
+        for (const auto& c : d.children) {
+            if (c && c->kind == NodeKind::NameRef) e->name = c->text;
+            if (!c || c->kind != NodeKind::Enumerator || c->children.empty()) continue;
+            enumerators_[last_name_text(c->children[0].get())].push_back({e.get(), e->values.size()});
+            e->values.push_back(c.get());
+        }
+        if (e->values.empty()) return;
+        enumerations_named_[e->name].push_back(e.get());
+        enumerations_.push_back(std::move(e));
+    }
+
+    void add_class(const Node& d, const Path& in, const Node* params = nullptr) {
         if ((d.kind == NodeKind::UsingAliasDecl || d.kind == NodeKind::TypedefDecl) && d.children.size() > 1) {
             const bool with_using = d.kind == NodeKind::UsingAliasDecl;
             const std::string_view name = last_name_text(d.children[with_using ? 0 : 1].get());
@@ -202,11 +261,87 @@ private:
             const std::string_view name = last_name_text(d.children[0].get());
             if (!name.empty()) classes_[name].push_back(std::make_unique<NamedClass>(NamedClass{name, in, false, name}));
         }
-        if (d.kind != NodeKind::ClassDecl || d.children.empty() || !d.children[0] || d.children[0]->kind != NodeKind::NameRef) return;
+        if (d.kind != NodeKind::ClassDecl || d.children.empty() || !d.children[0]) return;
+        if (d.children[0]->kind != NodeKind::NameRef) {   // a specialization has members of its own
+            const Node* id = d.children[0].get();
+            while (id->kind == NodeKind::QualifiedName && !id->children.empty()) id = id->children.back().get();
+            specialized_[last_name_text(id)].push_back(id->kind == NodeKind::TemplateId ? id->children[1].get() : nullptr);
+            return;
+        }
         auto& known = classes_[d.children[0]->text];
         auto at = std::find_if(known.begin(), known.end(), [&](const auto& k) { return k->in == in && k->means.empty(); });
         if (at == known.end()) at = known.insert(at, std::make_unique<NamedClass>(NamedClass{d.children[0]->text, in}));
         (*at)->lists = (*at)->lists || mentions(d, "initializer_list");
+        std::vector<std::string_view> own;
+        if (params) add_names(*params, own);
+        if (auto members = members_of(d, own, (*at)->constructors)) (*at)->members = std::move(members);
+        if (!own.empty()) (*at)->params = std::move(own);
+        for (const auto& body : d.children)
+            for (std::size_t i = 0; body && body->kind == NodeKind::ClassBody && i < body->children.size(); ++i)
+                if (body->children[i]) each_name(*body->children[i], [&](std::string_view name, const Node*, bool) { (*at)->declares.push_back(name); });
+    }
+
+    // The data members, in the order in which an initializer gives them ([dcl.init.aggr]), null for a class that
+    // has a constructor template, a base, a member that is not public or one without a name.
+    static std::optional<std::vector<Member>> members_of(const Node& d, const std::vector<std::string_view>& params, std::vector<const Node*>& constructors) {
+        std::vector<Member> out;
+        bool defined = false;
+        for (const auto& part : d.children) {
+            if (part && part->kind == NodeKind::BaseSpec) return std::nullopt;
+            if (!part || part->kind != NodeKind::ClassBody) continue;
+            if (part->keyword_id != KeywordId::Struct) return std::nullopt;
+            defined = true;
+            for (const auto& c : part->children) {
+                const Node* const m = unwrap_modifiers(c.get());
+                if (m && (m->kind == NodeKind::CtorDecl || m->kind == NodeKind::CtorDef)) constructors.push_back(m);
+                else if (c && !add_member(*c, params, out)) return std::nullopt;
+            }
+        }
+        if (!defined) return std::nullopt;
+        return out;
+    }
+
+    // `T{}` or `T(1)` for a `T`.
+    static bool names_type(const Node& call, const Node& type) {
+        return call.children.size() == 2 && call.children[0] && call.children[1] && call.children[0]->kind == NodeKind::NameRef
+            && type.kind == NodeKind::NameRef && call.children[0]->text == type.text;
+    }
+
+    static bool add_member(const Node& c, const std::vector<std::string_view>& params, std::vector<Member>& out) {
+        const Node* const m = unwrap_modifiers(&c);
+        const auto word = [&](KeywordId k) {
+            return m != &c && std::any_of(c.children.begin(), c.children.end(), [&](const NodePtr& w) { return w && w->kind == NodeKind::TokenKw && w->keyword_id == k; });
+        };
+        const auto open = [&](const Node* n) {
+            return n && std::any_of(params.begin(), params.end(), [&](std::string_view p) { return mentions(*n, p); });
+        };
+        if (!m || word(KeywordId::Virtual)) return false;
+        if (word(KeywordId::Friend) || word(KeywordId::Static)) return true;
+        switch (m->kind) {
+            case NodeKind::VarDecl: case NodeKind::BitFieldDecl: {
+                const bool field = m->kind == NodeKind::BitFieldDecl;
+                if (m->children.size() < 2 || !m->children[0] || !m->children[1]) return false;
+                if (m->children[1]->kind != NodeKind::NameRef) return field;   // a bit-field without a name is no member
+                const std::size_t init = field ? 3 : 2;
+                Member member{m->children[1]->text, m->children[0].get(), m->children.size() > init ? m->children[init].get() : nullptr};
+                if (field && (m->children.size() < 3 || !m->children[2] || m->children[2]->kind != NodeKind::IntegerLit)) return false;
+                if (field) member.bits = m->children[2]->int_value;
+                const Node* const made = member.init && member.init->kind == NodeKind::CallExpr && names_type(*member.init, *member.type) ? member.init->children[1].get() : nullptr;
+                member.open = open(made ? made : member.init);
+                out.push_back(member);
+                return true;
+            }
+            case NodeKind::AccessSpec: return m->keyword_id == KeywordId::Public;
+            case NodeKind::UsingDecl: return m->keyword_id == KeywordId::Enum;
+            case NodeKind::ClassDecl: return !m->children.empty() && m->children[0] && m->children[0]->kind == NodeKind::NameRef;
+            case NodeKind::TemplateDecl: {
+                const Node* const of = m->children.empty() ? nullptr : unwrap_modifiers(m->children.back().get());
+                return of && of->kind != NodeKind::CtorDecl && of->kind != NodeKind::CtorDef;
+            }
+            case NodeKind::FuncDecl: case NodeKind::FuncDef: case NodeKind::DtorDecl: case NodeKind::DtorDef: case NodeKind::EnumDecl:
+            case NodeKind::UsingAliasDecl: case NodeKind::TypedefDecl: case NodeKind::StaticAssertDecl: return true;
+            default: return false;
+        }
     }
 
     static bool mentions(const Node& n, std::string_view name) {
@@ -286,7 +421,7 @@ private:
             || n.kind == NodeKind::ClassBody || n.kind == NodeKind::Block;
         if (inner)
             for (std::size_t i = first_name(n.kind); i < n.children.size(); ++i) {
-                if (n.children[i] && n.children[i]->kind == NodeKind::NameRef) inner_names_.insert(n.children[i]->text);
+                if (n.children[i] && n.children[i]->kind == NodeKind::NameRef) ++inner_names_[n.children[i]->text];
                 if (n.kind != NodeKind::StructuredBindingDecl) break;
             }
         for (const auto& c : n.children)
@@ -356,8 +491,9 @@ private:
     // Have two initializers of one class the same value ([temp.type]/2)? A constructor is taken to keep what
     // it is given; a number keeps its value in braces ([dcl.init.list]/7), else `256` may be 0 and `1.5` 1.
     static Same same_value(const Object& a, const Object& b, bool lists) {
-        const bool exact = a.init->kind == NodeKind::InitList && b.init->kind == NodeKind::InitList;
+        const auto keeps = [](const Object& o, const Part& p) { return o.listed || (!p.text.empty() && p.text[0] == '='); };
         const auto apart = [&](const Part& x, const Part& y, bool in_type) {
+            const bool exact = keeps(a, x) && keeps(b, y);
             if (x.what == 's') return x.integer == y.integer && x.text.substr(0, x.text.find_last_not_of('\0') + 1) != y.text.substr(0, y.text.find_last_not_of('\0') + 1);
             if (x.what == 'i' && y.what == 'i') return exact || in_type ? x.integer != y.integer : ((x.integer ^ y.integer) & 0xff) != 0;
             return exact ? static_cast<float>(x.number) != static_cast<float>(y.number) || std::signbit(x.number) != std::signbit(y.number)
@@ -371,6 +507,7 @@ private:
             if (x.what == '<' || x.what == '>') in_type = x.what == '<';
             if (x.what == y.what && x.text == y.text && x.integer == y.integer) continue;
             if ((x.what == '{' && y.what == '(') || (x.what == '(' && y.what == '{')) { same = same && !lists; continue; }
+            if ((x.what == 'a' || x.what == 'p') && (y.what == 'a' || y.what == 'p')) return Same::No;
             const bool numbers = (x.what == 'i' || x.what == 'f') && (y.what == 'i' || y.what == 'f');
             if (x.what == 't' && y.what == 't') return Same::No;
             if (!numbers && (x.what != 's' || y.what != 's')) return Same::Unclear;
@@ -428,8 +565,606 @@ private:
         return (in_class_ && inner_names_.count(name)) || std::any_of(locals_.begin(), locals_.end(), [&](const auto& l) { return l.first == name; });
     }
 
+    // ---- the values that an initializer gives the members of an aggregate ----
+
+    // Where the names of an initializer are looked up: at the argument, in the initializer of a constant of
+    // a block around it, or in a declaration of the namespace `in`.
+    struct View {
+        const Path* in = nullptr;
+        enum From { Here, Block, Away } from = Here;
+        const Enumeration* own = nullptr;   // the value of one of its enumerators
+        const NamedClass* cls = nullptr;    // the initializer of a member of this class
+    };
+
+    static View view_of(const NamedClass& cls) { return {&cls.in, View::Away, nullptr, &cls}; }
+
+    // May the first name of `n` be declared inside of the namespace that `v` is in?
+    bool hidden(const Node& n, const View& v) const {
+        if (v.from != View::Away) return hidden(n);
+        const std::string_view name = first_name_text(n);
+        const auto among = [&](const std::vector<std::string_view>& names) { return std::find(names.begin(), names.end(), name) != names.end(); };
+        return v.cls && (among(v.cls->declares) || among(v.cls->params));
+    }
+
+    View view_of(const Declared& d) const { return d.local ? View{&here_, View::Block} : View{&d.in, View::Away}; }
+
+    // Are the members those of the primary template, for a class with the arguments `args`?
+    bool known_members(const NamedClass& cls, const Node* args) const {
+        const auto found = specialized_.find(cls.name);
+        if (!cls.members || found == specialized_.end()) return cls.members.has_value();
+        return args && std::all_of(found->second.begin(), found->second.end(), [&](const Node* other) {
+            for (std::size_t i = 0; other && i < other->children.size() && i < args->children.size(); ++i) {
+                const Node &x = *other->children[i], &y = *args->children[i];
+                const auto a = number_of(x, {&cls.in, View::Away}), b = number_of(y, {&here_, View::Here});
+                if (a && b && a->kind && b->kind && a->integer != b->integer) return true;
+                if (x.kind == NodeKind::BuiltinType && y.kind == NodeKind::BuiltinType && integer_kind(x) != integer_kind(y)) return true;
+            }
+            return false;
+        });
+    }
+
+    static const Node* arguments_of(const Node& type) { return type.kind == NodeKind::TemplateId && type.children.size() > 1 ? type.children[1].get() : nullptr; }
+
+    struct Number {
+        std::optional<target::IntKind> kind = {};   // null: a `double`
+        std::int64_t integer = 0;
+        double real = 0;
+    };
+
+    const Declared* constant_named(const Node& n, const View& v) const {
+        if (n.kind != NodeKind::NameRef && n.kind != NodeKind::QualifiedName) return nullptr;
+        const std::string_view name = last_name_text(&n);
+        if (v.from != View::Away) {
+            const Declared* const d = meaning(n);
+            const auto same = [&](const auto& l) { return l.first == name; };
+            return d && !(d->local && v.from == View::Block && std::count_if(locals_.begin(), locals_.end(), same) > 1) ? d : nullptr;
+        }
+        const auto known = names_.find(name);
+        if (known == names_.end() || hidden(n, v)) return nullptr;
+        Path written;
+        for (std::size_t i = 0; n.kind == NodeKind::QualifiedName && i + 1 < n.children.size(); ++i) written.push_back(last_name_text(n.children[i].get()));
+        const Declared* found = nullptr;
+        for (const Declared& d : known->second) {   // around the namespace `in`, or the only one with the name
+            if (d.in.size() < written.size() || !std::equal(written.rbegin(), written.rend(), d.in.rbegin())) continue;
+            const std::size_t around = d.in.size() - written.size();
+            const bool seen = around <= v.in->size() && std::equal(d.in.begin(), d.in.begin() + static_cast<std::ptrdiff_t>(around), v.in->begin());
+            if (!seen && known->second.size() > 1) continue;
+            if (found && found->in.size() == d.in.size()) return nullptr;
+            if (!found || found->in.size() < d.in.size()) found = &d;
+        }
+        return found;
+    }
+
+    // The one enumeration that is called so, null when something else may be meant.
+    const Enumeration* enumeration_named(const Node& n, const View& v) const {
+        const std::string_view name = last_name_text(&n);
+        const auto found = enumerations_named_.find(name);
+        if (found == enumerations_named_.end() || found->second.size() != 1 || classes_.count(name)) return nullptr;
+        const Enumeration* const e = found->second.front();
+        return !e->local && certain(n, name, e->of_class, v) ? e : nullptr;
+    }
+
+    // Is `name`, the last of `n`, known to be the one of a class, or of a namespace, that has been found?
+    bool certain(const Node& n, std::string_view name, bool of_class, const View& v) const {
+        const auto inner = inner_names_.find(name);
+        return of_class ? inner != inner_names_.end() && inner->second == 1 : n.kind == NodeKind::QualifiedName || !hidden(n, v);
+    }
+
+    using EnumeratorOf = std::pair<const Enumeration*, std::size_t>;
+
+    static std::optional<EnumeratorOf> enumerator_of(const Enumeration& e, std::string_view name) {
+        for (std::size_t i = 0; i < e.values.size(); ++i)
+            if (last_name_text(e.values[i]->children[0].get()) == name) return EnumeratorOf{&e, i};
+        return std::nullopt;
+    }
+
+    std::optional<EnumeratorOf> enumerator_named(const Node& n, const View& v) const {
+        if (n.kind != NodeKind::NameRef && n.kind != NodeKind::QualifiedName) return std::nullopt;
+        const std::string_view name = last_name_text(&n);
+        if (v.own && n.kind == NodeKind::NameRef)
+            if (const auto e = enumerator_of(*v.own, name)) return e;
+        const Node* const outer = n.kind == NodeKind::QualifiedName && n.children.size() > 1 ? n.children[n.children.size() - 2].get() : nullptr;
+        const std::string_view of = outer ? last_name_text(outer) : std::string_view{};
+        if (const Enumeration* const e = outer ? enumeration_named(*outer, v) : nullptr) return enumerator_of(*e, name);
+        const auto found = enumerators_.find(name);
+        if (found == enumerators_.end() || found->second.size() != 1) return std::nullopt;
+        const Enumeration& e = *found->second.front().first;
+        if (e.local || e.scoped() || names_.count(name)) return std::nullopt;
+        if (outer ? e.in.empty() || e.in.back() != of : !certain(n, name, e.of_class, v)) return std::nullopt;
+        return found->second.front();
+    }
+
+    std::optional<std::int64_t> value_of_enumerator(const EnumeratorOf& e, unsigned depth) const {
+        static const Path nowhere;
+        for (std::size_t i = e.second + 1; i-- > 0;) {
+            const auto& given = e.first->values[i]->children;
+            const auto after = static_cast<std::int64_t>(e.second - i);
+            if (given.size() > 2) return std::nullopt;
+            if (given.size() == 2) {
+                const auto first = number_of(*given[1], {&nowhere, View::Away, e.first}, depth);
+                if (!first || !first->kind || first->integer > INT64_MAX - after) return std::nullopt;
+                return first->integer + after;
+            }
+        }
+        return static_cast<std::int64_t>(e.second);
+    }
+
+    // The kind of an integer type, by one of the names of the standard library as well.
+    std::optional<target::IntKind> integer_kind(const Node& type) const {
+        if (type.kind == NodeKind::QualifiedType && !type.children.empty()) return integer_kind(*type.children[0]);
+        if (type.kind == NodeKind::BuiltinType) return semantics::int_kind_of(type);
+        if (type.kind != NodeKind::NameRef && type.kind != NodeKind::QualifiedName) return std::nullopt;
+        using target::IntKind;
+        const std::string_view name = last_name_text(&type);
+        if (name == "size_t") return st_.target_info().size_type;
+        if (name == "ptrdiff_t") return st_.target_info().ptrdiff_type;
+        if (name == "int8_t") return IntKind::SChar;
+        if (name == "uint8_t") return IntKind::UChar;
+        if (name == "int16_t") return IntKind::Short;
+        if (name == "uint16_t") return IntKind::UShort;
+        if (name == "int32_t") return IntKind::Int;
+        if (name == "uint32_t") return IntKind::UInt;
+        if (name == "int64_t") return IntKind::LongLong;
+        if (name == "uint64_t") return IntKind::ULongLong;
+        return std::nullopt;
+    }
+
+    std::optional<Number> converted(const Number& x, target::IntKind to) const {
+        const target::TargetInfo& ti = st_.target_info();
+        if (!semantics::int_kind_fits_folder(to, ti)) return std::nullopt;
+        if (!x.kind && !(std::fabs(x.real) < 9.0e15)) return std::nullopt;
+        if (!x.kind && to == target::IntKind::Bool) return Number{to, x.real != 0};
+        return Number{to, semantics::convert_to_int_kind(x.kind ? x.integer : static_cast<std::int64_t>(x.real), to, ti)};
+    }
+
+    // The value of an expression of arithmetic type made of literals, enumerators and constants.
+    std::optional<Number> number_of(const Node& n, const View& v, unsigned depth = 0) const {
+        const target::TargetInfo& ti = st_.target_info();
+        if (depth > 64 || !n.ud_suffix.empty()) return std::nullopt;
+        if (const auto k = semantics::integer_literal_kind_of(n, ti)) return Number{k, n.int_value};
+        if (const auto c = ast_literals::character_value(n, ti)) return Number{ast_literals::character_kind(n), *c};
+        if (const auto k = semantics::floating_literal_kind_of(n, ti)) {
+            if (*k == target::FloatKind::Float) return Number{{}, 0, static_cast<double>(static_cast<float>(n.float_value))};
+            return *k == target::FloatKind::Double ? std::optional<Number>(Number{{}, 0, n.float_value}) : std::nullopt;
+        }
+        switch (n.kind) {
+            case NodeKind::BoolLit: return Number{target::IntKind::Bool, n.keyword_id == KeywordId::True};
+            case NodeKind::ParenExpr: return n.children.size() == 1 && n.children[0] ? number_of(*n.children[0], v, depth + 1) : std::nullopt;
+            case NodeKind::NameRef: case NodeKind::QualifiedName: {
+                if (const auto e = enumerator_named(n, v)) {
+                    const auto value = e->first->scoped() && e->first != v.own ? std::nullopt : value_of_enumerator(*e, depth + 1);
+                    return value ? converted(Number{target::IntKind::LongLong, *value}, target::IntKind::Int) : std::nullopt;
+                }
+                const Declared* const d = constant_named(n, v);
+                if (!d || d->decl->kind != NodeKind::VarDecl || d->decl->children.size() != 3 || !d->decl->children[0] || !d->decl->children[2]) return std::nullopt;
+                const Node& type = *d->decl->children[0];
+                const auto kind = integer_kind(type);
+                const bool constant = d->constant || (kind && type.kind == NodeKind::QualifiedType && type.keyword_id == KeywordId::Const);
+                const Node* init = d->decl->children[2].get();
+                if (init->kind == NodeKind::InitList && init->children.size() == 1) init = init->children[0].get();
+                const auto value = constant && kind && init ? number_of(*init, view_of(*d), depth + 1) : std::nullopt;
+                return value ? converted(*value, *kind) : std::nullopt;
+            }
+            case NodeKind::UnaryOp: {
+                const auto x = n.children.size() == 1 && n.children[0] ? number_of(*n.children[0], v, depth + 1) : std::nullopt;
+                if (!x) return std::nullopt;
+                if (n.punct_id == PunctuatorId::LogicalNot) return Number{target::IntKind::Bool, x->kind ? x->integer == 0 : x->real == 0};
+                if (!x->kind) return n.punct_id == PunctuatorId::Minus ? std::optional<Number>(Number{{}, 0, -x->real}) : std::nullopt;
+                const target::IntKind k = semantics::promoted_int_kind(*x->kind, ti);
+                if (n.punct_id == PunctuatorId::Minus && x->integer != INT64_MIN) return in_range(-x->integer, k);
+                if (n.punct_id == PunctuatorId::Tilde) return converted(Number{k, ~x->integer}, k);
+                return n.punct_id == PunctuatorId::Plus ? std::optional<Number>(Number{k, x->integer}) : std::nullopt;
+            }
+            case NodeKind::BinaryOp: {
+                if (n.children.size() != 2 || !n.children[0] || !n.children[1]) return std::nullopt;
+                const auto a = number_of(*n.children[0], v, depth + 1);
+                const auto b = a ? number_of(*n.children[1], v, depth + 1) : std::nullopt;
+                return b && a->kind && b->kind ? integer_of(n.punct_id, *a, *b) : std::nullopt;
+            }
+            default: return std::nullopt;
+        }
+    }
+
+    // The result of an operation in the type `k`: modulo its size when unsigned, no constant when it does not fit.
+    std::optional<Number> in_range(std::int64_t value, target::IntKind k) const {
+        const auto got = converted(Number{target::IntKind::LongLong, value}, k);
+        return got && (got->integer == value || !semantics::int_is_signed(k, st_.target_info())) ? got : std::nullopt;
+    }
+
+    std::optional<Number> integer_of(PunctuatorId op, const Number& a, const Number& b) const {
+        const target::TargetInfo& ti = st_.target_info();
+        const auto small = [](std::int64_t x) { return x > -(std::int64_t{1} << 31) && x < std::int64_t{1} << 31; };
+        if (op == PunctuatorId::LeftShift || op == PunctuatorId::RightShift) {
+            const target::IntKind k = semantics::promoted_int_kind(*a.kind, ti);
+            if (a.integer < 0 || b.integer < 0 || b.integer >= static_cast<std::int64_t>(semantics::int_width(k, ti))) return std::nullopt;
+            if (op == PunctuatorId::RightShift) return Number{k, a.integer >> b.integer};
+            return b.integer < 62 && a.integer < std::int64_t{1} << (62 - b.integer) ? in_range(a.integer << b.integer, k) : std::nullopt;
+        }
+        const target::IntKind k = semantics::usual_arithmetic_int_kind(*a.kind, *b.kind, ti);
+        const auto l = converted(a, k), r = converted(b, k);
+        if (!l || !r || !small(l->integer) || !small(r->integer)) return std::nullopt;
+        const std::int64_t x = l->integer, y = r->integer;
+        const auto truth = [](bool t) { return Number{target::IntKind::Bool, t}; };
+        switch (op) {
+            case PunctuatorId::Plus: return in_range(x + y, k);
+            case PunctuatorId::Minus: return in_range(x - y, k);
+            case PunctuatorId::Star: return in_range(x * y, k);
+            case PunctuatorId::Slash: return y == 0 ? std::nullopt : in_range(x / y, k);
+            case PunctuatorId::Percent: return y == 0 ? std::nullopt : in_range(x % y, k);
+            case PunctuatorId::Amp: return in_range(x & y, k);
+            case PunctuatorId::Pipe: return in_range(x | y, k);
+            case PunctuatorId::Caret: return in_range(x ^ y, k);
+            case PunctuatorId::Less: return truth(x < y);
+            case PunctuatorId::Greater: return truth(x > y);
+            case PunctuatorId::LessEqual: return truth(x <= y);
+            case PunctuatorId::GreaterEqual: return truth(x >= y);
+            case PunctuatorId::Equal: return truth(x == y);
+            case PunctuatorId::NotEqual: return truth(x != y);
+            default: return std::nullopt;
+        }
+    }
+
+    static NodePtr literal(const Number& x, const Node& at) {
+        if (!x.kind) {
+            auto real = make_node(NodeKind::FloatLit, at);
+            real->keyword_id = KeywordId::Double;
+            real->float_value = std::fabs(x.real);
+            if (!std::signbit(x.real)) return real;
+            auto minus = make_node(NodeKind::UnaryOp, at);
+            minus->punct_id = PunctuatorId::Minus;
+            minus->children.push_back(std::move(real));
+            return minus;
+        }
+        const bool truth = *x.kind == target::IntKind::Bool;
+        auto n = make_node(truth ? NodeKind::BoolLit : NodeKind::IntegerLit, at);
+        if (truth) n->keyword_id = x.integer ? KeywordId::True : KeywordId::False;
+        n->int_value = x.integer;
+        if (!truth) semantics::stamp_int_literal_kind(*n, *x.kind);
+        return n;
+    }
+
+    NodePtr enumerator_name(const EnumeratorOf& e, const Node& at) const {
+        Path in = e.first->in;
+        if (e.first->name.substr(0, 7) != "__enum_") in.push_back(e.first->name);
+        return global_name(in, last_name_text(e.first->values[e.second]->children[0].get()), at);
+    }
+
+    // The initializer of the constant that `n` names, null when it names none.
+    const Node* initializer_named(const Node& n, View& v) const {
+        const Declared* const d = constant_named(n, v);
+        if (!d || !d->constant) return nullptr;
+        v = view_of(*d);
+        return d->decl->children[2].get();
+    }
+
+    // The functions below append what `n` gives an object, with null for `{}`, and return an initializer that
+    // means the same in every place. Null when that is not a constant that they know.
+
+    NodePtr value_of_any(const Node* n, View v, const Node& at, std::vector<Part>& out) const {
+        if (!n) {
+            out.push_back({'i', "z"});
+            return make_node(NodeKind::InitList, at);
+        }
+        if (n->kind == NodeKind::InitList || n->kind == NodeKind::ArgList || n->kind == NodeKind::ParenExpr) {
+            auto list = make_node(n->kind, *n);
+            out.push_back({n->kind == NodeKind::InitList ? '{' : '('});
+            for (const auto& c : n->children) {
+                const bool named = c && c->kind == NodeKind::DesignatedInit;
+                if (named) out.push_back({'.', std::string(last_name_text(c->children[0].get()))});
+                NodePtr value = c ? value_of_any(named ? c->children[1].get() : c.get(), v, at, out) : nullptr;
+                if (!value) return nullptr;
+                list->children.push_back(named ? designated(last_name_text(c->children[0].get()), std::move(value), *c) : std::move(value));
+            }
+            out.push_back({')'});
+            return list;
+        }
+        if (const auto e = enumerator_named(*n, v)) {
+            const auto value = value_of_enumerator(*e, 0);
+            if (!value) return nullptr;
+            out.push_back({'i', "e" + std::to_string(*value), *value, static_cast<double>(*value)});
+            return enumerator_name(*e, at);
+        }
+        if (NodePtr address = address_of(*n, v, at, out)) return address;
+        if (add_parts(*n, out)) return deep_copy(*n);
+        const auto x = number_of(*n, v);
+        if (x) {
+            NodePtr value = literal(*x, at);
+            return add_parts(*value, out) ? std::move(value) : nullptr;
+        }
+        const Node* const named = initializer_named(*n, v);
+        return named && (named->kind == NodeKind::NameRef || named->kind == NodeKind::QualifiedName) ? value_of_any(named, v, at, out) : nullptr;
+    }
+
+    // `&x` and `f` for a variable and a function of a namespace.
+    NodePtr address_of(const Node& n, const View& v, const Node& at, std::vector<Part>& out) const {
+        const bool amp = n.kind == NodeKind::UnaryOp && n.punct_id == PunctuatorId::Amp && n.children.size() == 1 && n.children[0];
+        const Declared* const d = constant_named(amp ? *n.children[0] : n, v);
+        if (!d || d->local) return nullptr;
+        const NodeKind k = d->decl->kind;
+        if (k != NodeKind::FuncDecl && k != NodeKind::FuncDef && !(amp && k == NodeKind::VarDecl && d->decl->children[0]->kind != NodeKind::ReferenceType)) return nullptr;
+        const std::string_view name = last_name_text(d->decl->children[1].get());
+        std::string text;
+        for (const std::string_view part : d->in) text.append(part).append("::");
+        out.push_back({'a', text.append(name)});
+        auto address = make_node(NodeKind::UnaryOp, at);
+        address->punct_id = PunctuatorId::Amp;
+        address->children.push_back(global_name(d->in, name, at));
+        return address;
+    }
+
+    // `type` with the arguments of its template in place of the parameters; null when one of them may mean
+    // another type at the class than at the argument.
+    NodePtr with_arguments(const Node& type, const NamedClass& cls, const Node* args) const {
+        if (type.kind == NodeKind::NameRef)
+            for (std::size_t i = 0; i < cls.params.size(); ++i) {
+                if (cls.params[i] != type.text) continue;
+                const Node* const arg = args && i < args->children.size() ? args->children[i].get() : nullptr;
+                const bool named = arg && (arg->kind == NodeKind::NameRef || arg->kind == NodeKind::QualifiedName || arg->kind == NodeKind::TemplateId);
+                return arg && (!named || class_named(*arg, cls.in) == class_named(*arg, here_)) ? deep_copy(*arg) : nullptr;
+            }
+        NodePtr copy = deep_copy(type);
+        for (auto& c : copy->children)
+            if (c && !(c = with_arguments(*c, cls, args))) return nullptr;
+        return copy;
+    }
+
+    NodePtr value_of_enumeration(const Node* n, const Enumeration& e, View v, const Node& at, std::vector<Part>& out) const {
+        const auto known = [&](std::int64_t value) { out.push_back({'i', "=" + std::to_string(value), value, static_cast<double>(value)}); };
+        if (!n) {
+            known(0);
+            return make_node(NodeKind::InitList, at);
+        }
+        if (const auto named = enumerator_named(*n, v)) {
+            const auto value = named->first == &e ? value_of_enumerator(*named, 0) : std::nullopt;
+            if (!value) return nullptr;
+            known(*value);
+            return enumerator_name(*named, at);
+        }
+        const Node* const init = initializer_named(*n, v);
+        return init ? value_of_enumeration(init, e, v, at, out) : nullptr;
+    }
+
+    // The clauses of an initializer list in order; an aggregate without braces of its own takes as many as it
+    // has members ([dcl.init.aggr]/15).
+    struct Clauses {
+        const Node* list = nullptr;
+        std::size_t next = 0;
+
+        const Node* front() const { return list && next < list->children.size() ? list->children[next].get() : nullptr; }
+    };
+
+    static bool is_list(const Node* n) { return n && (n->kind == NodeKind::InitList || n->kind == NodeKind::ArgList || n->kind == NodeKind::ParenExpr); }
+
+    NodePtr value_of_array(Clauses& from, const Node& type, const NamedClass& cls, const View& v, const Node& at, std::vector<Part>& out) const {
+        const Node* const bound = type.children.size() > 1 ? type.children[1].get() : nullptr;
+        const auto size = bound ? number_of(*bound, {&cls.in, View::Away}) : std::nullopt;
+        if (!size || !size->kind || size->integer < 1 || size->integer > 1024 || !type.children[0]) return nullptr;
+        const auto n = static_cast<std::size_t>(size->integer);
+        const Node* string = from.front();
+        if (string && string->kind == NodeKind::InitList && string->children.size() == 1) string = string->children[0].get();
+        out.push_back({'{'});
+        if (string && string->kind == NodeKind::StringLit && string->ud_suffix.empty() && integer_kind(*type.children[0])
+            && st_.target_info().int_rep(ast_literals::character_kind(*string)).size == 1) {
+            ++from.next;
+            for (std::size_t i = 0; i < n; ++i) {
+                const std::int64_t c = i < string->text.size() ? static_cast<unsigned char>(string->text[i]) : 0;
+                const auto x = converted(Number{target::IntKind::Int, c}, *integer_kind(*type.children[0]));
+                if (!x) return nullptr;
+                out.push_back({'i', "=" + std::to_string(x->integer), x->integer, static_cast<double>(x->integer)});
+            }
+            out.push_back({')'});
+            return deep_copy(*string);
+        }
+        Clauses own{from.front()};
+        const bool braces = own.list && own.list->kind == NodeKind::InitList;
+        if (braces) ++from.next;
+        if (braces && own.list->children.size() > n) return nullptr;
+        Clauses& clauses = braces ? own : from;
+        auto list = make_node(NodeKind::InitList, at);
+        for (std::size_t i = 0; i < n; ++i) {
+            NodePtr value = value_of_member(clauses, {{}, type.children[0].get()}, cls, v, at, out);
+            if (!value) return nullptr;
+            list->children.push_back(std::move(value));
+        }
+        out.push_back({')'});
+        return list;
+    }
+
+    // `m`: a member of `cls`, or an element of one that is an array. Takes the clause for it, or for its parts.
+    NodePtr value_of_member(Clauses& from, const Member& m, const NamedClass& cls, const View& v, const Node& at, std::vector<Part>& out) const {
+        const target::TargetInfo& ti = st_.target_info();
+        const Node* type = m.type;
+        while (type && type->kind == NodeKind::QualifiedType && !type->children.empty()) type = type->children[0].get();
+        if (from.front() && from.front()->kind == NodeKind::DesignatedInit) return nullptr;
+        if (type && type->kind == NodeKind::ArrayType) return value_of_array(from, *type, cls, v, at, out);
+        const bool named = type && (type->kind == NodeKind::NameRef || type->kind == NodeKind::QualifiedName);
+        const NamedClass* const inner = named || (type && type->kind == NodeKind::TemplateId) ? class_named(*type, cls.in) : nullptr;
+        const Node* const args = type ? arguments_of(*type) : nullptr;
+        if (inner && inner->constructors.empty() && known_members(*inner, args)) {
+            if (!from.front() || from.front()->kind == NodeKind::InitList || names_object_of(*from.front(), *inner, v))
+                return value_of_members(from.list ? from.list->children.size() > from.next ? from.list->children[from.next++].get() : nullptr : nullptr, *inner, args, v, at, out);
+            return value_of_each(from, *inner, args, v, at, out);
+        }
+        const Node* n = from.front();
+        if (n) ++from.next;
+        while (n && n->kind == NodeKind::ParenExpr && n->children.size() == 1) n = n->children[0].get();
+        const Enumeration* const e = named ? enumeration_named(*type, view_of(cls)) : nullptr;
+        const auto kind = type ? integer_kind(*type) : std::nullopt;
+        const auto real = type && type->kind == NodeKind::BuiltinType ? semantics::float_kind_of(*type, ti) : std::nullopt;
+        const bool pointer = type && type->kind == NodeKind::PointerType;
+        if (!e && !kind && !real && !pointer) return value_of_any(n, v, at, out);
+        if (n && n->kind == NodeKind::CallExpr && type && names_type(*n, *type)) n = n->children[1].get();
+        if (is_list(n) && n->children.size() < 2) n = n->children.empty() ? nullptr : n->children[0].get();
+        if (e) return value_of_enumeration(n, *e, v, at, out);
+        if (pointer) {
+            if (n && n->kind != NodeKind::NullPtrLit && !(n->kind == NodeKind::IntegerLit && n->int_value == 0)) return address_of(*n, v, at, out);
+            out.push_back({'p'});
+            return make_node(NodeKind::NullPtrLit, at);
+        }
+        const auto given = n ? number_of(*n, v) : std::optional<Number>(Number{target::IntKind::Int});
+        if (!given) return nullptr;
+        if (kind) {
+            const auto x = converted(*given, *kind);
+            const std::int64_t bits = m.bits - (semantics::int_is_signed(*kind, ti) ? 1 : 0);
+            if (!x || (m.bits && (x->integer < 0 || (bits < 63 && x->integer >> bits != 0)))) return nullptr;
+            out.push_back({'i', "=" + std::to_string(x->integer), x->integer, static_cast<double>(x->integer)});
+            return literal(*x, at);
+        }
+        if (*real != target::FloatKind::Float && *real != target::FloatKind::Double) return nullptr;
+        Number x{{}, 0, given->kind ? static_cast<double>(given->integer) : given->real};
+        if (*real == target::FloatKind::Float) x.real = static_cast<double>(static_cast<float>(x.real));
+        std::int64_t bits = 0;
+        std::memcpy(&bits, &x.real, sizeof bits);
+        out.push_back({'f', "=" + std::to_string(bits), 0, x.real});
+        return literal(x, at);
+    }
+
+    static NodePtr designated(std::string_view name, NodePtr value, const Node& at) {
+        auto d = make_node(NodeKind::DesignatedInit, at);
+        d->children.push_back(make_node(NodeKind::NameRef, at));
+        d->children[0]->text = name;
+        d->children.push_back(std::move(value));
+        return d;
+    }
+
+    // `P{1, 2}` and the name of a constant for a `P`: goes on to the initializer.
+    bool names_object_of(const Node& n, const NamedClass& cls, const View& v) const {
+        if (n.kind == NodeKind::CallExpr) return n.children.size() == 2 && n.children[0] && n.children[1] && class_named(*n.children[0], *v.in) == &cls;
+        const Declared* const d = constant_named(n, v);
+        return d && d->constant && d->decl->children[0] && class_named(*d->decl->children[0], *view_of(*d).in) == &cls;
+    }
+
+    NodePtr value_of_members(const Node* n, const NamedClass& cls, const Node* args, View v, const Node& at, std::vector<Part>& out) const {
+        for (unsigned steps = 0; n && steps < 16; ++steps) {
+            const Node* const only = n->kind == NodeKind::InitList && n->children.size() == 1 ? n->children[0].get() : n;
+            if (!only || !names_object_of(*only, cls, v)) break;
+            n = only->kind == NodeKind::CallExpr ? only->children[1].get() : initializer_named(*only, v);
+        }
+        if (n && !is_list(n)) return nullptr;
+        Clauses clauses{n};
+        NodePtr value = value_of_each(clauses, cls, args, v, at, out);
+        return value && !clauses.front() ? std::move(value) : nullptr;
+    }
+
+    // A copy of `n` with the values of the parameters of a constructor in place of their names.
+    static NodePtr with_values(const Node& n, const std::vector<std::pair<std::string_view, NodePtr>>& values) {
+        if (n.kind == NodeKind::NameRef)
+            for (const auto& v : values)
+                if (v.first == n.text) return deep_copy(*v.second);
+        NodePtr copy = deep_copy(n);
+        for (std::size_t i = n.kind == NodeKind::DesignatedInit ? 1 : 0; i < copy->children.size(); ++i)
+            if (copy->children[i]) copy->children[i] = with_values(*n.children[i], values);
+        return copy;
+    }
+
+    // Appends what the constructor for the arguments `list` gives the members. False when that takes more than
+    // its member initializers, or more than the number of the arguments to choose it.
+    bool value_of_constructor(const Node& list, const NamedClass& cls, const Node* args, const View& v, const Node& at, std::vector<Part>& out, unsigned depth) const {
+        if (!is_list(&list) || cls.lists || depth > 8) return false;
+        const Node* chosen = nullptr;
+        for (const Node* const c : cls.constructors) {
+            const auto params = std::find_if(c->children.begin(), c->children.end(), [](const NodePtr& p) { return p && p->kind == NodeKind::ParamList; });
+            if (params == c->children.end()) return false;
+            const auto& all = (*params)->children;
+            const auto optional = std::find_if(all.begin(), all.end(), [](const NodePtr& p) { return !p || p->kind != NodeKind::ParamDecl || p->is_pack || p->children.size() > 2; });
+            const Node* const first = all.size() == 1 && all[0] && !all[0]->children.empty() ? all[0]->children[0].get() : nullptr;
+            if (first && first->kind == NodeKind::ReferenceType && mentions(*first, cls.name)) continue;   // a copy of an object is no list of literals
+            if (list.children.size() > all.size() || list.children.size() < static_cast<std::size_t>(optional - all.begin())) continue;
+            if (chosen) return false;
+            chosen = c;
+        }
+        if (!chosen || chosen->kind != NodeKind::CtorDef) return false;
+        const Node* inits = nullptr;
+        std::vector<std::pair<std::string_view, NodePtr>> values;
+        for (const auto& c : chosen->children) {
+            if (c && c->kind == NodeKind::MemInitList) inits = c.get();
+            if (c && c->kind == NodeKind::Block && !c->children.empty()) return false;
+            for (std::size_t i = 0; c && c->kind == NodeKind::ParamList && i < c->children.size(); ++i) {
+                const Node* const p = c->children[i].get();
+                if (!p || p->kind != NodeKind::ParamDecl || p->is_pack || p->children.size() < 2 || !p->children[0] || !p->children[1]) return false;
+                const bool given = i < list.children.size();
+                auto own = make_node(NodeKind::InitList, at);
+                own->children.push_back(deep_copy(given ? *list.children[i] : *p->children[2]));
+                const Node* type = p->children[0].get();
+                if (type->kind == NodeKind::ReferenceType) type = type->children[0].get();
+                const NodePtr of_class = with_arguments(*type, cls, args);
+                Clauses clause{own.get()};
+                std::vector<Part> ignored;
+                NodePtr value = value_of_member(clause, {{}, of_class.get()}, cls, given ? v : view_of(cls), at, ignored);
+                if (!value) return false;
+                values.push_back({last_name_text(p->children[1].get()), std::move(value)});
+            }
+        }
+        const auto named = [&](std::string_view name) -> const Node* {
+            for (std::size_t i = 0; inits && i < inits->children.size(); ++i)
+                if (const Node* const m = inits->children[i].get(); m && m->children.size() == 2 && last_name_text(m->children[0].get()) == name) return m->children[1].get();
+            return nullptr;
+        };
+        if (const Node* const other = named(cls.name))
+            return value_of_constructor(*with_values(*other, values), cls, args, view_of(cls), at, out, depth + 1);
+        for (const Member& m : *cls.members) {
+            const NodePtr type = with_arguments(*m.type, cls, args);
+            const Node* const init = named(m.name);
+            if (!init && (!m.init || m.open)) return false;
+            const NodePtr given = init ? with_values(*init, values) : deep_copy(*m.init);
+            auto own = make_node(NodeKind::InitList, at);
+            if (init && given->kind != NodeKind::InitList) {
+                if (!is_list(given.get()) || given->children.size() > 1) return false;
+                for (auto& c : given->children) own->children.push_back(std::move(c));
+            } else {
+                own->children.push_back(deep_copy(*given));
+            }
+            Clauses clause{own.get()};
+            if (!value_of_member(clause, {m.name, type.get(), nullptr, false, m.bits}, cls, view_of(cls), at, out)) return false;
+        }
+        return true;
+    }
+
+    // A value for each member, that of its own initializer for one without ([dcl.init.aggr]/5).
+    NodePtr value_of_each(Clauses& from, const NamedClass& cls, const Node* args, const View& v, const Node& at, std::vector<Part>& out) const {
+        const bool by_name = from.front() && from.front()->kind == NodeKind::DesignatedInit;
+        auto list = make_node(NodeKind::InitList, at);
+        bool holes = false;
+        out.push_back({'{'});
+        for (const Member& m : *cls.members) {
+            const std::size_t before = out.size();
+            const NodePtr type = with_arguments(*m.type, cls, args);
+            const Member member{m.name, type.get(), m.init, m.open, m.bits};
+            NodePtr value;
+            const Node* const clause = from.front();
+            const bool given = clause && (!by_name || (clause->kind == NodeKind::DesignatedInit && last_name_text(clause->children[0].get()) == m.name));
+            if (given && by_name) {
+                Clauses named{clause, 1};
+                ++from.next;
+                value = value_of_member(named, member, cls, v, at, out);
+                if (named.next != 2) return nullptr;
+            } else if (given) {
+                value = value_of_member(from, member, cls, v, at, out);
+            } else if (!m.open) {
+                auto own = make_node(NodeKind::InitList, at);
+                if (m.init) own->children.push_back(deep_copy(*m.init));
+                Clauses init{own.get()};
+                value = value_of_member(init, member, cls, view_of(cls), at, out);
+            }
+            if (!value && given) return nullptr;
+            if (!value) {
+                out.resize(before);
+                out.push_back({'?'});
+                holes = true;
+            } else {
+                list->children.push_back(designated(m.name, std::move(value), at));
+            }
+        }
+        if (by_name && from.front()) return nullptr;   // not in the order of the members, or one that is not there
+        out.push_back({')'});
+        if (!holes)
+            for (auto& c : list->children) c = std::move(c->children[1]);
+        return list;
+    }
+
     // `"id"`, `{1, 2}`, `P{1, 2}`, `P(1, 2)` as an initializer of the class, null for anything else.
-    std::optional<Object> value_of(const Node& arg, const Node& type, const NamedClass& cls, const Path& in) const {
+    std::optional<Object> value_of(const Node& arg, const Node& type, const NamedClass& cls, const View& from) const {
+        const Path& in = *from.in;
         Object o{&type, &arg};
         if (arg.kind == NodeKind::CallExpr && arg.children.size() == 2 && arg.children[0] && arg.children[1]) {
             if (class_named(*arg.children[0], in) != &cls) return std::nullopt;
@@ -438,10 +1173,28 @@ private:
         }
         if (o.init->kind == NodeKind::ParenGroup && o.init->children.size() == 1) o.init = o.init->children[0].get();   // `S s(1, 2);`
         const bool list = o.init->kind == NodeKind::InitList || o.init->kind == NodeKind::ArgList || o.init->kind == NodeKind::ParenExpr;
-        const bool string = list && o.init->children.size() == 1 && o.init->children[0] && o.init->children[0]->kind == NodeKind::StringLit;
+        const bool known = known_members(cls, arguments_of(*o.type));
+        const bool string = list && !(known && cls.constructors.empty()) && o.init->children.size() == 1 && o.init->children[0] && o.init->children[0]->kind == NodeKind::StringLit;
         if (!list && o.init->kind != NodeKind::StringLit) return std::nullopt;
         if (o.type->kind == NodeKind::TemplateId ? o.type->children.size() < 2 || !add_parts(*o.type->children[1], o.parts) : o.type->kind == NodeKind::BuiltinType) return std::nullopt;
-        if (!add_parts(string ? *o.init->children[0] : *o.init, o.parts)) return std::nullopt;   // `FixedString("id")` is the value that "id" gives
+        o.listed = o.init->kind == NodeKind::InitList;
+        if (string || !list) {   // `FixedString("id")` is the value that "id" gives
+            if (!add_parts(string ? *o.init->children[0] : *o.init, o.parts)) return std::nullopt;
+            return o;
+        }
+        const std::size_t of_type = o.parts.size();
+        if (known && cls.constructors.empty()) o.made = value_of_members(o.init, cls, arguments_of(*o.type), from, arg, o.parts);
+        if (!o.made) {
+            o.parts.resize(of_type);
+            o.made = value_of_any(o.init, from, arg, o.parts);
+        }
+        if (!o.made) return std::nullopt;
+        if (known && !cls.constructors.empty()) {
+            std::vector<Part> given(o.parts.begin(), o.parts.begin() + static_cast<std::ptrdiff_t>(of_type));
+            given.push_back({'c'});
+            if (value_of_constructor(*o.init, cls, arguments_of(*o.type), from, arg, given, 0)) o.parts = std::move(given);
+        }
+        o.init = o.made.get();
         return o;
     }
 
@@ -457,17 +1210,25 @@ private:
             if (d && d->decl->kind == NodeKind::UsingDecl) d = meaning(*d->decl->children[0]);
             if (d && d->decl->kind == NodeKind::UsingDecl) d = nullptr;
             if (d ? d->decl->kind != NodeKind::VarDecl && d->decl->kind != NodeKind::ParamDecl : shared && classes_.count(last_name_text(&arg)) != 0) return nullptr;   // a type
-            const Node& type = d ? *d->decl->children[0] : arg;
+            const Node& declared = d ? *d->decl->children[0] : arg;
+            const bool deduced = d && param.type->kind == NodeKind::TemplateId && d->decl->children[0]->kind != NodeKind::TemplateId && d->decl->children[0]->kind != NodeKind::BuiltinType;
+            const Node& type = deduced ? *param.type : declared;
             if (type.kind == NodeKind::BuiltinType && type.keyword_id != KeywordId::Auto) return nullptr;
             if (d && d->constant) {
-                const Path& in = d->local ? here_ : d->in;
-                if (type.kind == NodeKind::BuiltinType || ((!d->local || !hidden(type)) && class_named(type, in) == &cls))
-                    value = value_of(*d->decl->children[2], type, cls, in);
+                const View from = view_of(*d);
+                if (type.kind == NodeKind::BuiltinType || ((!d->local || !hidden(declared)) && class_named(declared, *from.in) == &cls))
+                    value = value_of(*d->decl->children[2], type, cls, from);
             }
             if (declaring_ && spelled_.count(&cls) && (d || !shared)) refuse(arg, cls);
             if (!value) unclear_.emplace(&cls, arg.start_loc);   // is known by its name only
         } else if (arg.kind != NodeKind::CallExpr || !hidden(*arg.children[0])) {
-            value = value_of(arg, *param.type, cls, here_);
+            value = value_of(arg, *param.type, cls, {&here_, View::Here});
+        }
+        if (!value && !shared && !cls.constructors.empty() && is_number(arg)) {
+            auto list = make_node(NodeKind::ArgList, arg);
+            list->children.push_back(deep_copy(arg));
+            value = value_of(*kept_.emplace_back(std::move(list)), *param.type, cls, {&here_, View::Here});
+            if (value && std::none_of(value->parts.begin(), value->parts.end(), [](const Part& p) { return p.what == 'c'; })) value.reset();
         }
         // `3` for a class with a constructor from it, and `Size{N, 1}` in a template. Beside them no other argument is clear.
         if (!value && (is_value(arg, param, shared) ? depends(arg) : !shared && is_number(arg))) {
@@ -498,7 +1259,7 @@ private:
         if (arg.kind == NodeKind::LambdaExpr) return object_of_closure(arg, *param.type);
         const Node* type = param.type;
         const Node* init = &arg;
-        const Path* in = &here_;
+        View from{&here_, View::Here};
         if (arg.kind == NodeKind::NameRef || arg.kind == NodeKind::QualifiedName) {
             const Declared* d = meaning(arg);
             if (d && d->decl->kind == NodeKind::UsingDecl) d = meaning(*d->decl->children[0]);
@@ -506,13 +1267,13 @@ private:
             type = d->decl->children[0].get();
             init = d->decl->children[2].get();
             if (d->local && hidden(*type)) return nullptr;
-            if (!d->local) in = &d->in;
+            from = view_of(*d);
         }
         const Node* const names = type->kind != NodeKind::BuiltinType ? type
             : type->keyword_id == KeywordId::Auto && init->kind == NodeKind::CallExpr ? init->children[0].get() : nullptr;
         if (!names || (init == &arg && hidden(*names))) return nullptr;
-        const NamedClass* const cls = class_named(*names, *in);
-        const std::optional<Object> value = cls && !unclear_.count(cls) ? value_of(*init, *type, *cls, *in) : std::nullopt;
+        const NamedClass* const cls = class_named(*names, *from.in);
+        const std::optional<Object> value = cls && !unclear_.count(cls) ? value_of(*init, *type, *cls, from) : std::nullopt;
         if (!value) return nullptr;
         for (const Object& o : objects_[cls])
             if (same_value(o, *value, cls->lists) == Same::Unclear) return nullptr;
@@ -574,7 +1335,7 @@ private:
         const Node& init = *object.init;
         NodePtr value = init.kind == NodeKind::ArgList ? nullptr : deep_copy(init);
         if (!value && init.children.empty()) value = make_node(NodeKind::InitList, at);
-        if (!value && init.children.size() == 1) {
+        if (!value && init.children.size() == 1 && init.children[0]->kind == NodeKind::StringLit) {
             value = make_node(NodeKind::ParenExpr, at);
             value->children.push_back(deep_copy(*init.children[0]));
         }

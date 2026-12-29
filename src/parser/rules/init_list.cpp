@@ -81,6 +81,8 @@ public:
             if (prev && prev->kind == NodeKind::TokenPunct
                 && is_assign_punct(prev->punct_id)) ok = true;
             else if (is_punct(prev, PunctuatorId::Comma)) ok = true;
+            // `f<{1, 2}>()`: no operand of `<` begins with a brace.
+            else if (is_punct(prev, PunctuatorId::Less)) ok = true;
             // [stmt.return.coroutine]/1 — `co_return` takes an
             // expr-or-braced-init-list exactly as `return` does, and
             // [expr.yield]/1 — so does `co_yield` (#2436).
