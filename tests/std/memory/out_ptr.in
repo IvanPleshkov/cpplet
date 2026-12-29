@@ -1,0 +1,45 @@
+// [smartptr.adapt]: a smart pointer where a function of C wants the address of a pointer.
+#include <cstdlib>
+#include <memory>
+int freed = 0;
+struct Thing { int v; };
+int make_thing(Thing** out, int v) {
+    if (v < 0) { *out = nullptr; return -1; }
+    *out = new Thing{v};
+    return 0;
+}
+int make_void(void** out, int v) { *out = new Thing{v}; return 0; }
+int remake(Thing** io) { int v = (*io)->v; delete *io; *io = new Thing{v + 1}; return 0; }
+struct Del { using pointer = Thing*; void operator()(Thing* p) const { ++freed; delete p; } };
+int main() {
+    std::unique_ptr<Thing, Del> u;
+    int r = make_thing(std::out_ptr(u), 5);   // the pointer is handed over at the end of the full expression
+    if (r != 0 || u->v != 5 || freed != 0) return 50;
+    r = make_thing(std::out_ptr(u), 6);
+    if (r != 0 || u->v != 6 || freed != 1) return 51;
+    r = make_thing(std::out_ptr(u), -1);
+    if (r != -1 || u || freed != 2) return 52;
+    make_void(std::out_ptr(u), 7);
+    if (u->v != 7) return 53;
+    remake(std::inout_ptr(u));
+    if (u->v != 8 || freed != 2) return 54;
+    std::shared_ptr<Thing> s;
+    make_thing(std::out_ptr(s, Del()), 9);
+    if (s->v != 9 || s.use_count() != 1) return 55;
+    s.reset();
+    if (freed != 3) return 56;
+    Thing* raw = nullptr;
+    make_thing(std::out_ptr(raw), 11);
+    remake(std::inout_ptr(raw));
+    if (raw->v != 12) return 57;
+    delete raw;
+    // The deleter of the argument is the one of the pointer from then on.
+    std::unique_ptr<int, void (*)(int*)> f(nullptr, [](int* p) { ++freed; std::free(p); });
+    [](void** p) { *p = std::malloc(sizeof(int)); *static_cast<int*>(*p) = 13; }(std::out_ptr<void*>(f, [](int* p) { freed += 10; std::free(p); }));
+    if (*f != 13) return 58;
+    f.reset();
+    if (freed != 13) return 59;
+    static_assert(std::is_same_v<decltype(std::out_ptr(u)), std::out_ptr_t<std::unique_ptr<Thing, Del>, Thing*>>);
+    static_assert(std::is_same_v<decltype(std::inout_ptr<void*>(u)), std::inout_ptr_t<std::unique_ptr<Thing, Del>, void*>>);
+    return 42;
+}

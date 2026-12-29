@@ -1,0 +1,19 @@
+// [obj.lifetime]: the bytes of a buffer read as an object, as they are.
+#include <cstring>
+#include <memory>
+struct Point { int x, y; };
+int main() {
+    alignas(Point) unsigned char bytes[2 * sizeof(Point)];
+    const Point given[2] = {{1, 2}, {3, 4}};
+    std::memcpy(bytes, given, sizeof bytes);
+    Point* p = std::start_lifetime_as<Point>(bytes);
+    if (p->x != 1 || p->y != 2) return 50;
+    p->x = 10;
+    const unsigned char* c = bytes;
+    const Point* q = std::start_lifetime_as_array<Point>(c, 2);
+    if (q[0].x != 10 || q[1].x != 3 || q[1].y != 4) return 51;
+    static_assert(std::is_same_v<decltype(std::start_lifetime_as<int>(c)), const int*>);
+    static_assert(std::is_same_v<decltype(std::start_lifetime_as_array<int>(static_cast<volatile void*>(bytes), 1)), volatile int*>);
+    static_assert(noexcept(std::start_lifetime_as<int>(bytes)));
+    return 42;
+}

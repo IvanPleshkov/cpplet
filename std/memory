@@ -882,15 +882,16 @@ template<class T> [[deprecated]] bool atomic_compare_exchange_weak(shared_ptr<T>
 template<size_t N, class T> constexpr T* assume_aligned(T* ptr) { return ptr; }
 
 // https://en.cppreference.com/w/cpp/memory/start_lifetime_as
-template<class T> T* start_lifetime_as(void* p) noexcept { throw 0; }
-template<class T> const T* start_lifetime_as(const void* p) noexcept { throw 0; }
-template<class T> volatile T* start_lifetime_as(volatile void* p) noexcept { throw 0; }
-template<class T> const volatile T* start_lifetime_as(const volatile void* p) noexcept { throw 0; }
+// The bytes are an object of the type from here on; nothing is done to them.
+template<class T> T* start_lifetime_as(void* p) noexcept { return static_cast<T*>(p); }
+template<class T> const T* start_lifetime_as(const void* p) noexcept { return static_cast<const T*>(p); }
+template<class T> volatile T* start_lifetime_as(volatile void* p) noexcept { return static_cast<volatile T*>(p); }
+template<class T> const volatile T* start_lifetime_as(const volatile void* p) noexcept { return static_cast<const volatile T*>(p); }
 // https://en.cppreference.com/w/cpp/memory/start_lifetime_as_array
-template<class T> T* start_lifetime_as_array(void* p, size_t n) noexcept { throw 0; }
-template<class T> const T* start_lifetime_as_array(const void* p, size_t n) noexcept { throw 0; }
-template<class T> volatile T* start_lifetime_as_array(volatile void* p, size_t n) noexcept { throw 0; }
-template<class T> const volatile T* start_lifetime_as_array(const volatile void* p, size_t n) noexcept { throw 0; }
+template<class T> T* start_lifetime_as_array(void* p, size_t) noexcept { return static_cast<T*>(p); }
+template<class T> const T* start_lifetime_as_array(const void* p, size_t) noexcept { return static_cast<const T*>(p); }
+template<class T> volatile T* start_lifetime_as_array(volatile void* p, size_t) noexcept { return static_cast<volatile T*>(p); }
+template<class T> const volatile T* start_lifetime_as_array(const volatile void* p, size_t) noexcept { return static_cast<const volatile T*>(p); }
 template<class T> constexpr T* launder(T* p) noexcept;
 
 template<class T, class... Args> constexpr T* construct_at(T* p, Args&&... args);
@@ -901,40 +902,79 @@ template<class T> struct atomic;
 template<class T> struct atomic<shared_ptr<T>>;
 template<class T> struct atomic<weak_ptr<T>>;
 
+// [out.ptr.t], [inout.ptr.t]: a place for the pointer that a function of C gives; the destructor hands it over.
+template<class Smart, class Or = void> struct __pointer_of { using type = Or; };
+template<class T, class Or> struct __pointer_of<T*, Or> { using type = T*; };
+template<class Smart, class Or> requires requires { typename Smart::pointer; }
+struct __pointer_of<Smart, Or> { using type = typename Smart::pointer; };
+template<class Smart, class Or> requires requires { typename Smart::element_type; } && (!requires { typename Smart::pointer; })
+struct __pointer_of<Smart, Or> { using type = typename Smart::element_type*; };
+// The arguments for `reset` (<tuple> is not included for them).
+template<class... Args> struct __kept_args {
+    template<class Smart, class P, class... As> static void __give(Smart& s, P p, As&&... as) {
+        if constexpr (requires { s.reset(p, static_cast<As&&>(as)...); }) s.reset(p, static_cast<As&&>(as)...);
+        else s = Smart(p, static_cast<As&&>(as)...);
+    }
+};
+template<class A, class... Rest> struct __kept_args<A, Rest...> {
+    A first_;
+    __kept_args<Rest...> rest_;
+    explicit __kept_args(A a, Rest... rest) : first_(static_cast<A&&>(a)), rest_(static_cast<Rest&&>(rest)...) {}
+    template<class Smart, class P, class... As> void __give(Smart& s, P p, As&&... as) {
+        rest_.__give(s, p, static_cast<As&&>(as)..., static_cast<A&&>(first_));
+    }
+};
+template<class Smart, class Pointer, class... Args>
+class __out_ptr_base {
+    static_assert(sizeof...(Args) > 0 || !requires(Smart s) { s.use_count(); }, "out_ptr of a shared_ptr needs a deleter");
+    __kept_args<Args...> args_;
+protected:
+    Smart& smart_;
+    Pointer p_ = Pointer();
+    explicit __out_ptr_base(Smart& s, Args... args) : args_(static_cast<Args&&>(args)...), smart_(s) {}
+    __out_ptr_base(const __out_ptr_base&) = delete;
+    void __give() { if (is_pointer_v<Smart> || p_) args_.__give(smart_, static_cast<typename __pointer_of<Smart, Pointer>::type>(p_)); }
+public:
+    operator Pointer*() const noexcept { return __builtin_addressof(const_cast<Pointer&>(p_)); }
+    operator void**() const noexcept requires (!is_same_v<Pointer, void*>) {
+        static_assert(is_pointer_v<Pointer>);
+        return reinterpret_cast<void**>(static_cast<Pointer*>(*this));
+    }
+};
 // https://en.cppreference.com/w/cpp/memory/out_ptr_t
 template<class Smart, class Pointer, class... Args>
-class out_ptr_t {
-    Smart* smart_;
-    tuple<Args...> args_;
-    Pointer p_{};
+class out_ptr_t : public __out_ptr_base<Smart, Pointer, Args...> {
 public:
-    explicit out_ptr_t(Smart& s, Args... args) : smart_(__builtin_addressof(s)), args_(static_cast<Args&&>(args)...) {}
-    out_ptr_t(const out_ptr_t&) = delete;
-    ~out_ptr_t() { throw 0; }
-    operator Pointer*() const noexcept { return const_cast<Pointer*>(&p_); }
-    operator void**() const noexcept { return reinterpret_cast<void**>(const_cast<Pointer*>(&p_)); }
+    explicit out_ptr_t(Smart& s, Args... args) : __out_ptr_base<Smart, Pointer, Args...>(s, static_cast<Args&&>(args)...) {
+        if constexpr (requires { s.reset(); }) s.reset();
+        else s = Smart();
+    }
+    ~out_ptr_t() { this->__give(); }
 };
-
 // https://en.cppreference.com/w/cpp/memory/inout_ptr_t
 template<class Smart, class Pointer, class... Args>
-class inout_ptr_t {
-    Smart* smart_;
-    tuple<Args...> args_;
-    Pointer p_{};
+class inout_ptr_t : public __out_ptr_base<Smart, Pointer, Args...> {
+    static_assert(is_pointer_v<Smart> || requires(Smart s) { s.release(); }, "inout_ptr needs a pointer that can be released");
 public:
-    explicit inout_ptr_t(Smart& s, Args... args) : smart_(__builtin_addressof(s)), args_(static_cast<Args&&>(args)...) {}
-    inout_ptr_t(const inout_ptr_t&) = delete;
-    ~inout_ptr_t() { throw 0; }
-    operator Pointer*() const noexcept { return const_cast<Pointer*>(&p_); }
-    operator void**() const noexcept { return reinterpret_cast<void**>(const_cast<Pointer*>(&p_)); }
+    explicit inout_ptr_t(Smart& s, Args... args) : __out_ptr_base<Smart, Pointer, Args...>(s, static_cast<Args&&>(args)...) {
+        if constexpr (is_pointer_v<Smart>) this->p_ = s;
+        else this->p_ = s.get();
+    }
+    ~inout_ptr_t() {
+        if constexpr (!is_pointer_v<Smart>) this->smart_.release();
+        this->__give();
+    }
 };
-
 // https://en.cppreference.com/w/cpp/memory/out_ptr
 template<class Pointer = void, class Smart, class... Args>
-auto out_ptr(Smart& s, Args&&... args) { throw 0; }
+auto out_ptr(Smart& s, Args&&... args) {
+    return out_ptr_t<Smart, conditional_t<is_void_v<Pointer>, typename __pointer_of<Smart>::type, Pointer>, Args&&...>(s, static_cast<Args&&>(args)...);
+}
 // https://en.cppreference.com/w/cpp/memory/inout_ptr
 template<class Pointer = void, class Smart, class... Args>
-auto inout_ptr(Smart& s, Args&&... args) { throw 0; }
+auto inout_ptr(Smart& s, Args&&... args) {
+    return inout_ptr_t<Smart, conditional_t<is_void_v<Pointer>, typename __pointer_of<Smart>::type, Pointer>, Args&&...>(s, static_cast<Args&&>(args)...);
+}
 
 #ifdef CPPLET26
 // https://en.cppreference.com/w/cpp/memory/indirect
