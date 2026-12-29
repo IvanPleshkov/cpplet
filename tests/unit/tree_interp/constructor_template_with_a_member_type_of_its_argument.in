@@ -1,0 +1,53 @@
+// `template <class R> S(R& r, typename R::value_type e)`: the second argument deduces nothing, and must convert to the
+// type that the first one gives. It was not asked, and `S(string, string_view)` called `S(R&&, char)`, silently, where
+// the plain constructor needs a conversion for the first argument. That is how std::ranges::split_view divided a string
+// by a string_view.
+struct Text { using value_type = char; int size = 5; };
+struct Ref { Text* t; Ref(Text& x) : t(&x) {} };
+struct Pattern { int n; };
+
+template <class T> struct bare { using type = T; };
+template <class T> struct bare<T&> { using type = T; };
+template <class T> struct bare<const T> { using type = T; };
+template <class R> using value_t = typename bare<R>::type::value_type;
+
+struct Direct {
+    int k;
+    Direct(Ref, Pattern p) : k(p.n) {}
+    template <class R> Direct(R&, typename R::value_type) : k(1) {}
+};
+struct Forwarding {
+    int k;
+    Forwarding(Ref, Pattern p) : k(p.n) {}
+    template <class R> Forwarding(R&&, value_t<R>) : k(1) {}
+};
+template <class V, class P> struct Split {
+    V base;
+    P pattern;
+    bool made = false;
+    explicit Split(V v, P p) : base(v), pattern(p) {}
+    template <class R> requires (sizeof(R) != 1) explicit Split(R&& r, value_t<R> e) : base(r), pattern{e}, made(true) {}
+};
+struct Number {
+    int k;
+    Number(Ref, int*) : k(2) {}
+    template <class R> Number(R&, typename R::value_type) : k(1) {}
+};
+
+int main() {
+    Text t;
+    Direct a(t, Pattern{2}), b(t, 'c');
+    if (a.k != 2 || b.k != 1) return 50;
+    if (Direct(t, Pattern{3}).k != 3) return 51;
+    Direct* c = new Direct(t, Pattern{4});
+    if (c->k != 4) return 52;
+    delete c;
+    Forwarding d(t, Pattern{2}), e(t, 'c'), f(t, 65);
+    if (d.k != 2 || e.k != 1 || f.k != 1) return 53;
+    Split<Ref, Pattern> g(t, Pattern{7}), h(t, 'c');
+    if (g.made || g.pattern.n != 7 || g.base.t != &t) return 54;
+    if (!h.made || h.pattern.n != 'c') return 55;
+    int i = 0;
+    if (Number(t, &i).k != 2 || Number(t, i).k != 1 || Number(t, 2.5).k != 1) return 56;
+    return 42;
+}

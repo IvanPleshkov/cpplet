@@ -5943,6 +5943,11 @@ Function* Lowerer::try_instantiate_own_ctor_template(
                                            st_, enclosing_scope)) {
             return nullptr;
         }
+        if (const ::Declaration* const decl = ctor_template_decl(&member)) {
+            std::vector<const Node*> given;
+            for (const auto& c : synth_args.children) given.push_back(c.get());
+            if (ctor_template_member_type_refuses(*decl, given, st_, enclosing_scope, &reg_)) return nullptr;
+        }
         // A braced argument deduces nothing. One that does not convert to the parameter the other
         // arguments deduced leaves the template not viable ([over.ics.list]): `V({}, tm)` of
         // `template<class T> V(T, T)`, where `Tm` has no default constructor.

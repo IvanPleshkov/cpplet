@@ -281,6 +281,11 @@ void maybe_instantiate_template_ctor(SymbolTable& st,
         }
         // #1201 — a request root: only ask for what can be filed.
         if (request_key_is_dependent(mapping, pack_mapping)) return;
+        const Declaration* declared = nullptr;
+        if (const Scope* const of_class = cls_decl->introduced_scope)
+            for (const auto& entry : of_class->by_name)
+                for (const Declaration* d : entry.second) if (d && d->template_decl_node == member.get()) declared = d;
+        if (declared && ctor_template_member_type_refuses(*declared, args, st, scope, &registry)) continue;
         // The classes its requires-expressions name through `G<T>::` must be
         // there when the lowering ranks the constructors.
         if (const Node* head = template_head_constraint(*member); head && holds_requires_or_fold(*head))

@@ -3228,6 +3228,25 @@ const Declaration* pick_ctor_template(
     return pick.template_decl;
 }
 
+bool ctor_template_member_type_refuses(const Declaration& d, const std::vector<const Node*>& args, SymbolTable& st,
+                                       const Scope* scope, const InstanceRegistry* registry) {
+    const auto member_type = [](const Node* t) {
+        t = t ? ast_helpers::peel_cv(t) : nullptr;
+        if (!t || !tree_has_dependent_name_ref(*t)) return false;
+        if (t->kind == NodeKind::QualifiedName) return true;
+        const Node* const head = t->kind == NodeKind::TemplateId && !t->children.empty() ? t->children[0].get() : nullptr;
+        return head && head->resolved_decl && head->resolved_decl->ast_node
+            && head->resolved_decl->ast_node->kind == NodeKind::UsingAliasDecl;
+    };
+    bool asked = false;
+    for (std::size_t i = 0; i < args.size() && !asked; ++i) asked = member_type(ctor_param_type_at(d, i));
+    if (!asked || std::any_of(args.begin(), args.end(), [&](const Node* a) {
+            return !a || a->kind == NodeKind::InitList || !infer_type(*a, st, scope, registry); })) return false;
+    PickProbe probe;
+    (void)pick_best({&d}, args, st, scope, /*explicit_template_args=*/nullptr, registry, &probe);
+    return probe.arity_matches != 0 && probe.viable == 0 && !probe.undecided && !probe.constraint_undecided;
+}
+
 namespace overload_internal {
 
 PickResult best_constructor(

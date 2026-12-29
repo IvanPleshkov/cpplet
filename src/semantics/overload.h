@@ -294,6 +294,11 @@ const Declaration* pick_ctor_template(
     SymbolTable& st,
     const Scope* scope,
     const InstanceRegistry* registry);
+// Is an argument no initializer of the parameter of the constructor template `d` whose type is a member of a type they
+// deduce, `S(R& r, typename R::value_type e)`? False: it is one, there is no such parameter, or that is not known.
+bool ctor_template_member_type_refuses(const Declaration& d, const std::vector<const Node*>& args, SymbolTable& st,
+                                       const Scope* scope, const InstanceRegistry* registry);
+
 
 // The constructor TEMPLATE that is the best function among ALL constructors
 // of `cls` for `args` ([over.match.best]), or null: a plain constructor
