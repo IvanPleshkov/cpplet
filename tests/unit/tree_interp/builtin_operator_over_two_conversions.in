@@ -1,0 +1,58 @@
+// #3453 — [over.built]: an operand of class type with two conversion
+// functions takes part in the overload resolution among the built-in
+// operators. The candidates whose operands the OTHER operand does not
+// allow (`int* * long`) are no candidates, and `r[a]` needs the integral
+// one alone. Each was refused as ambiguous.
+int arr[9];
+struct PtrAndInt {
+    operator int*() const { return arr; }
+    operator int() const { return 7; }
+};
+struct IntAndLong {
+    int v;
+    operator int() const { return v; }
+    operator long() const { return v; }
+};
+struct CharAndNull {
+    operator char() const { return 'a'; }
+    operator decltype(nullptr)() const { return nullptr; }
+};
+struct BoolAndPtr {
+    operator bool() const { return false; }
+    operator const int*() const { return arr + 2; }
+};
+enum class Scoped { one = 1 };
+struct IntAndScoped {
+    operator int() const { return 3; }
+    operator Scoped() const { return Scoped::one; }
+};
+template <class A, class B> constexpr bool can_multiply = requires(A a, B b) { a * b; };
+template <class A, class B> constexpr bool can_subtract = requires(A a, B b) { a - b; };
+template <class A, class B> constexpr bool can_index = requires(A a, B b) { a[b]; };
+
+int main() {
+    PtrAndInt a;
+    if (a * 1L != 7) return 50;
+    if ((a % 4) != 3) return 51;
+    if ((a & 5) != 5) return 52;
+    if ((a << 1) != 14) return 53;
+    if (~a != ~7) return 54;
+    IntAndLong n{2};
+    int r[3] = {1, 2, 42};
+    if (r[n] != 42) return 55;
+    if (&n[r] != r + 2) return 56;
+    CharAndNull c;
+    if (c + 1 != 'a' + 1) return 57;
+    if (-c != -'a') return 58;
+    BoolAndPtr b;
+    if (*b != 0 || &*b != arr + 2) return 59;
+    IntAndScoped s;
+    if (s + 1 != 4 || s * s != 9) return 60;
+    if (!can_multiply<PtrAndInt, long>) return 61;
+    if (can_multiply<int*, PtrAndInt>) return 62;
+    if (can_subtract<int, int*>) return 63;
+    if (!can_index<int*, IntAndLong>) return 64;
+    // Two that suit equally well stay ambiguous.
+    if (can_multiply<IntAndLong, double>) return 65;
+    return 42;
+}

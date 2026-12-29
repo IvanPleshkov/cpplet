@@ -273,7 +273,20 @@ void Lowerer::report_invalid_base_conversion(const Node& site, const Class& from
 
 bool Lowerer::report_tied_builtin_operand(const Class& cls, const TypePtr& other, BinOp op, const Node& operand,
                                           const Node& at) {
-    if (constexpr_if_depth_ != 0 || !other || !is_arithmetic_kind(other) || source_is_volatile(operand)) return false;
+    if (constexpr_if_depth_ != 0 || !other || source_is_volatile(operand)) return false;
+    if (other->kind == TypeKind::Pointer || other->kind == TypeKind::Array) {
+        // `p - a` of a class that converts to a number and to a pointer. Where all functions are explicit, that is the error.
+        const std::vector<Function*> functions = callable_select::conversion_functions_in_hierarchy(&cls);
+        if (std::none_of(functions.begin(), functions.end(), [](const Function* f) { return f && !f->is_explicit; }))
+            return false;
+        bool waits = false;
+        if (!operands_provably_refused(at, st_, current_scope_, nullptr, nullptr, waits) || waits) return false;
+        if (deleted_call_reported_.insert(NodeKey{&at}).second)
+            report_lowering_error(diag_loc(at), "use of a built-in operator with a pointer and '" + std::string(cls.name)
+                + "' is ambiguous, or no candidate takes the two");
+        return true;
+    }
+    if (!is_arithmetic_kind(other)) return false;
     const bool integral = op == BinOp::Mod || op == BinOp::BitShl || op == BinOp::BitShr || op == BinOp::BitAnd
         || op == BinOp::BitOr || op == BinOp::BitXor;
     const bool is_const = ast_receiver_is_const(operand);
@@ -286,7 +299,7 @@ bool Lowerer::report_tied_builtin_operand(const Class& cls, const TypePtr& other
             return false;
         found_const = f->is_const_method;
         const TypePtr to = builtin_operand_target(f->return_type);
-        if (!to || !is_arithmetic_kind(to) || to->enum_of || (integral && to->kind == TypeKind::Float)) continue;
+        if (!to || !is_arithmetic_kind(to) || to->enum_of || to->member_of || (integral && to->kind == TypeKind::Float)) continue;
         // g++ takes `operator int` beside `operator char`, clang++ refuses the two.
         const auto promoted = to->kind == TypeKind::Float ? std::nullopt : promoted_int_kind_of(module_->target.info, to);
         if (to->kind != TypeKind::Float && (to->kind != TypeKind::Int || promoted != to->int_.kind)) continue;
@@ -2363,7 +2376,9 @@ IrNodePtr Lowerer::lower_binary_operands(const Node& n) {
                 && (is_arithmetic_kind(lt) || moves_pointer)) {
                 const TypePtr wanted = moves_pointer
                     ? module_->types.int_t(module_->target.info.ptrdiff_type) : lt;
-                TypePtr via = !moves_pointer
+                std::array<TypePtr, 2> chosen{};
+                class_operands_convert_for_builtin(n, &chosen);
+                TypePtr via = chosen[1] ? chosen[1] : !moves_pointer
                         && report_tied_builtin_operand(*rt->class_def, lt, compound_op, *n.children[1], n)
                     ? TypePtr{} : pick_builtin_operand_conversion(
                     rt->class_def, wanted, /*allow_explicit=*/false, nullptr,
@@ -3203,14 +3218,21 @@ IrNodePtr Lowerer::class_operand_for_builtin(IrNodePtr operand, const Node& sour
     return operand;
 }
 
-// Is a built-in operator meant by `n`, whose class operands their conversion functions convert?
-bool Lowerer::class_operands_convert_for_builtin(const Node& n) {
+// Is a built-in operator meant by `n`, whose class operands their conversion functions convert? `to`: the scalar
+// type that each operand of a class becomes, null for another operand.
+bool Lowerer::class_operands_convert_for_builtin(const Node& n, std::array<TypePtr, 2>* to) {
     if (n.resolved_decl) return false;
     std::vector<NodePtr> types;
     std::vector<NodePtr*> at;
     for (const NodePtr& c : n.children) types.push_back(c ? infer_type(*c, st_, current_scope_, &reg_) : nullptr);
     for (NodePtr& t : types) at.push_back(&t);
-    return converted_for_built_in_operator(n, at, st_, current_scope_);
+    std::array<bool, 2> of_class{};
+    for (std::size_t i = 0; to && i < 2 && i < types.size(); ++i)
+        of_class[i] = types[i] && class_decl_for_type(*types[i], st_, current_scope_, &reg_);
+    if (!converted_for_built_in_operator(n, at, st_, current_scope_)) return false;
+    for (std::size_t i = 0; i < 2; ++i)
+        if (of_class[i]) (*to)[i] = builtin_operand_target(lower_type(*types[i]));
+    return true;
 }
 
 IrNodePtr Lowerer::lower_unary_op(const Node& n) {
@@ -5703,6 +5725,13 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
     // integral type ([expr.sub]), which a CLASS index reaches only
     // through its conversion function. Before `decay`, so a class that
     // HAS one is converted and only a class with NONE is refused.
+    // Of several, the best is the one to `std::ptrdiff_t` ([over.built]).
+    if (idx && idx->type && idx->type->kind == TypeKind::Struct) {
+        std::array<TypePtr, 2> chosen{};
+        const std::size_t at = index_first ? 0 : 1;
+        if (class_operands_convert_for_builtin(n, &chosen) && chosen[at])
+            idx = apply_user_conversion(std::move(idx), chosen[at], n, ConvInit::Copy, n.children[at].get());
+    }
     idx = contextual_convert(std::move(idx), BuiltinOperand::Integral,
                              "built-in subscript index", n);
     out->children.push_back(decay(std::move(idx), "built-in subscript index", n));
