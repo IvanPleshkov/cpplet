@@ -1,0 +1,37 @@
+// `inner::value` in the iterator of `View<View<View<Root>>>` names another type at each level.
+template <class T> struct Same { using type = T; };
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <class V> struct View {
+    struct It {
+        using inner = typename V::It;
+        using value = typename Same<typename inner::value>::type;
+        using pointer = typename Same<typename inner::pointer>::type*;
+        inner at;
+        value get() const { return at.get() + 1; }
+    };
+    V v;
+    It begin() const { return {v.begin()}; }
+};
+struct Root {
+    struct It {
+        using value = int;
+        using pointer = int*;
+        int get() const { return 4; }
+    };
+    It begin() const { return {}; }
+};
+template <class V> struct Outside {
+    using inner = typename V::It;
+    template <bool C> struct Iter { using value = typename Same<typename inner::value>::type; };
+    using It = Iter<false>;
+};
+static_assert(same<View<View<View<Root>>>::It::value, int> && same<View<Root>::It::value, int>);
+static_assert(same<View<View<View<Root>>>::It::pointer, int****> && same<View<View<Root>>::It::pointer, int***>);
+static_assert(same<Outside<Outside<Outside<Root>>>::It::value, int>);
+int main() {
+    View<View<View<Root>>> v;
+    if (v.begin().get() != 7) return 50;
+    if (View<View<View<View<Root>>>>().begin().get() != 8) return 51;
+    return 42;
+}

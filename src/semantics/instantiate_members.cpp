@@ -453,7 +453,7 @@ NodePtr member_of_made_class(const Node& qname, SymbolTable& st) {
     const Node* const owner = qname.kind == NodeKind::QualifiedName && qname.children.size() == 2 ? qname.children[0].get() : nullptr;
     const Node* const leaf = owner ? qname.children[1].get() : nullptr;
     if (!owner || owner->kind != NodeKind::TemplateId || !leaf || leaf->kind != NodeKind::NameRef || !st.instance_registry()
-        || !args_are_concrete(*owner)) return nullptr;
+        || !args_are_concrete(*owner) || !tree_is_fully_reduced(*owner, &st)) return nullptr;
     const Declaration* const cls = class_decl_for_type(*owner, st, &st.root(), st.instance_registry());
     const auto* const found = cls && !cls->is_template && cls->introduced_scope ? cls->introduced_scope->find_direct(leaf->text) : nullptr;
     const Declaration* const alias = found && found->size() == 1 ? found->front() : nullptr;
