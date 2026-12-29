@@ -10,6 +10,8 @@
 // double`, #2300 T6 S5) needs 36 to round correctly from decimal; each
 // one is checked against mpmath at binary128, x87, binary64 and binary32
 // precision.
+#include "version"
+
 namespace std::numbers {
 
 template<class T> inline constexpr T e_v          = T(2.718281828459045235360287471352662498L);

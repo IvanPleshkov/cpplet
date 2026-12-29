@@ -2,6 +2,7 @@
 
 // https://en.cppreference.com/w/cpp/header/source_location
 
+#include "version"
 #include "cstdint"
 
 namespace std {

@@ -2,6 +2,7 @@
 
 // https://en.cppreference.com/w/cpp/header/cmath
 
+#include "version"
 #include "cstdint"
 #include "__c_abs"
 

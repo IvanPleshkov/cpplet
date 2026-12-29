@@ -4,6 +4,8 @@
 
 #ifdef CPPLET26
 
+#include "version"
+
 namespace std {
 
 // https://en.cppreference.com/w/cpp/utility/is_debugger_present

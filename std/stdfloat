@@ -3,6 +3,8 @@
 // https://en.cppreference.com/w/cpp/header/stdfloat
 // https://en.cppreference.com/w/cpp/types/floating-point
 
+#include "version"
+
 namespace std {
 
 #ifdef __STDCPP_FLOAT16_T__
