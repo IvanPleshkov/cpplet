@@ -612,7 +612,8 @@ bool takes_each_argument_as_it_is(SymbolTable& st, const Declaration& best,
                                   const std::vector<const Node*>& args,
                                   const std::vector<NodePtr>& arg_types, const Scope* scope);
 bool plain_signature(const Declaration& d, bool bounds = false, bool members = false);
-bool plain_but_for_constraints(const Declaration& d, bool bounds = false, bool members = false, bool packs = false);
+bool plain_but_for_constraints(const Declaration& d, bool bounds = false, bool members = false, bool packs = false,
+                               bool defaults = false);
 int parameters_before_a_pack(const Declaration& d);
 bool names_a_parameter_out_of_deduction(const Declaration& d, const Node& n);
 bool reference_refuses_argument(SymbolTable& st, const Declaration& d, const Node& param,
@@ -2296,8 +2297,9 @@ bool plain_signature(const Declaration& d, bool bounds, bool members) {
         && plain_but_for_constraints(d, bounds, members);
 }
 
-// (`packs`: a template may have packs of types, and take one after its other parameters.)
-bool plain_but_for_constraints(const Declaration& d, bool bounds, bool members, bool packs) {
+// (`packs`: a template may have packs of types, and take one after its other parameters. `defaults`: a parameter of the
+// template may have a default argument.)
+bool plain_but_for_constraints(const Declaration& d, bool bounds, bool members, bool packs, bool defaults) {
     if (d.kind != DeclKind::Function || !d.ast_node || !d.owning_scope
         || (d.owning_scope->kind != ScopeKind::Namespace
             && d.owning_scope->kind != ScopeKind::Global
@@ -2312,10 +2314,10 @@ bool plain_but_for_constraints(const Declaration& d, bool bounds, bool members, 
     const auto& params = d.template_decl_node->children[0]->children;
     return std::all_of(params.begin(), params.end(), [&](const NodePtr& p) {
         if (bounds && p && p->kind == NodeKind::TemplateNonTypeParam)
-            return !p->is_pack && p->children.size() == 2 && p->children[0] && p->children[1]
-                && p->children[1]->kind == NodeKind::NameRef;
+            return !p->is_pack && (p->children.size() == 2 || (defaults && p->children.size() == 3))
+                && p->children[0] && p->children[1] && p->children[1]->kind == NodeKind::NameRef;
         return p && p->kind == NodeKind::TemplateTypeParam && (packs || !p->is_pack)
-            && p->children.size() == 1 && p->children[0]
+            && (p->children.size() == 1 || (defaults && p->children.size() == 2)) && p->children[0]
             && p->children[0]->kind == NodeKind::NameRef;
     });
 }
@@ -3238,14 +3240,21 @@ std::optional<int> order_of_templates(const CallCandidate& a, const CallCandidat
         if (first != static_cast<bool>(b.decl->associated_constraints())) return first ? -1 : 1;
         return std::nullopt;
     }
+    bool certain = true;
     for (const Declaration* d : {a.decl, b.decl}) {
-        if (a.guide ? !constrained_by_sizes(*d) || !plain_but_for_constraints(*d, true, false, /*packs=*/true)
-                    : !plain_signature(*d, /*bounds=*/true, a.of_object)) return std::nullopt;
-        for (int i = 0; i < param_count(*d); ++i)
+        // The parameters that got an argument decide, `priority_queue(from_range_t, R&&, C = C())` before
+        // `priority_queue(C, K)`. A constraint decides only among templates that are alike in them.
+        const bool plain = a.guide ? constrained_by_sizes(*d) && plain_but_for_constraints(*d, true, false, /*packs=*/true)
+                                   : plain_signature(*d, /*bounds=*/true, a.of_object);
+        if (!plain && (!a.guide || !plain_but_for_constraints(*d, true, false, /*packs=*/true, /*defaults=*/true)))
+            return std::nullopt;
+        certain &= plain;
+        for (int i = 0; i < param_count(*d) && (plain || i < static_cast<int>(arguments)); ++i)
             if (!type_is_modelled(param_type_at(*d, i), d, st, d->owning_scope)) return std::nullopt;
     }
-    return int{is_more_specialized(*tb, *ta, st.target_info(), arguments)}
+    const int order = int{is_more_specialized(*tb, *ta, st.target_info(), arguments)}
         - int{is_more_specialized(*ta, *tb, st.target_info(), arguments)};
+    return certain || order != 0 ? std::optional<int>(order) : std::nullopt;
 }
 
 bool is_a_bit_field(const Node& arg, SymbolTable& st, const Scope* scope) {

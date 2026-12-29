@@ -2630,7 +2630,7 @@ public:
                 c->is_explicit ? explicit_condition(*c->ast_node, own ? *c->template_decl_node
                                                                       : *semantics::class_body_of(&primary)) : nullptr);
         }
-        if (inherits_constructors()) complete = false;
+        constructors |= add_inherited();
         if (constructors || !primary.deduction_guides.empty() || given == 0) return;
         add_elements();
     }
@@ -2639,7 +2639,7 @@ public:
     std::vector<CallCandidate> ranked;   // the same
     // `f(X, X)` for each constructor or guide that takes a list of two as `std::initializer_list<X>`
     // ([over.match.list]/1, [temp.deduct.call]/1).
-    std::vector<const Declaration*> of_list;
+    std::vector<CallCandidate> of_list;
     bool complete = true;
 
     // Is `type` a `C<...>`, or a class derived from one? Empty: not known.
@@ -2668,7 +2668,7 @@ public:
     }
 
 private:
-    enum Precedence { OfGuide = 1, OfCopy, OfConstructor, OfConstructorTemplate };
+    enum Precedence { OfGuide = 1, OfCopy, OfConstructor, OfConstructorTemplate, OfInherited };
 
     bool comes_from(const Declaration& cls, int depth = 0) const {
         return &cls == &primary_ || cls.specialization_of == &primary_
@@ -2696,15 +2696,24 @@ private:
         return p;
     }
 
+    // A class template, whose constructors are read: the scope of its body and its parameters.
+    struct Home {
+        const Declaration* cls;
+        const Scope* body;
+        const Node* heading;
+    };
+
+    NodePtr specialization() const { return specialization(Home{&primary_, body_, heading_}); }
+
     // `C<T, N, P...>`
-    NodePtr specialization() const {
+    static NodePtr specialization(const Home& of) {
         auto head = std::make_unique<Node>();
         head->kind = NodeKind::NameRef;
-        head->text = primary_.name;
-        head->resolved_decl = const_cast<Declaration*>(&primary_);
+        head->text = of.cls->name;
+        head->resolved_decl = const_cast<Declaration*>(of.cls);
         auto args = std::make_unique<Node>();
         args->kind = NodeKind::TemplateArgList;
-        for (const NodePtr& p : heading_->children) {
+        for (const NodePtr& p : of.heading->children) {
             auto name = std::make_unique<Node>();
             name->kind = NodeKind::NameRef;
             name->text = p ? ast_helpers::template_param_name(*p) : std::string_view{};
@@ -2726,38 +2735,150 @@ private:
 
     // In the type `t` of a parameter of a constructor: the class's own name is `C<T>`, and a member alias
     // is what it names. False for another member of the class.
-    bool outside_the_class(NodePtr& t, int depth = 0) const {
+    bool outside_the_class(NodePtr& t, const Home& of, int depth = 0) const {
         if (!t || depth > 16) return depth <= 16;
         if (t->kind == NodeKind::NameRef && !is_parameter(t->text)) {
-            if (t->text == primary_.name) {
-                t = specialization();
+            if (t->text == of.cls->name) {
+                t = specialization(of);
                 return true;
             }
-            const auto* const members = body_->find_direct(t->text);
+            const auto* const members = of.body->find_direct(t->text);
             if (!members || members->empty()) return true;
-            const Node* const target = peel_type_alias_chain(t.get(), st_, body_, nullptr);
+            const Node* const target = peel_type_alias_chain(t.get(), st_, of.body, nullptr);
             if (!target || target == t.get() || members->front()->is_template) return false;
             t = deep_copy(*target);
-            return outside_the_class(t, depth + 1);
+            return outside_the_class(t, of, depth + 1);
         }
         const bool named = t->kind == NodeKind::TemplateId && !t->children.empty() && t->children[0]
             && t->children[0]->kind == NodeKind::NameRef;
-        if (named && body_->find_direct(t->children[0]->text) && t->children[0]->text != primary_.name) return false;
-        for (std::size_t i = named ? 1 : 0; i < t->children.size(); ++i)
-            if (t->children[i] && !outside_the_class(t->children[i], depth + 1)) return false;
+        if (named && of.body->find_direct(t->children[0]->text) && t->children[0]->text != of.cls->name) return false;
+        const bool path = t->kind == NodeKind::QualifiedName;
+        for (std::size_t i = named ? 1 : 0; i < t->children.size(); ++i) {
+            // (`Base<K>::value_type`: the last name is one of `Base<K>`.)
+            if (!t->children[i] || (path && i > 0 && t->children[i]->kind == NodeKind::NameRef)) continue;
+            if (!outside_the_class(t->children[i], of, depth + 1)) return false;
+        }
         return true;
     }
 
-    bool is_parameter(std::string_view name) const {
-        return std::any_of(headings_.begin(), headings_.end(), [&](const Node* h) {
-            return std::any_of(h->children.begin(), h->children.end(), [&](const NodePtr& p) {
-                return p && ast_helpers::template_param_name(*p) == name; }); });
+    static bool has_parameter(const Node& heading, std::string_view name) {
+        return std::any_of(heading.children.begin(), heading.children.end(), [&](const NodePtr& p) {
+            return p && ast_helpers::template_param_name(*p) == name; });
     }
 
-    bool inherits_constructors() const {
+    bool is_parameter(std::string_view name) const {
+        return std::any_of(headings_.begin(), headings_.end(), [&](const Node* h) { return has_parameter(*h, name); });
+    }
+
+    static bool names(const Node& tree, std::string_view name) {
+        return (tree.kind == NodeKind::NameRef && tree.text == name)
+            || std::any_of(tree.children.begin(), tree.children.end(), [&](const NodePtr& c) { return c && names(*c, name); });
+    }
+
+    // The functions of the constructors that `using Q::Q;` inherits ([over.match.class.deduct]/1.5): those of the
+    // base class template, whose parameters are the arguments that the class gives it. Are there any?
+    bool add_inherited() {
         const Node* const body = semantics::class_body_of(&primary_);
-        return body && std::any_of(body->children.begin(), body->children.end(), [](const NodePtr& m) {
-            return m && m->kind == NodeKind::UsingDecl; });
+        bool any = false;
+        for (std::size_t i = 0; body && i < body->children.size(); ++i) {
+            const Node* const m = body->children[i].get();
+            if (!m || m->kind != NodeKind::UsingDecl || m->keyword_id == KeywordId::Enum) continue;
+            const Node* const path = m->children.empty() ? nullptr : m->children[0].get();
+            const bool read = path && path->kind == NodeKind::QualifiedName && path->children.size() == 2 && path->children[0]
+                && path->children[1];
+            const Node* base = read ? path->children[0].get() : nullptr;
+            if (base && base->kind == NodeKind::NameRef) base = peel_type_alias_chain(base, st_, body_, nullptr);
+            const Declaration* const cls = base ? class_named(*base) : nullptr;
+            if (read && !semantics::inherits_constructors(primary_, *m)
+                && (path->children[1]->kind != NodeKind::NameRef || (cls && path->children[1]->text != cls->name)))
+                continue;   // `using Base::insert;`
+            any = true;
+            if (!cls || !(cls->is_template ? add_constructors_of(*cls, *base) : gives_no_argument_to_some())) complete = false;
+        }
+        return any;
+    }
+
+    // Has the class a parameter without a default argument, which a constructor of a class that is no template
+    // cannot name?
+    bool gives_no_argument_to_some() const {
+        return std::any_of(heading_->children.begin(), heading_->children.end(), [](const NodePtr& p) {
+            return p && p->kind == NodeKind::TemplateTypeParam && !p->is_pack && !ast_helpers::template_param_default(*p); });
+    }
+
+    // The class or the class template that `B` or `B<T>` in the class names.
+    const Declaration* class_named(const Node& type) const {
+        const bool id = type.kind == NodeKind::TemplateId && type.children.size() == 2 && type.children[0] && type.children[1];
+        const Node* const head = id ? type.children[0].get() : &type;
+        if (id && class_template_primary(*head)) return class_template_primary(*head);
+        const Declaration* found = head->resolved_decl;
+        if (!found && head->kind == NodeKind::NameRef) {
+            LookupRequest wanted;
+            wanted.path.push_back(head->text);
+            wanted.from_scope = body_;
+            const LookupResult is = lookup(st_, wanted);
+            if (is.candidates.size() == 1) found = is.candidates[0];
+        }
+        return found && found->kind == DeclKind::Type && found->ast_node && found->ast_node->kind == NodeKind::ClassDecl
+            && found->is_template == id && (!id || found->template_decl_node) && !found->is_specialization ? found : nullptr;
+    }
+
+    // False where one of the constructors of `written`, a `cls<...>`, is not read.
+    bool add_constructors_of(const Declaration& cls, const Node& written) {
+        const Node* const heading = cls.template_decl_node && !cls.template_decl_node->children.empty()
+            ? cls.template_decl_node->children[0].get() : nullptr;
+        Scope* const body = probe_class_body_scope(cls);
+        const auto& given = written.children[1]->children;
+        if (!heading || !body || heading->children.size() != given.size() || !st_.specializations_of(&cls).empty()
+            || !cls.deduction_guides.empty()) return false;
+        SubstitutionMap arguments;
+        for (std::size_t i = 0; i < given.size(); ++i) {
+            const NodePtr& p = heading->children[i];
+            if (!p || p->is_pack || !given[i] || given[i]->kind == NodeKind::PackExpansion) return false;
+            arguments[ast_helpers::template_param_name(*p)] = given[i].get();
+        }
+        bool read = true;
+        const auto* const named = body->find_direct(cls.name);
+        for (std::size_t i = 0; named && i < named->size(); ++i) {
+            const Declaration* const c = (*named)[i];
+            if (!c || !c->ast_node || !is_ctor_decl(*c)) continue;
+            const Node* const params = function_param_list_node(*c);
+            const Node* const own = c->is_template && c->template_decl_node && !c->template_decl_node->children.empty()
+                ? c->template_decl_node->children[0].get() : nullptr;
+            if (!params || (c->is_template && !own)) {
+                read = false;
+                continue;
+            }
+            NodePtr taken = deep_copy(*params);
+            headings_ = {heading};
+            if (own) headings_.push_back(own);
+            bool plain = true;
+            for (const NodePtr& p : taken->children)
+                plain = plain && p && p->kind == NodeKind::ParamDecl && !p->children.empty() && p->children[0]
+                    && outside_the_class(p->children[0], Home{&cls, body, heading});
+            SubstitutionResult made = plain ? substitute(*taken, arguments, {}, st_.target_info()) : SubstitutionResult{};
+            if (!plain || !made.ok || !made.tree) {
+                read = false;
+                continue;
+            }
+            // `Q(size_t, H<T> = {})` gives no argument to `T`, and `T` has no default one: nothing is deduced.
+            const auto& types = made.tree->children;
+            if (std::any_of(heading_->children.begin(), heading_->children.end(), [&](const NodePtr& p) {
+                    return p && p->kind == NodeKind::TemplateTypeParam && !p->is_pack && !ast_helpers::template_param_default(*p)
+                        && std::none_of(types.begin(), types.begin() + std::min(types.size(), given_), [&](const NodePtr& t) {
+                               return names(*t->children[0], ast_helpers::template_param_name(*p)); }); })) continue;
+            const bool constrained = c->constraint_holder || c->trailing_constraint_holder || cls.constraint_holder
+                || (own && std::any_of(own->children.begin(), own->children.end(), [&](const NodePtr& p) {
+                        // (One that is also the name of a parameter of the class is not renamed.)
+                        return !p || p->kind != NodeKind::TemplateTypeParam || has_parameter(*heading_, ast_helpers::template_param_name(*p)); }));
+            if (constrained || (c->is_explicit && explicit_condition(*c->ast_node, own ? *c->template_decl_node
+                                                                                       : *semantics::class_body_of(&cls)))) {
+                read = false;
+                continue;
+            }
+            add(own ? std::vector<const Node*>{heading_, own} : std::vector<const Node*>{heading_}, *made.tree, specialization(),
+                primary_.owning_scope, nullptr, nullptr, OfInherited, c->is_explicit);
+        }
+        return read;
     }
 
     void add_elements() {
@@ -2819,6 +2940,23 @@ private:
             && element->kind != NodeKind::PackExpansion ? element : nullptr;
     }
 
+    // `(std::initializer_list<X>, const C&)` and `(tag, std::initializer_list<X>)` take no whole list
+    // ([dcl.init.list]/2): each `std::initializer_list` is the type of a parameter that has an argument of its own.
+    static bool takes_lists_beside_others(const Node& params) {
+        bool other = false;   // a parameter after the first with no default argument
+        for (std::size_t i = 0; i < params.children.size(); ++i) {
+            const Node* const p = params.children[i].get();
+            if (!p || p->kind != NodeKind::ParamDecl || p->children.empty() || !p->children[0]) return false;
+            other |= i > 0 && p->children.size() < 3;
+            if (!names_a_list(*p->children[0])) continue;
+            const Node& type = *p->children[0];
+            const Node* head = type.kind == NodeKind::TemplateId && !type.children.empty() ? type.children[0].get() : nullptr;
+            if (head && head->kind == NodeKind::QualifiedName && !head->children.empty()) head = head->children.back().get();
+            if (p->is_pack || !head || head->kind != NodeKind::NameRef || head->text != "initializer_list") return false;
+        }
+        return other || (!params.children.empty() && !names_a_list(*params.children[0]->children[0]));
+    }
+
     void add(std::vector<const Node*> headings, const Node& params, NodePtr result, Scope* scope, const Node* constraint,
              const Node* trailing, Precedence precedence, bool is_explicit = false, const Node* condition = nullptr,
              bool whole_list = false) {
@@ -2828,7 +2966,7 @@ private:
                 each.kind = NodeKind::ParamList;
                 for (std::size_t i = 0; i < given_; ++i) each.children.push_back(parameter(deep_copy(*element)));
                 add(headings, each, deep_copy(*result), scope, constraint, trailing, precedence, is_explicit, condition, true);
-            } else {
+            } else if (given_ == 0 || !takes_lists_beside_others(params)) {
                 complete = false;
             }
         }
@@ -2883,15 +3021,12 @@ private:
         if ((most >= 0 && static_cast<int>(given_) > most) || static_cast<std::ptrdiff_t>(given_) < needed) return;
         for (const NodePtr& p : taken) {
             if (!p || p->kind != NodeKind::ParamDecl || p->children.empty() || !p->children[0]) continue;
-            if ((scope == body_ && !outside_the_class(p->children[0])) || names_nothing_known(*p->children[0])) complete = false;
+            if ((scope == body_ && !outside_the_class(p->children[0], Home{&primary_, body_, heading_})) || names_nothing_known(*p->children[0])) complete = false;
         }
-        if (whole_list) {
-            of_list.push_back(d.get());
-        } else {
-            functions.push_back(d.get());
-            ranked.push_back({d.get()});
-            ranked.back().guide = precedence;
-        }
+        std::vector<CallCandidate>& phase = whole_list ? of_list : ranked;
+        phase.push_back({d.get()});
+        phase.back().guide = precedence;
+        if (!whole_list) functions.push_back(d.get());
         if (std::find(headings_.begin(), headings_.end(), heading_) != headings_.end()) of_class_.push_back(d.get());
         owned_.push_back(std::move(d));
         trees_.push_back(std::move(whole));
@@ -2964,12 +3099,22 @@ GuideChoice choose_guide(const DeductionCandidates& all, GuideChoice given, cons
     // Those that take the whole list come first ([over.match.list]/1), but `C{c}` of a `C<int>` copies.
     const std::optional<bool> copied = all.of_list.empty() || values.size() != 1 ? false : all.is_of_the_class(*types[0], scope);
     if (!copied) return given;
-    for (const Declaration* const d : all.of_list) if (!*copied && !refused(*d)) given.left.push_back(d);
-    if (!given.left.empty()) {
+    std::vector<CallCandidate> candidates;
+    for (const CallCandidate& c : all.of_list) {
+        if (*copied || refused(*c.decl)) continue;
+        candidates.push_back(c);
+        given.left.push_back(c.decl);
+    }
+    if (!candidates.empty()) {
+        // (Two that convert are compared as lists, by the worst of the elements: a tie is not read here.)
+        RankedCandidates ranked;
+        if (candidates.size() > 1 && all.complete
+            && !candidates_tie(st, candidates, nullptr, values, types, scope, [](const CallCandidate&) { return false; },
+                               nullptr, {}, &ranked) && !ranked.none && ranked.best != SIZE_MAX)
+            given.left = {ranked.viable[ranked.best].decl};
         given.known = given.best = all.complete && given.left.size() == 1;
         return given;
     }
-    std::vector<CallCandidate> candidates;
     bool undecided = false;
     for (const CallCandidate& c : all.ranked) {
         const Declaration& d = *c.decl;
@@ -3083,7 +3228,9 @@ DeducedClass deduce_class(SymbolTable& st, const Declaration& primary, const Nod
     UnevaluatedOperandScope unevaluated(scope);
     if (!scope || args.children.empty() || !read_initializer(args, given, types, st, scope)) return out;
     const DeductionCandidates all(primary, given.values.size(), braced, st);
+    const long waited = class_requests_waited_for();
     const GuideChoice choice = choose_guide(all, std::move(given), types, init == ClassInit::Copy && !braced, st, scope);
+    out.waits = !choice.best && waited != class_requests_waited_for();
     if (!choice.known) return out;
     if (choice.tie || choice.left.empty()) {
         // An argument's class that is not made yet may convert.

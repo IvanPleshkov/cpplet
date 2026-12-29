@@ -2250,6 +2250,12 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
             for (std::size_t j = sibs.size(); j-- > 0;) {
                 const Node* left = sibs[j].get();
                 if (!left) continue;
+                // `template<class C, class L = less<int>> requires (N<C>) S(C, L = L()) -> S<C>;`: that `=` is a default's.
+                if (rules::is_punct(left, PunctuatorId::Greater) || rules::is_punct(left, PunctuatorId::RightShift)) {
+                    const std::size_t open = angle::skip_angle_span_back(sibs, j);
+                    if (open != static_cast<std::size_t>(-1)) j = open;
+                    continue;
+                }
                 if (rules::is_punct(left, PunctuatorId::Semicolon)
                     || left->kind == NodeKind::ClassBody || left->kind == NodeKind::Block)
                     break;

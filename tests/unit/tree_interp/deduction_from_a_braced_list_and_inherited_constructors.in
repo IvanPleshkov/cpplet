@@ -1,0 +1,93 @@
+// #3465: `C{1, 2, 3}` where several constructors and guides take a std::initializer_list, where the class has
+// `using Base::member;`, and where it inherits its constructors ([over.match.class.deduct]/1.5, P2582).
+#include <initializer_list>
+template<class A, class B> constexpr bool same = false;
+template<class A> constexpr bool same<A, A> = true;
+struct tag {};
+template<class T> struct less {};
+template<class T> struct vec { using value_type = T; };
+template<class A, class B> struct pr { A a; B b; };
+
+namespace several {
+template<class K, class C> struct Base { using value_type = K; using it = K*; Base() {} Base(int) {} void insert(int) {} };
+template<class K, class C = less<K>, class KC = vec<K>> struct S : Base<K, C> {
+    using base = Base<K, C>;
+    using typename base::value_type;
+    using typename base::it;
+    int n = 0;
+    S() : base() {}
+    explicit S(const C&) {}
+    S(std::initializer_list<value_type> l, const C& = C()) : n(l.size()) {}
+    S(std::initializer_list<value_type> l, const C&, int) : n(200) {}
+    S(tag, std::initializer_list<value_type> l) : n(300 + l.size()) {}
+    template<class It> S(It, It, const C& = C()) : n(100) {}
+    using base::insert;
+    void insert(long) {}
+};
+template<class K, class C = less<K>> requires (!same<C, int>) S(std::initializer_list<K>, C = C()) -> S<K, C>;
+template<class K> S(tag, std::initializer_list<K>) -> S<K, less<K>>;
+int check() {
+    S a{3, 2, 1};
+    static_assert(same<decltype(a), S<int>>);
+    S b{'a', 'b'};
+    static_assert(same<decltype(b), S<char>>);
+    S c({2.5, 3.5}, less<double>());
+    static_assert(same<decltype(c), S<double>>);
+    S d(tag(), {1l, 2l});
+    static_assert(same<decltype(d), S<long>>);
+    return a.n * 10 + b.n + c.n + d.n;
+}
+}
+
+namespace inherited {
+template<class V, class H> struct table {
+    using value_type = V;
+    int how = 0;
+    table() {}
+    explicit table(unsigned long, const H& = H()) : how(1) {}
+    table(std::initializer_list<value_type> l, const H& = H()) : how(2) {}
+    table(const V&, int) : how(3) {}
+    template<class It> table(It, It) : how(4) {}
+    table(const table&) = default;
+};
+template<class K, class T, class H = less<K>> struct map : table<pr<const K, T>, H> {
+    using base = table<pr<const K, T>, H>;
+    using base::table;
+    using base::how;
+    using mapped = T;
+};
+template<class T, class H = less<T>> struct set : table<T, H> { using table<T, H>::table; };
+template<class T> struct own : table<T, less<T>> { using base = table<T, less<T>>; using base::base; own(T, T) { this->how = 9; } };
+struct plain { plain(int) {} void run() {} };
+template<class T> struct from_plain : plain { using plain::plain; T t{}; from_plain(T x) : plain(1), t(x) {} };
+template<class R> constexpr bool can_map = requires(R r) { map(r); };
+template<class R> constexpr bool can_set = requires(R r) { set(r, 1); };
+template<class R> constexpr bool can_own = requires(R r) { own(r); };
+int check() {
+    pr<const int, long> p{1, 2};
+    map m{p, p};
+    static_assert(same<decltype(m), map<int, long>>);
+    set s{1, 2, 3};
+    static_assert(same<decltype(s), set<int>>);
+    set t(p, 4);
+    static_assert(same<decltype(t), set<pr<const int, long>>>);
+    if (m.how != 2 || s.how != 2 || t.how != 3) return 1;
+    map n(p, 4);
+    static_assert(same<decltype(n), map<int, long>>);
+    map c(n);
+    static_assert(same<decltype(c), map<int, long>>);
+    if (n.how != 3 || c.how != 3) return 2;
+    own o(2.5, 2.5);
+    static_assert(same<decltype(o), own<double>>);
+    if (o.how != 9) return 3;
+    from_plain f(2.5);
+    static_assert(same<decltype(f), from_plain<double>>);
+    static_assert(!can_map<int> && !can_map<int*> && can_map<map<int, int>> && can_set<int> && !can_own<int>);
+    return 0;
+}
+}
+
+int main() {
+    if (several::check() != 30 + 2 + 2 + 302) return 50;
+    return inherited::check() ? 51 : 42;
+}

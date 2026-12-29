@@ -6,6 +6,7 @@
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
 #include "semantics/instantiate.h"
+#include "semantics/intrinsics.h"
 #include "semantics/lookup.h"
 #include "semantics/fold_variable_templates.h"
 #include "semantics/overload.h"
@@ -1721,6 +1722,9 @@ NodePtr deduce_class_template_id(SymbolTable& st, const Scope* scope,
             rebind_head(chosen.type);
             return std::move(chosen.type);
         }
+        // `priority_queue(from_range, v)`: whether `less<int>` is an allocator is known when it is made. The first guide
+        // that fits would be `priority_queue(Compare, Container)`.
+        if (chosen.waits && !semantics::in_final_fold()) return nullptr;
     }
 
     // 0) The copy deduction candidate outranks every guide below
