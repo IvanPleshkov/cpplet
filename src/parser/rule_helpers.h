@@ -2334,8 +2334,10 @@ inline bool multiplies_after_an_operand(const Node& p, std::size_t i) {
     }
     if (before->kind != NodeKind::TokenPunct) return false;
     switch (before->punct_id) {
-        case PunctuatorId::Colon:   // not `public: T* p{};`
+        case PunctuatorId::Colon:       // not `public: T* p{};`
+        case PunctuatorId::Semicolon:   // the second and the third part of `for (…; …; …)`
             return p.kind == NodeKind::ParenGroup;
+        case PunctuatorId::Less: case PunctuatorId::LessOperator:
         case PunctuatorId::Comma: case PunctuatorId::Plus: case PunctuatorId::Minus: case PunctuatorId::Star: case PunctuatorId::Slash:
         case PunctuatorId::Percent: case PunctuatorId::Pipe: case PunctuatorId::Caret: case PunctuatorId::Amp:
         case PunctuatorId::LogicalAnd: case PunctuatorId::LogicalOr: case PunctuatorId::LogicalNot:

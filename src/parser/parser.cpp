@@ -1092,20 +1092,41 @@ bool follows_an_operand(const Node* next) {
     }
 }
 
-// `f(a * V{1, 2})`: no parameter has an initializer in braces, so behind the name of a function
-// (not behind `if` or `for`, where a declaration may stand) these are the arguments of a call.
+// `f(a * V{1, 2})`, `(a * V{1, 2})`, `decltype(a * V{1, 2})`: no parameter has an initializer in braces, so only behind
+// `if`, `while`, `switch` and `for` may a declaration stand, `if (T* p{f()})`. That declares a name: `int{3}` and
+// `V<int>{3}` are values there too, and so is what another operator follows, `if (a * V{1, 2} == b)`.
 bool multiplies_a_braced_value(const std::vector<NodePtr>& before, const Node& group) {
     std::size_t k = before.size();
     const Node* const callee = prefold_live_before(before, k);
-    if (!callee || callee->kind != NodeKind::TokenId) return false;
-    const Node* back[2] = {nullptr, nullptr};   // the last two of the entry
-    for (const auto& c : group.children) {
-        if (!c) continue;
-        if (rules::is_punct(c.get(), PunctuatorId::Assign)) return false;   // a default argument
-        if (c->kind == NodeKind::Block && back[1] && back[1]->kind == NodeKind::TokenId
-            && rules::is_punct(back[0], PunctuatorId::Star)) return true;
-        back[0] = back[1];
-        back[1] = c.get();
+    const bool condition = rules::is_kw(callee, KeywordId::If) || rules::is_kw(callee, KeywordId::While)
+        || rules::is_kw(callee, KeywordId::Switch) || rules::is_kw(callee, KeywordId::For) || rules::is_kw(callee, KeywordId::Constexpr);
+    std::vector<const Node*> live;
+    for (const auto& c : group.children)
+        if (c) live.push_back(c.get());
+    // `if (T* p{f()}; p->n * int{2} > 3)`: the first part of the head is a statement of its own, and declares `p`.
+    if (condition && !live.empty() && !rules::is_punct(live[0], PunctuatorId::Semicolon)
+        && std::any_of(live.begin(), live.end(), [](const Node* c) { return rules::is_punct(c, PunctuatorId::Semicolon); }))
+        return false;
+    for (std::size_t at = 0; at < live.size(); ++at) {
+        if (rules::is_punct(live[at], PunctuatorId::Assign)) return false;   // a default argument
+        if (live[at]->kind != NodeKind::Block || at < 2) continue;
+        std::size_t named = at - 1;
+        const auto closed = [&](std::size_t k) {
+            return rules::is_punct(live[k], PunctuatorId::Greater) ? 1 : rules::is_punct(live[k], PunctuatorId::RightShift) ? 2 : 0;
+        };
+        int open = closed(named);   // the `<` still to be found
+        const bool with_arguments = open > 0;
+        while (open > 0 && named > 0) {
+            --named;
+            open += rules::is_punct(live[named], PunctuatorId::Less) ? -1 : closed(named);
+        }
+        if (with_arguments && named > 0) --named;
+        if (named < 2 || !rules::is_punct(live[named - 1], PunctuatorId::Star)) continue;
+        const Node& name = *live[named];
+        if (name.kind == NodeKind::TokenKw ? rules::is_type_kw(name.keyword_id) : with_arguments && name.kind == NodeKind::TokenId) return true;
+        if (name.kind != NodeKind::TokenId || with_arguments) continue;
+        const Node* const after = at + 1 < live.size() ? live[at + 1] : nullptr;
+        if (!condition || (after && !rules::is_punct(after, PunctuatorId::Semicolon) && !rules::is_punct(after, PunctuatorId::Comma))) return true;
     }
     return false;
 }
