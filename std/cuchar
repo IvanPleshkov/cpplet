@@ -4,15 +4,63 @@
 
 #include "cstddef"
 #include "cwchar"
+#include "cerrno"
 
 namespace std {
 
+// The multibyte characters of the "C" locale are the bytes of ASCII ("cwchar"): a sequence of code units for another
+// character is read to its end, and is none (EILSEQ).
+namespace __cuchar_detail {
+template<class C> inline size_t from_multibyte(C* to, const char* s, size_t n, mbstate_t* ps) {
+    wchar_t c = L'\0';
+    const size_t r = mbrtowc(&c, s, n, ps);
+    if (to && s && r <= 1) *to = static_cast<C>(c);
+    return r;
+}
+inline size_t no_character(mbstate_t* ps) {
+    if (ps) ps->__count = 0;
+    errno = EILSEQ;
+    return static_cast<size_t>(-1);
+}
+// The state of a call without one.
+inline mbstate_t own[2];
+}  // namespace __cuchar_detail
+
 // https://en.cppreference.com/w/cpp/string/multibyte/mbrtoc8
-size_t mbrtoc8(char8_t* pc8, const char* s, size_t n, mbstate_t* ps) { throw 0; }
-size_t c8rtomb(char* s, char8_t c8, mbstate_t* ps) { throw 0; }
-size_t mbrtoc16(char16_t* pc16, const char* s, size_t n, mbstate_t* ps) { throw 0; }
-size_t c16rtomb(char* s, char16_t c16, mbstate_t* ps) { throw 0; }
-size_t mbrtoc32(char32_t* pc32, const char* s, size_t n, mbstate_t* ps) { throw 0; }
-size_t c32rtomb(char* s, char32_t c32, mbstate_t* ps) { throw 0; }
+inline size_t mbrtoc8(char8_t* pc8, const char* s, size_t n, mbstate_t* ps) { return __cuchar_detail::from_multibyte(pc8, s, n, ps); }
+inline size_t mbrtoc16(char16_t* pc16, const char* s, size_t n, mbstate_t* ps) { return __cuchar_detail::from_multibyte(pc16, s, n, ps); }
+inline size_t mbrtoc32(char32_t* pc32, const char* s, size_t n, mbstate_t* ps) { return __cuchar_detail::from_multibyte(pc32, s, n, ps); }
+// https://en.cppreference.com/w/cpp/string/multibyte/c8rtomb
+// `__count`: how many code units the character still has.
+inline size_t c8rtomb(char* s, char8_t c8, mbstate_t* ps) {
+    if (!ps) ps = &__cuchar_detail::own[0];
+    if (!s) {
+        ps->__count = 0;
+        return 1;
+    }
+    if (ps->__count != 0) {
+        if ((c8 & 0xc0) != 0x80 || --ps->__count == 0) return __cuchar_detail::no_character(ps);
+        return 0;
+    }
+    if (c8 < 0x80) return wcrtomb(s, static_cast<wchar_t>(c8), ps);
+    if (c8 < 0xc2 || c8 > 0xf4) return __cuchar_detail::no_character(ps);
+    ps->__count = c8 < 0xe0 ? 1 : c8 < 0xf0 ? 2 : 3;
+    return 0;
+}
+// https://en.cppreference.com/w/cpp/string/multibyte/c16rtomb
+inline size_t c16rtomb(char* s, char16_t c16, mbstate_t* ps) {
+    if (!ps) ps = &__cuchar_detail::own[1];
+    if (!s) {
+        ps->__count = 0;
+        return 1;
+    }
+    if (ps->__count != 0 || (c16 >= 0xdc00 && c16 < 0xe000)) return __cuchar_detail::no_character(ps);
+    if (c16 >= 0xd800 && c16 < 0xdc00) {
+        ps->__count = 1;
+        return 0;
+    }
+    return wcrtomb(s, static_cast<wchar_t>(c16), ps);
+}
+inline size_t c32rtomb(char* s, char32_t c32, mbstate_t* ps) { return wcrtomb(s, static_cast<wchar_t>(c32), ps); }
 
 }  // namespace std

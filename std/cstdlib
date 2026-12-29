@@ -449,11 +449,45 @@ inline long double strtold(const char* str, char** str_end) {
 // behaviour, which C leaves undefined.
 inline double atof(const char* str) { return strtod(str, nullptr); }
 
-int mblen(const char* s, size_t n) { throw 0; }
-int mbtowc(wchar_t* pwc, const char* s, size_t n) { throw 0; }
-int wctomb(char* s, wchar_t wc) { throw 0; }
-size_t mbstowcs(wchar_t* dst, const char* src, size_t len) { throw 0; }
-size_t wcstombs(char* dst, const wchar_t* src, size_t len) { throw 0; }
+// https://en.cppreference.com/w/cpp/string/multibyte/mbtowc
+// The multibyte characters of the "C" locale are the bytes of ASCII.
+inline int mbtowc(wchar_t* pwc, const char* s, size_t n) {
+    if (!s) return 0;
+    if (n == 0) return -1;
+    if (static_cast<unsigned char>(*s) > 0x7f) {
+        errno = EILSEQ;
+        return -1;
+    }
+    if (pwc) *pwc = static_cast<wchar_t>(*s);
+    return *s != '\0';
+}
+inline int mblen(const char* s, size_t n) { return mbtowc(nullptr, s, n); }
+inline int wctomb(char* s, wchar_t wc) {
+    if (!s) return 0;
+    if (static_cast<__UINT_LEAST32_TYPE__>(wc) > 0x7f) {
+        errno = EILSEQ;
+        return -1;
+    }
+    *s = static_cast<char>(wc);
+    return 1;
+}
+inline size_t mbstowcs(wchar_t* dst, const char* src, size_t len) {
+    size_t n = 0;
+    for (; !dst || n < len; ++n) {
+        const int r = mbtowc(dst ? dst + n : nullptr, src + n, 1);
+        if (r != 1) return r == 0 ? n : static_cast<size_t>(-1);
+    }
+    return n;
+}
+inline size_t wcstombs(char* dst, const wchar_t* src, size_t len) {
+    char c;
+    size_t n = 0;
+    for (; !dst || n < len; ++n) {
+        if (wctomb(dst ? dst + n : &c, src[n]) < 0) return static_cast<size_t>(-1);
+        if (!src[n]) return n;
+    }
+    return n;
+}
 }  // namespace __c
 using __c::strtod; using __c::strtof; using __c::strtold; using __c::atof; using __c::mblen;
 using __c::mbtowc; using __c::wctomb; using __c::mbstowcs; using __c::wcstombs;

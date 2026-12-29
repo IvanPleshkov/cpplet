@@ -31,11 +31,51 @@ inline int iswcntrl(wint_t ch) { return ch <= 0x1F || ch == 0x7F; }
 inline int iswprint(wint_t ch) { return ch >= 0x20 && ch <= 0x7E; }
 inline int iswgraph(wint_t ch) { return ch > 0x20 && ch <= 0x7E; }
 inline int iswpunct(wint_t ch) { return iswgraph(ch) && !iswalnum(ch); }
-int iswctype(wint_t ch, wctype_t desc) { throw 0; }
-wctype_t wctype(const char* str) { throw 0; }
+namespace __cwctype_detail {
+inline bool named(const char* a, const char* b) {
+    for (; *a && *a == *b; ++a, ++b) {}
+    return *a == *b;
+}
+}  // namespace __cwctype_detail
+// https://en.cppreference.com/w/cpp/string/wide/wctype
+// The place of the name in the "C" locale's list, from 1; 0 for another name.
+inline wctype_t wctype(const char* str) {
+    const char* const names[] = {"alnum", "alpha", "blank", "cntrl", "digit", "graph",
+                                 "lower", "print", "punct", "space", "upper", "xdigit"};
+    for (int i = 0; i < 12; ++i) if (__cwctype_detail::named(str, names[i])) return static_cast<wctype_t>(i + 1);
+    return 0;
+}
+// https://en.cppreference.com/w/cpp/string/wide/iswctype
+inline int iswctype(wint_t ch, wctype_t desc) {
+    switch (desc) {
+        case 1: return iswalnum(ch);
+        case 2: return iswalpha(ch);
+        case 3: return iswblank(ch);
+        case 4: return iswcntrl(ch);
+        case 5: return iswdigit(ch);
+        case 6: return iswgraph(ch);
+        case 7: return iswlower(ch);
+        case 8: return iswprint(ch);
+        case 9: return iswpunct(ch);
+        case 10: return iswspace(ch);
+        case 11: return iswupper(ch);
+        case 12: return iswxdigit(ch);
+        default: return 0;
+    }
+}
 inline wint_t towlower(wint_t ch) { return iswupper(ch) ? ch + (L'a' - L'A') : ch; }
 inline wint_t towupper(wint_t ch) { return iswlower(ch) ? ch - (L'a' - L'A') : ch; }
-wint_t towctrans(wint_t ch, wctrans_t desc) { throw 0; }
-wctrans_t wctrans(const char* str) { throw 0; }
+namespace __cwctype_detail {
+inline constexpr __INT32_TYPE__ mappings[2] = {};   // `tolower` and `toupper`
+}
+// https://en.cppreference.com/w/cpp/string/wide/wctrans
+inline wctrans_t wctrans(const char* str) {
+    return __cwctype_detail::named(str, "tolower") ? __cwctype_detail::mappings
+         : __cwctype_detail::named(str, "toupper") ? __cwctype_detail::mappings + 1 : nullptr;
+}
+// https://en.cppreference.com/w/cpp/string/wide/towctrans
+inline wint_t towctrans(wint_t ch, wctrans_t desc) {
+    return desc == __cwctype_detail::mappings ? towlower(ch) : desc == __cwctype_detail::mappings + 1 ? towupper(ch) : ch;
+}
 
 }  // namespace std

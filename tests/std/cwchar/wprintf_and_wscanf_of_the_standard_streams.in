@@ -1,0 +1,27 @@
+// #3409: wprintf, wscanf and their like of the standard streams, which are streams of wide characters afterwards. The expected
+// text is that of g++ 13 with glibc 2.39.
+#include <cwchar>
+#include <cstdarg>
+#include <cstdio>
+static int put(const wchar_t* f, ...) { std::va_list ap; va_start(ap, f); int r = std::vwprintf(f, ap); va_end(ap); return r; }
+static int into(wchar_t* b, std::size_t n, const wchar_t* f, ...) { std::va_list ap; va_start(ap, f); int r = std::vswprintf(b, n, f, ap); va_end(ap); return r; }
+static int from(const wchar_t* b, const wchar_t* f, ...) { std::va_list ap; va_start(ap, f); int r = std::vswscanf(b, f, ap); va_end(ap); return r; }
+int main() {
+    char name[L_tmpnam];
+    std::FILE* const made = std::fopen(std::tmpnam(name), "w");
+    std::fputs("5 6\nZ", made);
+    std::fclose(made);
+    if (!std::freopen(name, "r", stdin)) return 50;
+    std::remove(name);
+    int r = std::wprintf(L"hello %d %ls %s %.2f\n", 7, L"wide", "narrow", 2.5);
+    std::wprintf(L"%d\n", r);
+    r = put(L"%d-%d\n", 3, 4);
+    wchar_t b[32]; int q = into(b, 32, L"<%ls>", L"in"); int v = 0; int g = from(L"77 x", L"%d", &v);
+    std::wprintf(L"%d %d %ls %d %d\n", r, q, b, g, v);
+    std::putwchar(L'p'); std::putwc(L'q', stdout); std::fputws(L"\n", stdout);
+    std::fwprintf(stdout, L"%5ls|%-5ls|\n", L"ab", L"cd");
+    int x = 0, y = 0; r = std::wscanf(L"%d %d", &x, &y); std::wprintf(L"%d %d %d\n", r, x, y);
+    std::wint_t c = std::getwchar(); c = std::getwchar(); std::wprintf(L"%lc\n", c);
+    r = std::wprintf(L"before\u00e9after\n"); std::wprintf(L"%d\n", r);
+    return std::fwide(stdout, 0) > 0 && std::printf("not seen") < 0 ? 42 : 51;
+}

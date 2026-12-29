@@ -1,0 +1,66 @@
+// #3409: the multibyte functions of <cstdlib>, <cuchar>, and the classes and mappings by name of <cwctype>, in the "C" locale.
+// The expected text is that of g++ 13 with glibc 2.39.
+#include <cstdlib>
+#include <cuchar>
+#include <cwctype>
+#include <cstdio>
+#include <cerrno>
+
+struct Row {   // the values in the order they are written
+    template<class... A> Row(A... a) {
+        (std::printf("%d ", static_cast<int>(a)), ...);
+        std::printf("\n");
+    }
+};
+static int code() {
+    const int r = errno == EILSEQ ? 1 : errno == 0 ? 0 : 2;
+    errno = 0;
+    return r;
+}
+
+int main() {
+    wchar_t w = L'#';
+    char b[8] = "#######";
+    wchar_t d[8] = L"#######";
+    Row{std::mblen("ab", 2), std::mblen("", 1), std::mblen("\xe9", 1), code(), std::mblen(nullptr, 0)};
+    Row{std::mbtowc(&w, "a", 1), w, std::mbtowc(&w, "a", 0), code(), std::mbtowc(&w, "\xe9", 1), code()};
+    Row{std::wctomb(b, L'x'), b[0], std::wctomb(nullptr, L'x'), std::wctomb(b, L'\u00e9'), code()};
+    Row{std::mbstowcs(d, "abc", 8), d[2], d[3], d[4]};
+    Row{std::mbstowcs(d, "wxyz", 2), d[1], d[2]};
+    Row{std::mbstowcs(nullptr, "wxyz", 0), std::mbstowcs(d, "a\xe9", 8), code()};
+    Row{std::wcstombs(b, L"abc", 8), b[2], b[3]};
+    Row{std::wcstombs(nullptr, L"wxyz", 0), std::wcstombs(b, L"a\u00e9", 8), code()};
+
+    std::mbstate_t st{};
+    char16_t c16 = 0;
+    char32_t c32 = 0;
+    char8_t c8 = 0;
+    Row{std::mbrtoc16(&c16, "a", 1, &st), c16, std::mbrtoc32(&c32, "b", 1, &st), c32, std::mbrtoc8(&c8, "c", 1, &st), c8};
+    Row{std::mbrtoc16(&c16, "", 1, &st), c16, std::mbrtoc16(&c16, "", 0, &st)};
+    st = std::mbstate_t{};
+    Row{std::mbrtoc16(&c16, "\xe9", 1, &st), code()};
+    st = std::mbstate_t{};
+    Row{std::c16rtomb(b, u'q', &st), b[0], std::c16rtomb(b, u'\u00e9', &st), code(), std::c16rtomb(nullptr, u'\u00e9', &st)};
+    st = std::mbstate_t{};
+    Row{std::c16rtomb(b, 0xd83d, &st), std::mbsinit(&st) != 0, std::c16rtomb(b, 0xde00, &st), code()};
+    st = std::mbstate_t{};
+    Row{std::c32rtomb(b, U'r', &st), b[0], std::c32rtomb(b, U'\u00e9', &st), code()};
+    st = std::mbstate_t{};
+    Row{std::c8rtomb(b, u8's', &st), b[0], std::c8rtomb(b, static_cast<char8_t>(0xc3), &st), std::mbsinit(&st) != 0,
+        std::c8rtomb(b, static_cast<char8_t>(0xa9), &st), code()};
+    st = std::mbstate_t{};
+    Row{std::c8rtomb(b, static_cast<char8_t>(0xa9), &st), code()};
+    st = std::mbstate_t{};
+    Row{std::c8rtomb(b, static_cast<char8_t>(0xe4), &st), std::c8rtomb(b, u8'a', &st), code()};
+
+    const char* const names[] = {"alnum", "alpha", "blank", "cntrl", "digit", "graph", "lower", "print", "punct", "space", "upper", "xdigit"};
+    for (const char* n : names) {
+        int k = 0;
+        for (std::wint_t c = 0; c < 256; ++c) k = (k * 3 + (std::iswctype(c, std::wctype(n)) != 0)) % 10007;
+        Row{k};
+    }
+    Row{std::wctype("nothing") == 0, std::wctype("alp") == 0};
+    Row{std::towctrans(L'a', std::wctrans("toupper")), std::towctrans(L'A', std::wctrans("tolower")),
+        std::towctrans(L'\u00e9', std::wctrans("toupper")), std::wctrans("no") == 0};
+    return 42;
+}
