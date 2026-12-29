@@ -532,6 +532,62 @@ static LookupResult members_of_member_template_instance(const Node& callee, Symb
     return out;
 }
 
+// The members `f` of the class that `rest` is in `rest::f`, with `using rest = typename M<Q>::type;`: no path of names
+// leads there. One that is an instance to be made is asked for. Empty for any other callee.
+static LookupResult members_behind_member_type(const Node& callee, SymbolTable& st, const Scope* scope,
+                                               const InstanceRegistry* registry) {
+    LookupResult out;
+    const Node* const name = callee.kind == NodeKind::TemplateId && !callee.children.empty() ? callee.children[0].get() : &callee;
+    if (!name || name->kind != NodeKind::QualifiedName || name->children.size() < 2 || !name->children.back()
+        || name->children.back()->kind != NodeKind::NameRef) return out;
+    NodePtr type = deep_copy(*name);
+    type->children.pop_back();
+    type->resolved_decl = nullptr;
+    if (type->children.size() == 1) {
+        NodePtr only = std::move(type->children[0]);
+        type = std::move(only);
+    }
+    // `Tag<E>::id`: a path of names that needs nothing from here.
+    if (type->kind == NodeKind::TemplateId || tree_has_dependent_name_ref(*type)) return out;
+    if (!registry) registry = st.instance_registry();
+    // Alias after alias; only an instance knows a dependent one, `using rest = typename Un<List<T...>>::type;`.
+    for (int hop = 0; type->kind == NodeKind::NameRef; ++hop) {
+        const Declaration* alias = type->resolved_decl;
+        if (!alias) {
+            LookupRequest at;
+            at.path = {type->text};
+            at.from_scope = const_cast<Scope*>(scope);
+            const LookupResult found = lookup_visible_at(st, at, callee.tu_order);
+            alias = found.candidates.size() == 1 ? found.candidates[0] : nullptr;
+        }
+        const Node* const target = alias && alias->ast_node ? ast_helpers::alias_target_of(*alias->ast_node) : nullptr;
+        if (!target) break;
+        if (hop == 16 || tree_has_dependent_name_ref(*target)) return out;
+        scope = alias->owning_scope;
+        NodePtr behind = deep_copy(*target);
+        type = std::move(behind);
+    }
+    const long guesses = undecided_alias_pick_count();
+    NodePtr reduced = deep_copy(*type);
+    reduce_inferred_alias_ids(reduced, st);
+    if (undecided_alias_pick_count() == guesses) type = std::move(reduced);   // a guess is no class to look in
+    const Node* const named = type ? ast_helpers::peel_cv(type.get()) : nullptr;
+    // (`Un<List<int>>::rest`, not reduced: the class template's own text is no answer.)
+    if (named && named->kind == NodeKind::QualifiedName && named->children.size() > 1 && named->children[0]
+        && named->children[0]->kind == NodeKind::TemplateId) {
+        request_class_instance(*named->children[0], st);
+        return out;
+    }
+    const Declaration* const cls = named ? class_decl_for_type(*named, st, scope, registry) : nullptr;
+    if (!cls || cls->is_template || cls->is_dependent) {
+        if (named) request_class_instance(*named, st);
+        return out;
+    }
+    const ClassMembers members = class_member_lookup(*cls, *name->children.back(), st);
+    if (members.found && !members.unknown) out.candidates.assign(members.found->begin(), members.found->end());
+    return out;
+}
+
 bool collect_call_candidates(SymbolTable& st, const Node& callee,
                              Scope* scope, const Node& args,
                              const InstanceRegistry* registry,
@@ -586,6 +642,7 @@ bool collect_call_candidates(SymbolTable& st, const Node& callee,
             : (path.size() == 1 && !global_qualified)
             ? lookup_visible_at(st, req, callee.tu_order)
             : lookup(st, req);
+        if (path.size() > 1 && !res.found_any()) res = members_behind_member_type(callee, st, scope, registry);
     }
     // #1601 — [temp.res]/[temp.dep.candidate]: an unqualified callee
     // name already BOUND where it was written keeps that binding's

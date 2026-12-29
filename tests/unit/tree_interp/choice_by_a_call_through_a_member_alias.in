@@ -1,0 +1,79 @@
+// #3451 -- a type chosen by the value of a call whose callee is named through a type alias of the class,
+// `using rest = typename Wrap<Plain>::type; using type = typename If<rest::no(), int, char>::type;`. No path of names
+// leads to `rest::no`, and an instance that is not made yet has no `no`: the choice waits, it is not the primary's.
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <bool B, class T, class F> struct If { using type = T; };
+template <class T, class F> struct If<false, T, F> { using type = F; };
+template <bool B, class T, class F> using If_t = typename If<B, T, F>::type;
+template <class T> struct Id { using type = T; };
+
+struct Plain {
+    static constexpr bool no() { return false; }
+    static constexpr bool yes() { return true; }
+    template <class U> static constexpr bool has() { return sizeof(U) == 1; }
+};
+template <class... T> struct List {
+    static constexpr int size = sizeof...(T);
+    static constexpr bool no() { return size < 0; }
+    template <class U> static constexpr bool has() { return (same<T, U> || ...); }
+    template <class U> struct front { using type = List<U, T...>; };
+};
+template <class L> struct Wrap { using type = L; };
+
+// The alias names a member type of an instance, a class, or an instance; in a template and in a plain class.
+template <class H> struct A1 { using rest = typename Wrap<Plain>::type; using type = typename If<rest::no(), int, char>::type; };
+template <class H> struct A2 { using rest = typename Wrap<List<>>::type; using type = typename If<rest::no(), int, char>::type; };
+template <class H> struct A3 { using rest = Plain; using type = typename If<rest::template has<H>(), int, char>::type; };
+template <class H> struct A4 { using rest = List<>; using type = typename If<rest::template has<H>(), int, char>::type; };
+template <class H> struct A5 { using type = typename If<Wrap<Plain>::type::no(), int, char>::type; };
+template <class H> struct A6 { using rest = typename Wrap<H>::type; using type = typename If<rest::template has<int>(), int, char>::type; };
+struct A7 { using rest = typename Wrap<Plain>::type; using type = typename If<rest::no(), int, char>::type; };
+struct A8 { using rest = typename Wrap<List<long>>::type; using type = If_t<rest::has<long>(), int, char>; };
+template <class H> struct A9 { using first = typename Wrap<Plain>::type; using rest = first; using type = If_t<rest::yes(), H, char>; };
+
+// The type that is chosen is a class of the same alias.
+template <class H> struct B1 { using rest = List<>; using type = If_t<rest::template has<H>(), Id<rest>, Id<List<H>>>; };
+template <class H> struct B2 { using rest = typename Wrap<List<>>::type; using type = If_t<rest::no(), Id<rest>, typename rest::template front<H>>; };
+
+// A list without repetitions.
+template <class L> struct Uniq;
+template <> struct Uniq<List<>> { using type = List<>; };
+template <class H, class... T> struct Uniq<List<H, T...>> {
+    using rest = typename Uniq<List<T...>>::type;
+    using type = typename If<rest::template has<H>(), Id<rest>, typename rest::template front<H>>::type::type;
+};
+
+// The same list turned around: no call, the class in front of `front` is the alias of a member type.
+template <class L> struct Turn;
+template <> struct Turn<List<>> { using type = List<>; };
+template <class H, class... T> struct Turn<List<H, T...>> {
+    using rest = typename Turn<List<T...>>::type;
+    using type = typename rest::template front<H>::type;
+};
+
+int main() {
+    if (!same<A1<int>::type, char>) return 50;
+    if (!same<A2<int>::type, char>) return 51;
+    if (!same<A3<int>::type, char> || !same<A3<char>::type, int>) return 52;
+    if (!same<A4<int>::type, char>) return 53;
+    if (!same<A5<int>::type, char>) return 54;
+    if (!same<A6<List<int>>::type, int> || !same<A6<List<char>>::type, char>) return 55;
+    if (!same<A7::type, char>) return 56;
+    if (!same<A8::type, int>) return 57;
+    if (!same<A9<long long>::type, long long>) return 58;
+    // As the type of an object, not only as an argument.
+    A2<int>::type c = 1;
+    if (sizeof(c) != 1 || c != 1) return 59;
+    using V = B1<int>::type;
+    using U = V::type;
+    if (U::size != 1 || !same<U, List<int>>) return 60;
+    if (B2<int>::type::type::size != 1) return 61;
+    using One = Uniq<List<int>>::type;
+    if (One::size != 1) return 62;
+    using Two = Uniq<List<int, char, int, char, char>>::type;
+    if (Two::size != 2 || !same<Two, List<int, char>>) return 63;
+    if (!same<Uniq<List<int, char, long, int>>::type, List<char, long, int>>) return 64;
+    if (!same<Turn<List<int, char, long>>::type, List<int, char, long>>) return 65;
+    return 42;
+}

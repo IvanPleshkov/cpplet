@@ -1782,7 +1782,7 @@ const Node* type_alias_template_for_use(const Node& tid,
 // `class_member_reads` false: (1) and (2) only, the calls walked whole —
 // the pre-#2058 rule a CUT pick answers by (`pre_2058_pick`).
 bool any_dependent_name_ref(const Node& n);  // defined below
-bool holds_call(const Node& n);              // defined below
+using ast_helpers::holds_call;
 // Is there the size or the alignment of a class in `a` that has no layout yet?
 bool holds_size_not_known_yet(const Node& a, const TargetMaps& maps) {
     if (a.kind == NodeKind::SizeofType || a.kind == NodeKind::SizeofExpr)
@@ -2049,15 +2049,6 @@ bool some_nttp_arg_wants_evaluation(const Node& primary_tdecl,
 }
 
 bool any_dependent_name_ref(const Node& n);  // defined below
-
-// `n` holds a call that is evaluated.
-bool holds_call(const Node& n) {
-    if (n.kind == NodeKind::DecltypeExpr || n.kind == NodeKind::LambdaExpr) return false;
-    if (n.kind == NodeKind::CallExpr) return true;
-    for (const auto& c : n.children)
-        if (c && holds_call(*c)) return true;
-    return false;
-}
 
 // The alias template `tid` names, or null.
 const Declaration* alias_template_of(const Node& tid) {
@@ -2387,7 +2378,12 @@ bool names_what_hangs_on_a_call(NodePtr& type, SymbolTable& st, bool& shown, int
         if (!target || any_dependent_name_ref(*target)) return false;
         NodePtr copy = deep_copy(*target);
         bool in_the_copy = false;
-        return hangs_on_a_call(copy, st, in_the_copy, hops + 1);
+        const bool hangs = hangs_on_a_call(copy, st, in_the_copy, hops + 1);
+        if (!hangs && in_the_copy) {   // the call has a value
+            type = std::move(copy);
+            shown = true;
+        }
+        return hangs;
     }
     // `S<5>::type` with a `using type = conditional_t<(g(N) > 3), int*, A>;` in `S`.
     if (type->kind == NodeKind::QualifiedName && type->children.size() == 2 && type->children[0] && type->children[1]
@@ -2407,15 +2403,25 @@ bool names_what_hangs_on_a_call(NodePtr& type, SymbolTable& st, bool& shown, int
                 copy = member_alias_type_as_written(*type, st);
                 if (!copy || undecided_alias_pick_count() != guesses) return true;
             }
-            if (hangs_on_a_call(copy, st, in_the_copy, hops + 1)) {
+            const bool hangs = hangs_on_a_call(copy, st, in_the_copy, hops + 1);
+            if (hangs || in_the_copy) {   // (`in_the_copy`: the call has a value)
                 type = std::move(copy);
                 shown = true;
-                return true;
+                return hangs;
             }
         }
     }
     bool hangs = false;
-    for (NodePtr& c : type->children) if (c) hangs |= names_what_hangs_on_a_call(c, st, shown, hops + 1);
+    for (std::size_t i = 0; i < type->children.size(); ++i) {
+        if (!type->children[i]) continue;
+        // `type` in `V::type` and `S` in `S<int>` are read where they stand.
+        const bool stays = type->kind == NodeKind::QualifiedName ? i > 0 : type->kind == NodeKind::TemplateId && i == 0;
+        NodePtr copy = stays ? deep_copy(*type->children[i]) : nullptr;
+        bool in_the_copy = false;
+        hangs |= stays ? names_what_hangs_on_a_call(copy, st, in_the_copy, hops + 1)
+                       : names_what_hangs_on_a_call(type->children[i], st, shown, hops + 1);
+    }
+    if (type->kind == NodeKind::QualifiedName) ast_helpers::flatten_qualified_names(*type);
     return hangs;
 }
 
@@ -2969,7 +2975,7 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
         // is chosen by what `B<int>` can do.
         const InstanceRegistry* reg = maps.st->instance_registry();
         if (reg && !reg->root_ast()
-            && (waits_for_a_class || std::any_of(requested.begin(), requested.end(),
+            && (class_requests_waited_for() != classes_waited_for || std::any_of(requested.begin(), requested.end(),
                            [&](const Node* r) {
                                // `S<Tu<>>::t` with `U = In<sizeof(T)>` too.
                                const NodePtr full = r ? complete_defaulted_template_args(*r, *maps.ti) : nullptr;
@@ -5972,8 +5978,11 @@ NodePtr try_inline_class_member(
         } else {
             // `R::num` in an instance over `std::kilo`.
             const Node* target = head_raw;
+            const long guesses = undecided_alias_pick_count();
             for (int hops = 0; target && target->kind != NodeKind::TemplateId && hops < 32; ++hops)
                 target = canonical::peel_alias_target(*target);
+            // `U::size`, `U` the type that `If_t<rest::no(), A, B>` chooses: an instance answers it.
+            if (undecided_alias_pick_count() != guesses) return nullptr;
             if (target) head_raw = target;
         }
     }
@@ -6002,9 +6011,12 @@ NodePtr try_inline_class_member(
                 found = true;
                 // `std::milli`. What `If<bool(T::value), A, B>::type` names is asked for in the
                 // next step, with the value.
-                if (named->kind != NodeKind::TemplateId && !names_template_id(*named))
+                if (named->kind != NodeKind::TemplateId && !names_template_id(*named)) {
+                    const long guesses = undecided_alias_pick_count();
                     if (const Node* const target = canonical::peel_alias_target(*named))
                         named = deep_copy(*target);
+                    if (undecided_alias_pick_count() != guesses) return nullptr;
+                }
             }
             if (found && named->kind == NodeKind::NameRef) {
                 auto member = std::make_unique<Node>();
@@ -6662,6 +6674,11 @@ bool names_constant_of_class_pattern(const Node& n, const SubstitutionMap& mappi
         && (n.resolved_decl ? (n.resolved_decl->kind == DeclKind::Variable || n.resolved_decl->kind == DeclKind::Function)
                                   && is_member_of_class_pattern(*n.resolved_decl)
                             : n.is_dependent || called)) return true;   // (overloaded functions have no pin)
+    // `rest::no()`, `rest` a type alias of the class: outside of it nobody knows the name.
+    if (const Node* const first = called && n.kind == NodeKind::QualifiedName && !n.children.empty() ? n.children[0].get() : nullptr;
+        first && first->kind == NodeKind::NameRef && first->resolved_decl && !mapping.count(first->text)
+        && first->resolved_decl->kind == DeclKind::Type && !first->resolved_decl->is_template
+        && is_member_of_class_pattern(*first->resolved_decl)) return true;
     for (std::size_t i = 0; i < n.children.size(); ++i)
         if (n.children[i] && names_constant_of_class_pattern(*n.children[i], mapping, packs, i == 0
                 && (n.kind == NodeKind::CallExpr || (called && n.kind == NodeKind::TemplateId)))) return true;

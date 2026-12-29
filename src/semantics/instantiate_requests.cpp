@@ -1440,6 +1440,8 @@ bool name_the_owner(Node& path, SymbolTable& st) {
             const Scope* const members = primary ? class_scope_of(*primary) : nullptr;
             const auto* const named = members ? members->find_direct(path.children[1]->text) : nullptr;
             member = named && named->size() == 1 ? named->front() : nullptr;
+            // `template <class H, class... T> struct Un<List<H, T...>> { using rest = …; };`: a specialization has it.
+            if (!member && primary && !st.specializations_of(primary).empty()) return false;
         }
         if (!member || member->kind != DeclKind::Type || member->is_template || !member->ast_node
             || !ast_helpers::alias_target_of(*member->ast_node)) return true;

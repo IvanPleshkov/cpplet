@@ -105,6 +105,15 @@ inline void flatten_qualified_names(Node& n) {
     n.children = std::move(parts);
 }
 
+// `n` holds a call that is evaluated.
+inline bool holds_call(const Node& n) {
+    if (n.kind == NodeKind::DecltypeExpr || n.kind == NodeKind::LambdaExpr) return false;
+    if (n.kind == NodeKind::CallExpr) return true;
+    for (const auto& c : n.children)
+        if (c && holds_call(*c)) return true;
+    return false;
+}
+
 // The type an alias declaration names: `children[0]` for
 // `typedef T N;` (the name is children[1]), `children[1]` for
 // `using N = T;` (the name is children[0]). Null for anything else or

@@ -483,9 +483,18 @@ NodePtr member_of_made_class(const Node& qname, SymbolTable& st) {
 }
 
 NodePtr read_qname_member(const Node& qname, SymbolTable& st) {
-    NodePtr named = reduce_qname_member_as_written(qname, st);
-    if (!named || (named->kind == NodeKind::QualifiedName && holds_template_id(*named)))
+    NodePtr named;
+    bool guessed = false;
+    {
+        const UndecidedAliasPicksApart apart;
+        const long guesses = undecided_alias_pick_count();
+        named = reduce_qname_member_as_written(qname, st);
+        guessed = undecided_alias_pick_count() != guesses;
+    }
+    // What the text only guesses, the class knows.
+    if (guessed || !named || (named->kind == NodeKind::QualifiedName && holds_template_id(*named)))
         if (NodePtr type = member_of_made_class(qname, st)) return type;
+    if (guessed) note_undecided_alias_pick();
     expand_member_alias_templates(named, st);
     if (NodePtr collapsed = named ? collapsed_reference_argument(*named, st) : nullptr) return collapsed;
     return named;
@@ -1417,6 +1426,7 @@ NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
     // level only, with the matcher's own filler; the written
     // arguments stay as they are.
     std::vector<const Node*> spec_requested = requested_args;
+    std::vector<NodePtr> values_of_calls;
     NodePtr completed_head;
     bool value_waits = false;   // a filled `N = f(A<char>::v)`, not a value yet
     if (!st.specializations_of(primary).empty()
@@ -1463,6 +1473,19 @@ NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
     if (!st.specializations_of(primary).empty()) {
         const long waited_for = class_requests_waited_for();
         SpecMatch sm = select_specialization(st, *primary, spec_requested);
+        // `If<Plain::has<int>(), A, B>::type`: the call may have a value.
+        for (std::size_t i = 0; sm.undecided && i < spec_requested.size(); ++i) {
+            if (!spec_requested[i] || !binds_non_type_parameter(primary->template_decl_node, i)
+                || !ast_helpers::holds_call(*spec_requested[i]) || has_dependent(*spec_requested[i])) continue;
+            Node valued;
+            valued.kind = NodeKind::TemplateArgList;
+            valued.children.push_back(deep_copy(*spec_requested[i]));
+            semantics::fold_template_arg_constants(valued, st);
+            if (!valued.children[0] || ast_helpers::holds_call(*valued.children[0])) continue;
+            values_of_calls.push_back(std::move(valued.children[0]));
+            spec_requested[i] = values_of_calls.back().get();
+            sm = select_specialization(st, *primary, spec_requested);
+        }
         // #2172 — no specialisation matched only because a non-type
         // argument is not a value yet (SpecMatch::undecided): the
         // primary is NOT proven (`cond_t<sm<T>::value, long, X>` with
