@@ -1,0 +1,33 @@
+// `D{…}` of an aggregate initializes the members of its anonymous structs and unions too ([dcl.init.aggr]):
+// `noexcept(D{})` counts their default member initializers.
+int f();
+constexpr int g() noexcept { return 1; }
+struct Throws { Throws() { } };
+
+struct A { struct { int m = f(); }; };
+struct B { union { int m = f(); char c; }; };
+struct C { struct { int m = g(); }; };
+struct D { union { int m = g(); char c; }; };
+struct E { struct { Throws t; }; };
+struct F { struct { struct { int m = f(); }; }; };
+struct G { int a; struct { int b; int m = f(); }; union { int u; char c; }; int z = g(); };
+struct H { int a = 1; union { int u = f(); char c; }; int z = g(); };
+struct Base { };
+struct I : Base { struct { int m = f(); }; };
+union U { struct { int a, b = g(); }; int c; };
+template<class T> struct J { struct { int m = T::make(); }; };
+struct Loud { static int make(); };
+struct Quiet { static int make() noexcept; };
+
+int main() {
+    if (noexcept(A{}) || noexcept(B{}) || !noexcept(C{}) || !noexcept(D{})) return 50;
+    if (noexcept(E{}) || noexcept(F{})) return 51;
+    if (!noexcept(G{1, 2, 3, 4, 5}) || !noexcept(G{1, 2, 3}) || noexcept(G{1, 2})) return 52;   // without braces
+    if (!noexcept(G{1, {2, 3}, {4}}) || noexcept(G{1, {2}, {4}}) || noexcept(G{1})) return 53;  // and with them
+    if (noexcept(H{.a = 2}) || !noexcept(H{.u = 2}) || !noexcept(H{.a = 1, .c = 'x'})) return 54;
+    if (!noexcept(H{1, 2}) || !noexcept(H{1, {2}, 4})) return 55;
+    if (noexcept(I{}) || !noexcept(I{{}, {1}})) return 56;
+    if (!noexcept(U{})) return 57;
+    if (noexcept(J<Loud>{}) || !noexcept(J<Quiet>{})) return 58;
+    return 42;
+}

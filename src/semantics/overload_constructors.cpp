@@ -3050,13 +3050,7 @@ struct ListInitialization {
 
     Answer parts(const Declaration& cls, const Clauses& clauses, std::size_t& pos) const {
         const Node* const body = semantics::class_body_of(&cls);
-        if (!body || std::any_of(body->children.begin(), body->children.end(),
-                                 [](const NodePtr& m) { return m && ast_helpers::is_anonymous_member(*m); }))
-            return std::nullopt;
-        const auto fields = semantics::own_data_members(&cls, st);
-        if (std::any_of(fields.begin(), fields.end(), [](const Declaration* f) {
-                return !f || !f->ast_node || f->ast_node->children.empty() || !f->ast_node->children[0]; }))
-            return std::nullopt;
+        if (!body) return std::nullopt;
         Answer all = true;
         for (const Declaration* base : concrete_member_bases(&cls, st, st.instance_registry())) {
             Node name;
@@ -3065,25 +3059,94 @@ struct ListInitialization {
             name.resolved_decl = const_cast<Declaration*>(base);
             all = both(all, element(name, base->owning_scope, nullptr, clauses, pos));
         }
-        const bool is_union = body->keyword_id == KeywordId::Union;
+        return both(all, members(cls, *body, body->keyword_id == KeywordId::Union, clauses, pos));
+    }
+
+    // A member as an element: a data member, or an anonymous class with the members in it.
+    struct Part {
+        const Declaration* field = nullptr;
+        const Node* anonymous = nullptr;
+        std::vector<Part> inner;
+
+        bool any(const std::function<bool(const Declaration&)>& test) const {
+            return field ? test(*field)
+                         : std::any_of(inner.begin(), inner.end(), [&](const Part& p) { return p.any(test); });
+        }
+    };
+
+    // The parts that `body`, of `cls` or of an anonymous class in it, declares; none when one is not understood.
+    static std::optional<std::vector<Part>> parts_of(const Declaration& cls, const Node& body) {
+        std::vector<Part> out;
+        for (const NodePtr& m : body.children) {
+            const Node* n = m.get();
+            while (n && n->kind == NodeKind::DeclModifierList) n = n->children.empty() ? nullptr : n->children.back().get();
+            if (!n) continue;
+            if (ast_helpers::is_anonymous_member(*n)) {
+                const auto own = std::find_if(n->children.begin(), n->children.end(), [](const NodePtr& c) {
+                    return c && c->kind == NodeKind::ClassBody; });
+                auto inner = parts_of(cls, **own);
+                if (!inner) return std::nullopt;
+                out.push_back({nullptr, n, std::move(*inner)});
+                continue;
+            }
+            if ((n->kind != NodeKind::VarDecl && n->kind != NodeKind::BitFieldDecl && n->kind != NodeKind::FieldDecl)
+                || ast_helpers::is_unnamed_bit_field(*n)) continue;
+            const auto* const found = cls.introduced_scope && n->children.size() > 1 && n->children[0] && n->children[1]
+                ? cls.introduced_scope->find_direct(n->children[1]->text) : nullptr;
+            if (!found) return std::nullopt;
+            const auto of_node = [&](const Declaration* d) { return d && d->kind == DeclKind::Variable && d->ast_node == n; };
+            const auto d = std::find_if(found->begin(), found->end(), of_node);
+            if (d == found->end()) return std::nullopt;
+            if (!(*d)->is_static_member) out.push_back({*d, nullptr, {}});
+        }
+        return out;
+    }
+
+    // A variant member with an initializer: the one in an anonymous struct makes that no such member.
+    static bool initialized(const Part& p) {
+        return p.field ? member_initializer(*p.field->ast_node) != nullptr
+                       : p.anonymous->keyword_id == KeywordId::Union && std::any_of(p.inner.begin(), p.inner.end(), initialized);
+    }
+
+    Answer members(const Declaration& cls, const Node& body, bool is_union, const Clauses& clauses, std::size_t& pos) const {
+        const auto parts = parts_of(cls, body);
+        return parts ? members(*parts, is_union, clauses, pos) : std::nullopt;
+    }
+
+    Answer members(const std::vector<Part>& parts, bool is_union, const Clauses& clauses, std::size_t& pos) const {
         const bool designated = pos == 0 && !clauses.empty() && clauses[0]->kind == NodeKind::DesignatedInit;
-        for (const Declaration* f : fields) {
-            const Node& type = *f->ast_node->children[0];
+        const auto clause_for = [&](const Declaration& f) -> const Node* {
+            const Node* value = nullptr;
+            for (const NodePtr& c : clauses)
+                if (c->children.size() == 2 && c->children[0] && c->children[0]->text == f.name) value = c->children[1].get();
+            return value;
+        };
+        Answer all = true;
+        for (const Part& p : parts) {
+            const bool inner_union = p.anonymous && p.anonymous->keyword_id == KeywordId::Union;
+            Clauses nothing;
             if (designated) {
-                const Node* value = nullptr;
-                for (const NodePtr& c : clauses)
-                    if (c->children.size() == 2 && c->children[0] && c->children[0]->text == f->name) value = c->children[1].get();
-                std::size_t none = clauses.size();
-                if (value || !is_union)
-                    all = both(all, value ? object(type, f->owning_scope, *value, true)
-                                          : element(type, f->owning_scope, f, clauses, none));
+                const bool named = p.any([&](const Declaration& f) { return clause_for(f) != nullptr; });
+                std::size_t none = clauses.size(), first = 0;
+                if (!named && is_union) continue;
+                if (p.anonymous)   // `{.m = 1}` names a member of an anonymous class as its own
+                    all = both(all, members(p.inner, inner_union, named ? clauses : nothing, first));
+                else
+                    all = both(all, named ? object(*p.field->ast_node->children[0], p.field->owning_scope, *clause_for(*p.field), true)
+                                          : element(*p.field->ast_node->children[0], p.field->owning_scope, p.field, clauses, none));
                 continue;
             }
             // A union initializes one member, without a clause the one with an initializer.
-            if (is_union && pos >= clauses.size() && !member_initializer(*f->ast_node)
-                && std::any_of(fields.begin(), fields.end(), [](const Declaration* g) { return member_initializer(*g->ast_node); }))
+            if (is_union && pos >= clauses.size() && !initialized(p) && std::any_of(parts.begin(), parts.end(), initialized))
                 continue;
-            all = both(all, element(type, f->owning_scope, f, clauses, pos));
+            if (!p.anonymous) {
+                all = both(all, element(*p.field->ast_node->children[0], p.field->owning_scope, p.field, clauses, pos));
+            } else if (pos < clauses.size() && clauses[pos]->kind == NodeKind::InitList) {
+                std::size_t first = 0;
+                all = both(all, members(p.inner, inner_union, clauses[pos++]->children, first));
+            } else {
+                all = both(all, members(p.inner, inner_union, clauses, pos));
+            }
             if (is_union) break;
         }
         if (designated) pos = clauses.size();
