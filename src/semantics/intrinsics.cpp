@@ -1509,6 +1509,7 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
     };
     KeywordId access = default_member_access(*body);
     bool declares_ctor = false, declares_default_ctor = false;
+    std::vector<const Node*> default_ctors;
     for (const auto& child : body->children) {
         if (!child) continue;
         if (child->kind == NodeKind::AccessSpec) { access = child->keyword_id; continue; }
@@ -1530,7 +1531,7 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
                 || std::all_of((*params)->children.begin(), (*params)->children.end(),
                        [](const NodePtr& p) { return p && p->children.size() >= 3; }))) {
                 declares_default_ctor = true;
-                if (!fn->is_defaulted || fn->is_deleted) result.default_ctor_trivial = false;
+                default_ctors.push_back(fn);
             }
         }
         if (uses_an_assignment(*fn)) {
@@ -1637,6 +1638,34 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
         state.decl = fn;
         result.operations[static_cast<std::size_t>(op)].push_back(state);
     }
+    // The default constructor that is chosen, `S() requires C = default;` beside `S() {}` ([special]/6): one whose
+    // clause does not hold is none, and one whose clause holds is better than one without.
+    if (default_ctors.size() > 1) {
+        std::vector<const Node*> with_clause;
+        for (std::size_t i = 0; i < default_ctors.size();) {
+            const auto& parts = default_ctors[i]->children;
+            const auto clause = std::find_if(parts.begin(), parts.end(), [](const NodePtr& c) {
+                return c && c->kind == NodeKind::RequiresClause && !c->children.empty() && c->children[0]; });
+            if (clause != parts.end()) {
+                const ConstraintResult cr = evaluate_constraint(*(*clause)->children[0], {}, {}, st, scope);
+                if (!cr.satisfied && !cr.undecided) {
+                    default_ctors.erase(default_ctors.begin() + static_cast<std::ptrdiff_t>(i));
+                    continue;
+                }
+                if (cr.satisfied && !cr.undecided) with_clause.push_back(default_ctors[i]);
+            }
+            ++i;
+        }
+        if (!with_clause.empty()) {
+            const Scope* const at = scope ? scope : &st.root();
+            default_ctors.clear();
+            for (const Node* const a : with_clause)
+                if (std::none_of(with_clause.begin(), with_clause.end(), [&](const Node* b) {
+                        return b != a && member_more_constrained(*b, *a, st, at); })) default_ctors.push_back(a);
+        }
+    }
+    for (const Node* const fn : default_ctors)
+        if (!fn->is_defaulted || fn->is_deleted) result.default_ctor_trivial = false;
     // #2910 — a class may declare several PROSPECTIVE destructors
     // ([class.dtor]/4); the selected one is viable and more constrained
     // than every other viable one, and a constrained declaration is more
