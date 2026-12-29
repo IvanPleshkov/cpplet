@@ -4431,6 +4431,26 @@ bool select_user_conversion(const Node& from_type,
     return false;
 }
 
+bool closure_converts_to(const Node& from, const Node& written, const Declaration& cls, const Node& to, SymbolTable& st,
+                         const Scope* scope) {
+    // The signature of a generic closure is a guess here: the return type, the constraints and `auto&` are not read. The
+    // conversion function is const, not volatile; and `bool` is a second conversion, narrowing in braces.
+    const Declaration* const op = verdict_is_closure_class(&cls) ? closure_call_operator(cls) : nullptr;
+    if (!op || op->is_template) return false;
+    const auto behind_aliases = [&](const Node& n) {
+        const Node* const a = alias_target_type(n, st, scope);
+        return a ? deep_copy(*a) : nullptr;
+    };
+    const Node* object = peel_type_alias_chain(&written, st, scope, st.instance_registry());
+    if (object && object->kind == NodeKind::ReferenceType && !object->children.empty()) object = object->children[0].get();
+    if (value_category::is_cv_qualified_type(object, KeywordId::Volatile, behind_aliases)) return false;
+    const Node* wanted = refbind::peel_ref_and_cv(&to);
+    if (wanted) wanted = ast_helpers::peel_cv(peel_type_alias_chain(wanted, st, scope, st.instance_registry()));
+    return wanted && wanted->kind == NodeKind::PointerType
+        && user_conversion_exists(from, &cls, to, nullptr, st, scope, /*src_lvalue=*/false, /*src_const=*/false,
+                                  /*to_lvalue_ref=*/false, /*allow_explicit=*/false);
+}
+
 bool user_conversion_exists(const Node& from_type, const Declaration* from_cls, const Node& to_type,
                             const Declaration* to_cls, SymbolTable& st, const Scope* scope, bool src_lvalue,
                             bool src_const, bool to_lvalue_ref, bool allow_explicit,

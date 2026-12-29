@@ -845,6 +845,13 @@ bool user_conversion_exists(const Node& from_type,
                             std::string* specialization_identity = nullptr,
                             bool* undecided = nullptr);
 
+// Does an object of `cls`, a closure without captures and of the type `from` (`written` with its reference and
+// qualifiers), convert to `to`, a pointer to function
+// ([expr.prim.lambda.closure]/8)? The class declares no such function, `user_conversion_exists` has none to name.
+// False for a generic closure, whose signature is not known here.
+bool closure_converts_to(const Node& from, const Node& written, const Declaration& cls, const Node& to, SymbolTable& st,
+                         const Scope* scope);
+
 // [over.match.copy]/1 — the conversion function `fn` of `from_cls` and the
 // converting constructors of `to_cls` are candidates of ONE choice, which
 // `user_conversion_exists` does not make: whether a constructor taking the

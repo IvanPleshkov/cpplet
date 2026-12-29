@@ -1,0 +1,69 @@
+// A closure without captures converts to a pointer to function ([expr.prim.lambda.closure]/8): the traits, the
+// concepts and the requirements say so, as a call does.
+#include <concepts>
+#include <type_traits>
+#include <variant>
+
+using F = int (*)(int);
+using N = int (*)(int) noexcept;
+
+struct None {};
+struct Table { F first = nullptr; void set(F f) { first = f; } };
+
+template <class T> concept FromParens = requires { T([](int x) { return x + 1; }); };
+template <class T> concept FromBraces = requires { T{[](int x) { return x + 1; }}; };
+template <class T> concept FromCast = requires { static_cast<T>([](int x) { return x + 1; }); };
+template <class T> concept FromCStyle = requires { (T)[](int x) { return x + 1; }; };
+
+template <class T> concept given_a_closure = requires(T t) { t.set([](int x) { return x; }); t.first = [](int x) { return x; }; };
+
+template <class T> requires std::convertible_to<T, F> int kind(T) { return 1; }
+template <class T> int kind(T) { return 2; }
+
+template <class T> std::enable_if_t<std::is_convertible_v<T, F>, int> apply(T f, int x) { F p = f; return p(x); }
+template <class T> std::enable_if_t<!std::is_convertible_v<T, F>, int> apply(T f, int x) { return 100 + f(x); }
+
+// Closure, pointer, `bool`: the second conversion is narrowing.
+template <class T> constexpr auto braces_bool(T t) -> decltype(bool{t}, 1) { return 1; }
+constexpr int braces_bool(...) { return 2; }
+
+int main() {
+    int k = 5;
+    auto plain = [](int x) { return x * 2; };
+    auto quiet = [](int x) noexcept { return x; };
+    auto generic = [](auto x) { return x; };
+    volatile auto changing = [](int x) { return x; };
+    auto by_reference = [](auto& x) { return x; };
+    auto halves = [](auto x) { return x * 0.5; };
+    auto integral = []<std::integral T>(T x) { return x; };
+    auto counts = [n = 0](int x) mutable { return n += x; };
+    auto copies = [k](int x) { return x + k; };
+    auto refers = [&k](int x) { return x + k; };
+    using P = decltype(plain);
+
+    static_assert(std::is_convertible_v<P, F> && std::is_convertible_v<P&, F> && std::is_convertible_v<const P&, F>);
+    static_assert(std::is_convertible_v<P, const F&> && std::is_convertible_v<P, F&&> && !std::is_convertible_v<P, F&>);
+    static_assert(!std::is_convertible_v<P, N> && std::is_convertible_v<decltype(quiet), N> && std::is_convertible_v<decltype(quiet), F>);
+    static_assert(!std::is_convertible_v<P, int (*)(long)> && !std::is_convertible_v<P, void (*)(int)> && !std::is_convertible_v<P, int (*)()>);
+    static_assert(!std::is_convertible_v<P, void*> && !std::is_convertible_v<P, int> && !std::is_convertible_v<P, None>);
+    static_assert(!std::is_convertible_v<volatile P, F> && !std::is_convertible_v<volatile P&, F> && !std::is_constructible_v<F, const volatile P&>);
+    static_assert(!std::is_convertible_v<decltype(changing)&, F> && !std::is_constructible_v<F, decltype(changing)&> && !std::is_assignable_v<F&, decltype(changing)&>);
+    static_assert(!std::is_constructible_v<std::variant<int, bool>, P> && braces_bool(plain) == 2);
+    static_assert(!std::is_convertible_v<decltype(by_reference), F> && !std::is_convertible_v<decltype(halves), F> && !std::is_convertible_v<decltype(integral), double (*)(double)>);
+    static_assert(!std::is_convertible_v<decltype(generic), N> && !std::is_convertible_v<decltype(generic), int (*)()>);
+    static_assert(!std::is_convertible_v<decltype(copies), F> && !std::is_convertible_v<decltype(refers), F> && !std::is_convertible_v<decltype(counts), F>);
+    static_assert(std::is_constructible_v<F, P> && !std::is_constructible_v<F, decltype(copies)> && !std::is_constructible_v<N, P>);
+    static_assert(std::is_assignable_v<F&, P> && !std::is_assignable_v<F&, decltype(copies)> && std::is_nothrow_constructible_v<F, P>);
+    static_assert(std::is_nothrow_convertible_v<P, F> && std::is_invocable_v<void (*)(F), P> && !std::is_invocable_v<void (*)(F), decltype(copies)>);
+    static_assert(FromParens<F> && FromBraces<F> && FromCast<F> && FromCStyle<F>);
+    static_assert(!FromParens<None> && !FromBraces<None> && !FromCast<None> && !FromBraces<int>);
+
+    if (kind(plain) != 1 || kind(halves) != 2) return 50;
+    if (kind(copies) != 2 || kind(3) != 2) return 51;
+    if (apply(plain, 4) != 8 || apply(copies, 4) != 109) return 52;
+    if (!given_a_closure<Table>) return 53;
+    Table t;
+    t.set(generic);
+    if (t.first(7) != 7) return 54;
+    return 42;
+}
