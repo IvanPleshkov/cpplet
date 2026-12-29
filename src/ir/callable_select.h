@@ -382,25 +382,6 @@ bool class_declares_ctor_template(const Class* cls);
 bool member_is_ctor_template(const Node& member, const Node** ctor = nullptr,
                              const Node** tparams = nullptr);
 
-// refbind S5 review R1 — true when EVERY constructor template `cls`
-// declares is free of a SFINAE-able guard, so a deduction that succeeds
-// is a viable candidate: every template parameter is an undefaulted
-// type parameter (a pack included) — no non-type parameter (the
-// `enable_if_t<…, int> = 0` guard; a type-constraint also parses as
-// one), no default (`class = decltype(…)`) — no requires-clause or
-// other unread trailing part, and no defaulted function parameter whose
-// type names a template parameter (`enable_if_t<…>* = nullptr`; an
-// `int = 0` is no guard). `try_instantiate_ctor_template` evaluates none
-// of those guards, so a caller that would prefer its result over a
-// viable concrete constructor must ask this first. One-sided: an unread
-// shape answers false. A type-constraint scope_builder already rewrote
-// into a plain `typename U` is visible only on the Declaration
-// (`associated_constraints`); the caller asks that half.
-bool ctor_templates_provably_unguarded(const Class* cls);
-// The same of one constructor template (true for any other member).
-// `but_clause`: its requires-clause is evaluated by the caller.
-bool ctor_template_provably_unguarded(const Node& member, bool but_clause = false);
-
 // The class body's constructor TEMPLATES split by `explicit` (a false
 // `explicit(cond)` counts as plain). A late instance's own declaration
 // node carries no `DeclModifierList` — the wrapper is the PARENT of the

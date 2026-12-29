@@ -4827,7 +4827,6 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
 // falls to the copy constructor or to a template. Facts the analysis
 // does not know (or that still wait for a later fold) leave the copy
 // `const X&` and the implicit move undecided.
-static bool class_declares_constrained_ctor(SymbolTable& st, const Class& cls);
 
 namespace {
 
@@ -5240,15 +5239,6 @@ static bool refers_to_const(const Node& reference) {
     return t && t->kind == NodeKind::QualifiedType && t->keyword_id == KeywordId::Const;
 }
 
-// Whether the constraints of the constructor template `member` are the requires-clause of its head
-// or none: not a type-constraint (`template <Ints U>`) nor a clause behind the parameters.
-static bool constrained_by_its_head_alone(const SymbolTable& st, const Node& member) {
-    const Declaration* const d = st.primary_for_template_decl(&member);
-    if (!d) return false;
-    const AssociatedConstraints c = d->associated_constraints();
-    return !c.trailing && c.head == template_head_constraint(member);
-}
-
 Function* Lowerer::prefer_self_ctor_template(Class* cls, Function* crowned,
                                              const Node& arg,
                                              InitCategory cat,
@@ -5297,13 +5287,6 @@ Function* Lowerer::prefer_self_ctor_template(Class* cls, Function* crowned,
         }
         switch (self_ctor_template_verdict(*m, cls, a)) {
         case SelfTmplVerdict::Better:
-            // S5 review R1 — crowned on rank alone, so the template must be
-            // provably viable once deduced: no guard but the requires-clause
-            // of its head, which the instantiation below evaluates.
-            if (!callable_select::ctor_template_provably_unguarded(*m, /*but_clause=*/true)
-                || !constrained_by_its_head_alone(st_, *m)) {
-                return crowned;
-            }
             any_better = true;
             break;
         case SelfTmplVerdict::NotCandidate: break;
@@ -5317,10 +5300,10 @@ Function* Lowerer::prefer_self_ctor_template(Class* cls, Function* crowned,
     }
     if (!any_better) return crowned;
     Function* tf = allow_explicit ? nullptr : try_converting_ctor_template(
-        cls, args_holder, loc_src, cat, CtorTemplateConstraints::RequireSatisfied);
+        cls, args_holder, loc_src, cat, CtorTemplateConstraints::RequireGuards);
     if (!tf) {
         tf = try_instantiate_own_ctor_template(
-            cls, args_holder, loc_src, CtorTemplateConstraints::RequireSatisfied,
+            cls, args_holder, loc_src, CtorTemplateConstraints::RequireGuards,
             cat);
     }
     if (!tf || tf == crowned || !tf->is_template_instance
@@ -5345,13 +5328,11 @@ Function* Lowerer::derived_ctor_template_over_implicit(
         Class* cls, const Class* derived, const Node& args_holder,
         const Node& loc_src, InitCategory cat, bool allow_explicit) {
     if (!cls || !derived || !cls->ast_back
-        || !callable_select::class_declares_ctor_template(cls)
-        || !callable_select::ctor_templates_provably_unguarded(cls)
-        || class_declares_constrained_ctor(st_, *cls)) {
+        || !callable_select::class_declares_ctor_template(cls)) {
         return nullptr;
     }
     Function* tf = try_instantiate_own_ctor_template(
-        cls, args_holder, loc_src, CtorTemplateConstraints::RequireSatisfied,
+        cls, args_holder, loc_src, CtorTemplateConstraints::RequireGuards,
         cat);
     if (!tf || !tf->is_template_instance || tf->owning_class != cls
         || (!allow_explicit && tf->is_explicit) || tf->params.size() < 2
@@ -5403,6 +5384,36 @@ static bool ctor_template_signature_prunes(const Node& member,
         }
     }
     return false;
+}
+
+// Is everything that may refuse the constructor template `member` after the deduction known to be a type: the
+// default of a type parameter, the type of another template parameter or of a function parameter? `void_t<…>`
+// is one whatever its arguments are, so each `decltype` in it has to have a type too.
+bool Lowerer::ctor_template_guards_hold(const Node& member, const SubstitutionMap& mapping,
+                                        const SubstitutionPackMap& packs) {
+    const auto operands_have_types = [&](const auto& self, const Node& t) -> bool {
+        if (t.kind == NodeKind::DecltypeExpr) return lower_type(t) != nullptr;
+        return std::all_of(t.children.begin(), t.children.end(), [&](const NodePtr& c) { return !c || self(self, *c); });
+    };
+    const auto is_type = [&](const Node* written) {
+        if (!written) return true;
+        const SubstitutionResult type = substitute(*written, mapping, packs, st_.target_info());
+        return type.ok && type.tree && lower_type(*type.tree) && operands_have_types(operands_have_types, *type.tree);
+    };
+    const auto type_of = [](const Node& p) { return p.children.empty() ? nullptr : p.children[0].get(); };
+    const Node* ctor = nullptr;
+    const Node* params = nullptr;
+    if (!callable_select::member_is_ctor_template(member, &ctor, &params) || !ctor || !params) return false;
+    for (const auto& p : params->children) {
+        if (!p) return false;
+        if (p->kind == NodeKind::TemplateTypeParam ? !is_type(ast_helpers::template_param_default(*p))
+            : p->kind == NodeKind::TemplateNonTypeParam && !is_type(type_of(*p))) return false;
+    }
+    const Node* const taken = ctor->children.size() > 1 ? ctor->children[1].get() : nullptr;
+    return taken && taken->kind == NodeKind::ParamList
+        && std::all_of(taken->children.begin(), taken->children.end(), [&](const NodePtr& p) {
+               return !p || p->kind != NodeKind::ParamDecl || p->is_pack || is_type(type_of(*p));
+           });
 }
 
 // Member-template ctor instantiation fallback. Walks the class
@@ -5814,16 +5825,22 @@ Function* Lowerer::try_instantiate_own_ctor_template(
     auto constraint_satisfied = [&](const Node& member,
                                     const SubstitutionMap& mapping,
                                     const SubstitutionPackMap& packs) {
-        const Node* ce = template_head_constraint(member);
-        if (!ce) return true;
+        // A clause behind the parameters and the constraint of `Big auto&&` are in the declaration alone.
+        const Declaration* const declared =
+            constraints >= CtorTemplateConstraints::RequireGuards ? st_.primary_for_template_decl(&member) : nullptr;
+        if (!declared && constraints == CtorTemplateConstraints::RequireGuards) return false;
+        const AssociatedConstraints all = declared ? declared->associated_constraints()
+                                                   : AssociatedConstraints{template_head_constraint(member), nullptr};
+        if (!all) return true;
         if (constraints == CtorTemplateConstraints::RequireProven
-            && constraint_reaches_requires_expr(*ce, enclosing_scope)) {
+            && ((all.head && constraint_reaches_requires_expr(*all.head, enclosing_scope))
+                || (all.trailing && constraint_reaches_requires_expr(*all.trailing, enclosing_scope)))) {
             return false;   // see the enum: no proof available
         }
         // `requires (number<T>())` calls the static member of the class that the constructor is in.
         const Scope* const written = st_.scope_for(&member);
         const SubstitutionContext written_in(written ? written : enclosing_scope);
-        const auto result = evaluate_associated_constraints({ce, nullptr}, mapping, packs, st_, enclosing_scope);
+        const auto result = evaluate_associated_constraints(all, mapping, packs, st_, enclosing_scope);
         return result.satisfied
             && (constraints == CtorTemplateConstraints::Decide || !result.undecided);
     };
@@ -5943,6 +5960,10 @@ Function* Lowerer::try_instantiate_own_ctor_template(
         }
         if (ctor_template_signature_prunes(member, mapping, pack_mapping,
                                            st_, enclosing_scope)) {
+            return nullptr;
+        }
+        if (constraints >= CtorTemplateConstraints::RequireGuards
+            && !ctor_template_guards_hold(member, mapping, pack_mapping)) {
             return nullptr;
         }
         if (const ::Declaration* const decl = ctor_template_decl(&member)) {
@@ -7041,24 +7062,6 @@ SemanticBindingVeto Lowerer::binding_veto(
     return v;
 }
 
-// S5 review R1 — a constructor of `cls` whose Declaration carries a
-// constraint: a requires-clause, or the one scope_builder SYNTHESISES
-// for a type-constraint (`template<Ints U>`, an abbreviated `Ints auto`)
-// after rewriting the parameter into a plain `typename U` — which the
-// AST shape test (`ctor_templates_provably_unguarded`) can no longer
-// see. True also when the class scope cannot be read (one-sided).
-static bool class_declares_constrained_ctor(SymbolTable& st, const Class& cls) {
-    if (!cls.ast_back) return true;
-    const Scope* cs = st.scope_for(cls.ast_back);
-    if (!cs) return true;
-    if (const auto* hits = cs->find_direct(cls.leaf)) {
-        for (const Declaration* d : *hits) {
-            if (d && d->associated_constraints()) return true;
-        }
-    }
-    return false;
-}
-
 // contract in lower_internal.h.
 Function* Lowerer::prefer_ranked_ctor_template(
         Class* cls, Function* crowned, const std::vector<TypePtr>& arg_types,
@@ -7187,23 +7190,9 @@ Function* Lowerer::prefer_better_ctor_template_by_score(
                                                       t->class_def))) {
             return crowned;
         }
-        // S5 review R1 — the class-position leg crowns the template on
-        // RANK alone, so the template must be PROVABLY viable once
-        // deduced: `try_instantiate_ctor_template` evaluates no
-        // `enable_if_t<…, int> = 0` parameter, no `enable_if_t<…>* =
-        // nullptr` default and no type-constraint, and the classic
-        // guarded forwarding ctor `template<class U, enable_if_t<
-        // !is_base_of_v<B, decay_t<U>>, int> = 0> B(U&&)` was RUN for a
-        // `D` (g++ copies). Any guard keeps the concrete pick — the
-        // pre-S5 answer for a class argument.
-        // #3124 — both guard scans read `cls`'s own body, so they
-        // vouch for no INHERITED template: a class position keeps the
-        // concrete pick there.
-        if (!callable_select::class_declares_ctor_template(cls)
-            || !callable_select::ctor_templates_provably_unguarded(cls)
-            || class_declares_constrained_ctor(st_, *cls)) {
-            return crowned;
-        }
+        // #3124 — an INHERITED template is not asked: a class position
+        // keeps the concrete pick there.
+        if (!callable_select::class_declares_ctor_template(cls)) return crowned;
     }
     auto score = [&](const Function& f, std::vector<int>* per) -> int {
         int sum = 0;
@@ -7502,14 +7491,6 @@ Function* Lowerer::copy_init_ctor_template_only(
         if (c) { ++argc; arg = c.get(); }
     }
     if (argc != 1 || arg->kind == NodeKind::InitList) return nullptr;
-    // The S5 rule, as in `prefer_same_class_ctor_template`: deduction
-    // success must mean viability, because nothing here evaluates an
-    // `enable_if_t<…>` guard or a type-constraint. A guarded template
-    // keeps the caller's pick.
-    if (!callable_select::ctor_templates_provably_unguarded(cls)
-        || class_declares_constrained_ctor(st_, *cls)) {
-        return nullptr;
-    }
     const value_category::MemberProof proof = member_proof_of(arg_ir, *arg);
     const bool arg_rvalue = init_category_is_xvalue(first_arg_cat)
         || (first_arg_cat != InitCategory::Lvalue
@@ -7520,7 +7501,7 @@ Function* Lowerer::copy_init_ctor_template_only(
     // of its own, so an inherited one is never the only candidate left
     // ([over.match.funcs]/9 excludes one binding a `cls` argument).
     Function* tf = try_instantiate_own_ctor_template(
-        cls, args_holder, loc_src, CtorTemplateConstraints::RequireSatisfied,
+        cls, args_holder, loc_src, CtorTemplateConstraints::RequireGuards,
         first_arg_cat, /*copy_candidate=*/false);
     if (!tf || tf->is_explicit || !callable_select::ctor_accepts_arity(*tf, 1)
         || tf->params.size() < 2 || !tf->params[1] || !tf->params[1]->type) {

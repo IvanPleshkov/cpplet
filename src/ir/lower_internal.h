@@ -3358,13 +3358,17 @@ private:
     // pick. (#2715 r2 retired `RequireUnconstrained`, which refused
     // every constrained template there — a satisfied `template<C U>
     // X(U)` then lost to a converting concrete `X(long)`.)
-    // `RequireProven` is `RequireSatisfied` that also refuses a clause
+    // `RequireGuards` also refuses a template with a guard of another kind
+    // (`class = enable_if_t<…>`) that is not known to hold
+    // (`ctor_template_guards_hold`).
+    // `RequireProven` is `RequireGuards` that also refuses a clause
     // reaching a requires-expression (`constraint_reaches_requires_
     // expr`): the requirement walker answers a DECIDED pass for any
     // requirement it cannot reject, so its "satisfied" proves nothing
     // (#2715: `requires requires { E<…>::fun(dv<T>()); }` with no viable
     // `fun` displaced `V(double)`). Used by the scalar tiebreak.
-    enum class CtorTemplateConstraints { Decide, RequireSatisfied, RequireProven };
+    enum class CtorTemplateConstraints { Decide, RequireSatisfied, RequireGuards, RequireProven };
+    bool ctor_template_guards_hold(const Node& member, const SubstitutionMap& mapping, const SubstitutionPackMap& packs);
     // `first_arg_cat` — #2067: the value category of a SINGLE argument
     // when the caller knows better than its spelling (the return route's
     // implicit move, [class.copy.elision]/3: `return d;` names `d` but
@@ -3546,9 +3550,9 @@ private:
     // argument `arg` of `cls` itself, instantiated; else `crowned`.
     // Taken only when every constructor template of `cls` is `Better`
     // or `NotCandidate` for the argument (at least one `Better`), the
-    // argument is a proven lvalue or xvalue, and the templates carry no
-    // guard `try_instantiate_ctor_template` cannot evaluate (S5 R1's
-    // rule). `allow_explicit` is false in copy-initialisation.
+    // argument is a proven lvalue or xvalue, and the guards of the one
+    // that is picked hold (`RequireGuards`). `allow_explicit` is false in
+    // copy-initialisation.
     Function* prefer_self_ctor_template(Class* cls, Function* crowned,
                                         const Node& arg, InitCategory cat,
                                         const Node& args_holder,
@@ -3561,8 +3565,8 @@ private:
     // mk();` for `D mk()`). A constructor template whose deduced
     // parameter is `derived` itself (`template<class T> B(T&&)`, T = D)
     // binds it by identity and beats the implicit copy / move's
-    // derived-to-base Conversion ([over.ics.rank]/4.4). Same guards as
-    // above (S5 R1). Null when no such instance is provably selected.
+    // derived-to-base Conversion ([over.ics.rank]/4.4). Its guards hold
+    // as above. Null when no such instance is provably selected.
     Function* derived_ctor_template_over_implicit(
         Class* cls, const Class* derived, const Node& args_holder,
         const Node& loc_src, InitCategory cat, bool allow_explicit);
