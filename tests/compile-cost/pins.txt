@@ -1,5 +1,5 @@
-containers 16124
-format 12204
-hello 8551
-tables 18757
-views 21449
+containers 16719
+format 12121
+hello 8189
+tables 18049
+views 21075
