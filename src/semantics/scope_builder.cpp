@@ -7219,6 +7219,21 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                     }
                 }
             }
+            // `typedef struct S S;` in a block or a class, for the `S` around it: the name in the target is that
+            // one ([basic.scope.pdecl]/1), and a block needs no second name for it.
+            if (const Node* const target = alias_target_of(node);
+                target && current && current->kind != ScopeKind::Namespace && current->kind != ScopeKind::Global
+                && target->kind == NodeKind::NameRef && target->text == nm && !target->is_global_qualified
+                && !current->find_direct(nm)) {
+                const Scope* around = current->parent;
+                while (around && !around->find_direct(nm)) around = around->parent;
+                const auto* const hit = around ? around->find_direct(nm) : nullptr;
+                if (hit && hit->size() == 1 && (*hit)[0] && (*hit)[0]->kind == DeclKind::Type && !(*hit)[0]->is_template
+                    && decl_visible_in_tu((*hit)[0], node.tu_index)) {
+                    if (!scope_pred::is_class(current)) return;
+                    const_cast<Node*>(target)->resolved_decl = (*hit)[0];
+                }
+            }
             Declaration* decl = st.make_declaration(nm, DeclKind::Type,
                                                     current, &node);
             decl->location = node.start_loc;
