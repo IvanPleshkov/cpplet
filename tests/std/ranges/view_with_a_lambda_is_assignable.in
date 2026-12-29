@@ -1,0 +1,56 @@
+// [range.move.wrap]: a view keeps its function in a `movable-box`. `r = v | views::filter([n](int x) { … })` was refused:
+// a lambda with captures has a deleted assignment, and a view with it had one, too.
+#include <ranges>
+#include <stdexcept>
+#include <string>
+#include <vector>
+template <class R> int read(R&& r) { int n = 0; for (int x : r) n = n * 10 + x; return n; }
+
+// A copy of it may throw: the box of a view that fails to take one is empty.
+struct Costly {
+    int k;
+    bool* fails;
+    Costly(int n, bool* f) : k(n), fails(f) {}
+    Costly(const Costly& o) : k(o.k), fails(o.fails) { if (*fails) throw std::runtime_error("copy"); }
+    Costly& operator=(const Costly&) = delete;
+    int operator()(int x) const { return x + k; }
+};
+
+int main() {
+    std::vector<int> v{1, 2, 3, 4, 5};
+    const auto above = [&](int n) { return v | std::views::filter([n](int x) { return x > n; }); };
+    auto r = above(3);
+    if (read(r) != 45) return 50;
+    r = above(2);
+    if (read(r) != 345) return 51;
+    using R = decltype(r);
+    static_assert(std::is_copy_assignable_v<R> && std::is_move_assignable_v<R> && std::ranges::view<R> && std::copyable<R>);
+
+    const auto plus = [&](std::string s) { return v | std::views::transform([s](int x) { return x + (int)s.size(); }); };
+    auto t = plus("ab"), u = plus("abcd");
+    if (read(t) != 34567) return 52;
+    t = u;
+    if (read(t) != 56789) return 53;
+    t = plus("");
+    if (read(t) != 12345 || read(u) != 56789) return 54;
+
+    int limit = 3;
+    auto w = v | std::views::take_while([&limit](int x) { return x < limit; });
+    auto d = v | std::views::drop_while([&limit](int x) { return x < limit; });
+    w = decltype(w)(std::views::all(v), w.pred());
+    const auto w2 = w;
+    w = w2;
+    if (read(w) != 12 || read(d) != 345) return 55;
+
+    bool fails = false;
+    auto a = std::views::transform(v, Costly(1, &fails)), b = std::views::transform(v, Costly(2, &fails));
+    static_assert(std::is_copy_assignable_v<decltype(a)> && !std::is_nothrow_copy_assignable_v<decltype(a)>);
+    a = b;
+    if (read(a) != 34567) return 56;
+    fails = true;
+    try { a = b; return 57; } catch (const std::runtime_error&) {}
+    fails = false;
+    a = b;
+    if (read(a) != 34567) return 58;
+    return 42;
+}

@@ -1,0 +1,36 @@
+// [range.transform.view] (C++23, P2494): the function of a transform_view is `move_constructible`. `views::transform`
+// copied it once more than it had to, and one with a `unique_ptr` was refused. (libstdc++ 13 still wants a copy.)
+#include <memory>
+#include <ranges>
+#include <vector>
+template <class R> int read(R&& r) { int n = 0; for (int x : r) n = n * 10 + x; return n; }
+struct Counted {
+    static inline int copies = 0;
+    Counted() = default;
+    Counted(const Counted&) { ++copies; }
+    Counted(Counted&&) noexcept {}
+    int operator()(int x) const { return x; }
+    bool operator()(int x, int y) const { return x < y; }
+};
+int main() {
+    std::vector<int> v{1, 2, 3, 4, 5};
+    Counted c;
+    auto t = std::views::transform(v, c);
+    if (Counted::copies != 1 || read(t) != 12345) return 50;
+    auto f = std::views::filter(v, c);
+    if (Counted::copies != 2 || read(f) != 12345) return 51;
+    auto w = std::views::take_while(v, c);
+    if (Counted::copies != 3 || read(w) != 12345) return 52;
+    auto d = std::views::drop_while(v, c);
+    if (Counted::copies != 4 || read(d) != 0) return 53;
+
+    auto once = std::views::transform(v, [p = std::make_unique<int>(4)](int x) { return x + *p; });
+    static_assert(!std::is_copy_constructible_v<decltype(once)> && std::is_move_assignable_v<decltype(once)>);
+    static_assert(std::ranges::view<decltype(once)> && !std::copyable<decltype(once)>);
+    if (read(once) != 56789) return 54;
+    auto moved = std::move(once);
+    if (read(moved) != 56789) return 55;
+    once = std::move(moved);
+    if (read(once) != 56789) return 56;
+    return 42;
+}

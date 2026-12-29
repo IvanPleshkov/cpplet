@@ -15,6 +15,70 @@
 
 namespace std::ranges {
 
+// [range.move.wrap]: a `movable-box`, the function or value that a view keeps. It can be assigned for every `T` that can
+// be copied or moved: a lambda with captures has no assignment, and a view with one is still to be a view.
+//   0: `T` has the assignments; 1: a new object takes the place of the old one; 2: the box is empty when that throws.
+template<class T> constexpr int __box_kind = copyable<T> || (!copy_constructible<T> && movable<T>) ? 0
+    : is_nothrow_move_constructible_v<T> && (is_nothrow_copy_constructible_v<T> || !copy_constructible<T>) ? 1 : 2;
+template<class T, int = __box_kind<T>> class __movable_box {
+    [[no_unique_address]] T value_;
+public:
+    __movable_box() requires default_initializable<T> = default;
+    constexpr explicit __movable_box(const T& t) requires copy_constructible<T> : value_(t) {}
+    constexpr explicit __movable_box(T&& t) : value_(static_cast<T&&>(t)) {}
+    template<class... Args> constexpr explicit __movable_box(in_place_t, Args&&... args) : value_(static_cast<Args&&>(args)...) {}
+    constexpr T& operator*() noexcept { return value_; }
+    constexpr const T& operator*() const noexcept { return value_; }
+};
+template<class T> class __movable_box<T, 1> {
+    [[no_unique_address]] T value_;
+public:
+    __movable_box() requires default_initializable<T> = default;
+    constexpr explicit __movable_box(const T& t) requires copy_constructible<T> : value_(t) {}
+    constexpr explicit __movable_box(T&& t) : value_(static_cast<T&&>(t)) {}
+    template<class... Args> constexpr explicit __movable_box(in_place_t, Args&&... args) : value_(static_cast<Args&&>(args)...) {}
+    __movable_box(const __movable_box&) = default;
+    __movable_box(__movable_box&&) = default;
+    constexpr __movable_box& operator=(const __movable_box& o) noexcept {
+        if (this != __builtin_addressof(o)) {
+            value_.~T();
+            std::construct_at(__builtin_addressof(value_), o.value_);
+        }
+        return *this;
+    }
+    constexpr __movable_box& operator=(__movable_box&& o) noexcept {
+        if (this != __builtin_addressof(o)) {
+            value_.~T();
+            std::construct_at(__builtin_addressof(value_), static_cast<T&&>(o.value_));
+        }
+        return *this;
+    }
+    constexpr T& operator*() noexcept { return value_; }
+    constexpr const T& operator*() const noexcept { return value_; }
+};
+template<class T> class __movable_box<T, 2> {
+    optional<T> value_;
+public:
+    constexpr __movable_box() requires default_initializable<T> : value_(in_place) {}
+    constexpr explicit __movable_box(const T& t) requires copy_constructible<T> : value_(t) {}
+    constexpr explicit __movable_box(T&& t) : value_(static_cast<T&&>(t)) {}
+    template<class... Args> constexpr explicit __movable_box(in_place_t, Args&&... args) : value_(in_place, static_cast<Args&&>(args)...) {}
+    __movable_box(const __movable_box&) = default;
+    __movable_box(__movable_box&&) = default;
+    constexpr __movable_box& operator=(const __movable_box& o) {
+        if (this == __builtin_addressof(o)) return *this;
+        if (o.value_) value_.emplace(*o.value_); else value_.reset();
+        return *this;
+    }
+    constexpr __movable_box& operator=(__movable_box&& o) noexcept(is_nothrow_move_constructible_v<T>) {
+        if (this == __builtin_addressof(o)) return *this;
+        if (o.value_) value_.emplace(static_cast<T&&>(*o.value_)); else value_.reset();
+        return *this;
+    }
+    constexpr T& operator*() noexcept { return *value_; }
+    constexpr const T& operator*() const noexcept { return *value_; }
+};
+
 // https://en.cppreference.com/w/cpp/ranges/single_view
 template<class T>
 class single_view : public view_interface<single_view<T>> {
@@ -390,7 +454,7 @@ template<class V> struct __filter_category<V, true> {
 template<class V, class Pred>
 class filter_view : public view_interface<filter_view<V, Pred>> {
     V base_ = V();
-    [[no_unique_address]] Pred pred_;
+    [[no_unique_address]] __movable_box<Pred> pred_;
     class sentinel;
 public:
     // https://en.cppreference.com/w/cpp/ranges/filter_view/iterator
@@ -411,13 +475,13 @@ public:
         constexpr iterator_t<V> operator->() const requires has_arrow<iterator_t<V>> && copyable<iterator_t<V>> { return current_; }
         constexpr iterator& operator++() {
             auto e = ranges::end(parent_->base_);
-            do { ++current_; } while (current_ != e && !std::invoke(parent_->pred_, *current_));
+            do { ++current_; } while (current_ != e && !std::invoke(*parent_->pred_, *current_));
             return *this;
         }
         constexpr void operator++(int) { ++*this; }
         constexpr iterator operator++(int) requires forward_range<V> { auto t = *this; ++*this; return t; }
         constexpr iterator& operator--() requires bidirectional_range<V> {
-            do { --current_; } while (!std::invoke(parent_->pred_, *current_));
+            do { --current_; } while (!std::invoke(*parent_->pred_, *current_));
             return *this;
         }
         constexpr iterator operator--(int) requires bidirectional_range<V> { auto t = *this; --*this; return t; }
@@ -447,11 +511,11 @@ public:
     constexpr explicit filter_view(V v, Pred p) : base_(std::move(v)), pred_(std::move(p)) {}
     constexpr V base() const& requires copy_constructible<V> { return base_; }
     constexpr V base() && { return std::move(base_); }
-    constexpr const Pred& pred() const { return pred_; }
+    constexpr const Pred& pred() const { return *pred_; }
     constexpr iterator begin() {
         auto it = ranges::begin(base_);
         auto e = ranges::end(base_);
-        while (it != e && !std::invoke(pred_, *it)) ++it;
+        while (it != e && !std::invoke(*pred_, *it)) ++it;
         return iterator(*this, std::move(it));
     }
     constexpr auto end() {
@@ -474,7 +538,7 @@ template<class Base, class R> struct __transform_category<Base, R, true> {
 template<class V, class F>
 class transform_view : public view_interface<transform_view<V, F>> {
     V base_ = V();
-    [[no_unique_address]] F fun_;
+    [[no_unique_address]] __movable_box<F> fun_;
     template<bool Const> class sentinel;
 public:
     // https://en.cppreference.com/w/cpp/ranges/transform_view/iterator
@@ -497,8 +561,8 @@ public:
             : current_(std::move(i.current_)), parent_(i.parent_) {}
         constexpr const iterator_t<Base>& base() const& noexcept { return current_; }
         constexpr iterator_t<Base> base() && { return std::move(current_); }
-        constexpr decltype(auto) operator*() const noexcept(noexcept(std::invoke(parent_->fun_, *current_))) {
-            return std::invoke(parent_->fun_, *current_);
+        constexpr decltype(auto) operator*() const noexcept(noexcept(std::invoke(*parent_->fun_, *current_))) {
+            return std::invoke(*parent_->fun_, *current_);
         }
         constexpr iterator& operator++() { ++current_; return *this; }
         constexpr void operator++(int) { ++current_; }
@@ -508,7 +572,7 @@ public:
         constexpr iterator& operator+=(difference_type n) requires random_access_range<Base> { current_ += n; return *this; }
         constexpr iterator& operator-=(difference_type n) requires random_access_range<Base> { current_ -= n; return *this; }
         constexpr decltype(auto) operator[](difference_type n) const requires random_access_range<Base> {
-            return std::invoke(parent_->fun_, current_[n]);
+            return std::invoke(*parent_->fun_, current_[n]);
         }
         friend constexpr bool operator==(const iterator& x, const iterator& y) requires equality_comparable<iterator_t<Base>> { return x.current_ == y.current_; }
         friend constexpr bool operator<(const iterator& x, const iterator& y) requires random_access_range<Base> { return x.current_ < y.current_; }
@@ -627,7 +691,7 @@ public:
 template<class V, class Pred>
 class take_while_view : public view_interface<take_while_view<V, Pred>> {
     V base_;
-    Pred pred_;
+    [[no_unique_address]] __movable_box<Pred> pred_;
 public:
     // https://en.cppreference.com/w/cpp/ranges/take_while_view/sentinel
     template<bool Const>
@@ -647,14 +711,14 @@ public:
     constexpr take_while_view(V v, Pred p) : base_(static_cast<V&&>(v)), pred_(static_cast<Pred&&>(p)) {}
     constexpr V base() const& { return base_; }
     constexpr V base() && { return static_cast<V&&>(base_); }
-    constexpr const Pred& pred() const { return pred_; }
+    constexpr const Pred& pred() const { return *pred_; }
     constexpr auto begin() requires (!simple_view<V>) { return ranges::begin(base_); }
     constexpr auto begin() const requires range<const V> && indirect_unary_predicate<const Pred, iterator_t<const V>> {
         return ranges::begin(base_);
     }
-    constexpr auto end() requires (!simple_view<V>) { return sentinel<false>(ranges::end(base_), __builtin_addressof(pred_)); }
+    constexpr auto end() requires (!simple_view<V>) { return sentinel<false>(ranges::end(base_), __builtin_addressof(*pred_)); }
     constexpr auto end() const requires range<const V> && indirect_unary_predicate<const Pred, iterator_t<const V>> {
-        return sentinel<true>(ranges::end(base_), __builtin_addressof(pred_));
+        return sentinel<true>(ranges::end(base_), __builtin_addressof(*pred_));
     }
 };
 
@@ -719,11 +783,11 @@ public:
 template<class V, class Pred>
 class drop_while_view : public view_interface<drop_while_view<V, Pred>> {
     V base_ = V();
-    [[no_unique_address]] Pred pred_;
+    [[no_unique_address]] __movable_box<Pred> pred_;
     [[no_unique_address]] __begin_of<V, forward_range<V>> begin_;
     constexpr iterator_t<V> __find() {
         auto it = ranges::begin(base_);
-        for (auto e = ranges::end(base_); it != e && std::invoke(pred_, *it);) ++it;
+        for (auto e = ranges::end(base_); it != e && std::invoke(*pred_, *it);) ++it;
         return it;
     }
 public:
@@ -731,7 +795,7 @@ public:
     constexpr explicit drop_while_view(V v, Pred p) : base_(std::move(v)), pred_(std::move(p)) {}
     constexpr V base() const& requires copy_constructible<V> { return base_; }
     constexpr V base() && { return std::move(base_); }
-    constexpr const Pred& pred() const { return pred_; }
+    constexpr const Pred& pred() const { return *pred_; }
     constexpr iterator_t<V> begin() {
         if constexpr (forward_range<V>) {
             if (!begin_.known) { begin_.value = __find(); begin_.known = true; }
@@ -1519,7 +1583,7 @@ template<class F, class... Vs>
 class zip_transform_view : public view_interface<zip_transform_view<F, Vs...>> {
     using Places = index_sequence_for<Vs...>;
     using Zip = zip_view<Vs...>;
-    [[no_unique_address]] F fun_;
+    [[no_unique_address]] __movable_box<F> fun_;
     Zip zip_;
     template<bool Const> class sentinel;
 public:
@@ -1537,7 +1601,7 @@ public:
         template<bool> friend class sentinel;
         constexpr iterator(Parent& parent, Inner inner) : parent_(__builtin_addressof(parent)), inner_(std::move(inner)) {}
         template<size_t... I> constexpr Reference __call(index_sequence<I...>) const {
-            return std::invoke(parent_->fun_, *std::get<I>(inner_.current_)...);
+            return std::invoke(*parent_->fun_, *std::get<I>(inner_.current_)...);
         }
     public:
         using iterator_concept = __zip_concept_t<Const, Vs...>;
@@ -1811,14 +1875,14 @@ template<class R> chunk_view(R&&, range_difference_t<R>) -> chunk_view<views::al
 template<forward_range V, class Pred>
 class chunk_by_view : public view_interface<chunk_by_view<V, Pred>> {
     V base_ = V();
-    [[no_unique_address]] Pred pred_;
+    [[no_unique_address]] __movable_box<Pred> pred_;
     __non_propagating_cache<iterator_t<V>> begin_;   // where the first chunk ends
     // The first element at or after `it` that does not go with the next one, and past it.
     constexpr iterator_t<V> find_next(iterator_t<V> it) {
         const auto last = ranges::end(base_);
         if (it == last) return it;
         for (auto before = it; ++it != last; before = it)
-            if (!bool(std::invoke(pred_, *before, *it))) break;
+            if (!bool(std::invoke(*pred_, *before, *it))) break;
         return it;
     }
     constexpr iterator_t<V> find_prev(iterator_t<V> it) requires bidirectional_range<V> {
@@ -1826,7 +1890,7 @@ class chunk_by_view : public view_interface<chunk_by_view<V, Pred>> {
         for (--it; it != first; ) {
             auto before = it;
             --before;
-            if (!bool(std::invoke(pred_, *before, *it))) break;
+            if (!bool(std::invoke(*pred_, *before, *it))) break;
             it = before;
         }
         return it;
@@ -1866,7 +1930,7 @@ public:
     constexpr explicit chunk_by_view(V v, Pred p) : base_(std::move(v)), pred_(std::move(p)) {}
     constexpr V base() const& requires copy_constructible<V> { return base_; }
     constexpr V base() && { return std::move(base_); }
-    constexpr const Pred& pred() const { return pred_; }
+    constexpr const Pred& pred() const { return *pred_; }
     constexpr iterator begin() {
         if (!begin_.known) { begin_.value = find_next(ranges::begin(base_)); begin_.known = true; }
         return iterator(*this, ranges::begin(base_), begin_.value);
@@ -2230,7 +2294,7 @@ template<class F, class T, size_t N>
 concept __takes_each = requires { typename __repeated_call<F, T, make_index_sequence<N>>::type; };
 template<forward_range V, class F, size_t N> requires (N > 0)
 class adjacent_transform_view : public view_interface<adjacent_transform_view<V, F, N>> {
-    [[no_unique_address]] F fun_;
+    [[no_unique_address]] __movable_box<F> fun_;
     using Adjacent = adjacent_view<V, N>;
     Adjacent inner_;
     template<bool> class sentinel;
@@ -2258,7 +2322,7 @@ public:
         iterator() = default;
         constexpr iterator(iterator<!Const> i) requires Const && convertible_to<iterator_t<V>, iterator_t<Base>>
             : parent_(i.parent_), inner_(std::move(i.inner_)) {}
-        constexpr Result operator*() const { return __call(parent_->fun_, inner_, make_index_sequence<N>()); }
+        constexpr Result operator*() const { return __call(*parent_->fun_, inner_, make_index_sequence<N>()); }
         constexpr iterator& operator++() { ++inner_; return *this; }
         constexpr iterator operator++(int) { auto t = *this; ++*this; return t; }
         constexpr iterator& operator--() requires bidirectional_range<Base> { --inner_; return *this; }
@@ -2794,7 +2858,7 @@ struct __filter_fn {
     }
     template<class R, class Pred>
     constexpr auto operator()(R&& r, Pred pred) const {
-        return filter_view<all_t<R>, Pred>(views::all(static_cast<R&&>(r)), pred);
+        return filter_view<all_t<R>, Pred>(views::all(static_cast<R&&>(r)), static_cast<Pred&&>(pred));
     }
 };
 // https://en.cppreference.com/w/cpp/ranges/transform_view
@@ -2805,7 +2869,7 @@ struct __transform_fn {
     }
     template<class R, class F>
     constexpr auto operator()(R&& r, F f) const {
-        return transform_view<all_t<R>, F>(views::all(static_cast<R&&>(r)), f);
+        return transform_view<all_t<R>, F>(views::all(static_cast<R&&>(r)), static_cast<F&&>(f));
     }
 };
 // https://en.cppreference.com/w/cpp/ranges/take_view
@@ -2827,7 +2891,7 @@ struct __take_while_fn {
     }
     template<class R, class Pred>
     constexpr auto operator()(R&& r, Pred pred) const {
-        return take_while_view<all_t<R>, Pred>(views::all(static_cast<R&&>(r)), pred);
+        return take_while_view<all_t<R>, Pred>(views::all(static_cast<R&&>(r)), static_cast<Pred&&>(pred));
     }
 };
 // https://en.cppreference.com/w/cpp/ranges/drop_view
@@ -2849,7 +2913,7 @@ struct __drop_while_fn {
     }
     template<class R, class Pred>
     constexpr auto operator()(R&& r, Pred pred) const {
-        return drop_while_view<all_t<R>, Pred>(views::all(static_cast<R&&>(r)), pred);
+        return drop_while_view<all_t<R>, Pred>(views::all(static_cast<R&&>(r)), static_cast<Pred&&>(pred));
     }
 };
 struct __join_fn : range_adaptor_closure<__join_fn> {
