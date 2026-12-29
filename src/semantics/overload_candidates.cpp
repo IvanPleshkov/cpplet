@@ -3946,6 +3946,10 @@ struct NamesInInitializer {
         }
         std::vector<Node*> clauses;
         for (const NodePtr& c : init.children) if (c) clauses.push_back(c.get());
+        if (const Node* const element = list ? initializer_list_element(type, st, scope, &registry) : nullptr) {
+            for (Node* const c : clauses) select(*c, *element, scope);
+            return;
+        }
         if (for_constructor(clauses, &init, type, scope, /*direct=*/true)) return;
         if (init.children[0]->kind == NodeKind::DesignatedInit) {
             const Node* const core = list_type_core(&type, st, scope, &registry);
@@ -3961,13 +3965,20 @@ struct NamesInInitializer {
         (void)parts(init, pos, type, scope, true);
     }
 
+    // A function name or a generic lambda, or a list with one.
+    bool waits_for_a_target(const Node& clause) const {
+        if (clause.kind == NodeKind::InitList)
+            return std::any_of(clause.children.begin(), clause.children.end(),
+                               [&](const NodePtr& c) { return c && waits_for_a_target(*c); });
+        return names_overload_set(clause, st, here) || is_generic_lambda(clause);
+    }
+
     // `S(f)`, `S{f}`, or `S s = f` without a `list`, for a class with constructors: the best one
     // says what its arguments are. False: `type` is no such class, or no clause names a function.
     // `direct`: an explicit constructor counts.
     bool for_constructor(const std::vector<Node*>& clauses, const Node* list, const Node& type, const Scope* scope,
                          bool direct) const {
-        if (std::none_of(clauses.begin(), clauses.end(), [&](const Node* c) {
-                return names_overload_set(*c, st, here) || is_generic_lambda(*c); })) return false;
+        if (std::none_of(clauses.begin(), clauses.end(), [&](const Node* c) { return waits_for_a_target(*c); })) return false;
         const Node* const core = list_type_core(&type, st, scope, &registry);
         if (!core || core->kind == NodeKind::ArrayType || core->kind == NodeKind::BuiltinType
             || core->kind == NodeKind::PointerType) return false;
@@ -4051,8 +4062,10 @@ struct NamesInInitializer {
             if ((array && clause->kind != NodeKind::StringLit) || (cls && cls->introduced_scope)) {
                 // An object of a class for the whole part, or the first of its parts
                 // ([dcl.init.aggr]/14).
-                if (!names_overload_set(*clause, st, here) && !operand_provably_non_class(*clause, st, here, &registry)) {
-                    const NodePtr from = cls ? infer_operand_type(*clause, st, here, &registry) : nullptr;
+                // An array is no parameter of a conversion, and a lambda converts to no class.
+                if (!array && !waits_for_a_target(*clause)
+                    && !operand_provably_non_class(*clause, st, here, &registry)) {
+                    const NodePtr from = infer_operand_type(*clause, st, here, &registry);
                     const Declaration* const object = from
                         ? class_instance_for_type(strip_cv_ref(*from), st, here, &registry) : nullptr;
                     if (!object || (object != cls && !is_derived_from(object, cls))) return false;
@@ -4081,6 +4094,10 @@ void select_by_target_sites(SymbolTable& st, InstanceRegistry& registry,
         return;
     }
     // `new P(f)`, `P(f)`, `P{f}`, and `p(f)` for the member `p`.
+    if (node.kind == NodeKind::NewExpr && node.is_pack && node.children.size() == 3 && node.children[1] && node.children[2]) {
+        names.select(*node.children[2], *node.children[1], here);   // `new (p) P(f)`
+        return;
+    }
     if ((node.kind == NodeKind::NewExpr || node.kind == NodeKind::CallExpr || node.kind == NodeKind::MemInit)
         && node.children.size() == 2 && node.children[0] && node.children[1]
         && (node.children[1]->kind == NodeKind::ArgList || node.children[1]->kind == NodeKind::InitList)) {

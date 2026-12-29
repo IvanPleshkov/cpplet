@@ -1029,7 +1029,7 @@ bool probe_construct(const Node& target_type,
             const Scope* const from_scope = scope ? scope : &st.root();
             const Declaration* const closure = class_instance_for_type(*src, st, from_scope, st.instance_registry());
             if (closure && (!to_shape.is_ref || to_shape.is_rvalue_ref || to_shape.is_const)
-                && closure_converts_to(*src, *arg_types[0], *closure, *t, st, from_scope)) return true;
+                && closure_converts_to(*src, *arg_types[0], *closure, *t, st, from_scope, undecided)) return true;
             const Declaration* conversion = nullptr;
             if (to_shape.is_ref && !to_shape.is_rvalue_ref && !to_shape.is_const) {
                 const Node* referent = target_type.kind == NodeKind::ReferenceType
@@ -2119,7 +2119,7 @@ bool probe_assign(const Node& target_type,
         const ProbeRefShape shape = probe_ref_shape(source_type);
         if (!source || source->template_decl_node || !source->ast_node || shape.is_volatile
             || source->ast_node->kind != NodeKind::ClassDecl) return false;
-        if (closure_converts_to(*u, source_type, *source, *t, st, at)) return true;
+        if (closure_converts_to(*u, source_type, *source, *t, st, at, undecided)) return true;
         const Declaration* conversion = nullptr;
         bool open = false;
         const bool found = user_conversion_exists(*u, source, *t, nullptr, st, at,

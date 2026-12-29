@@ -1,0 +1,42 @@
+// #3439 — [over.best.ics]: a generic lambda without captures converts to a pointer to function where the target is
+// the element of an `initializer_list`, the parameter of a constructor or the object that `new` makes. The call
+// operator is deduced from the target ([temp.deduct.conv]), as `F f = [](auto x) { ... };` always was.
+#include <initializer_list>
+#include <new>
+#include <type_traits>
+using F = int (*)(int);
+
+int run(std::initializer_list<F> l) { int s = 0; for (F f : l) s += f(20); return s; }
+
+struct Plain { F f; Plain(std::initializer_list<F> l) : f(*l.begin()) {} };
+struct Copied { F f; Copied(std::initializer_list<F> l) : f(*l.begin()) {} explicit Copied(int) {} Copied(const Copied&) = default; };
+template <class T> struct Box { T f; int n; Box(std::initializer_list<T> l) : f(*l.begin()), n(int(l.size())) {} explicit Box(int) {} };
+struct Pair { int k; F f; Pair(int k, F f) : k(k), f(f) {} };
+
+constexpr auto generic = [](auto x) { return x + 1; };
+constexpr auto of_pointer = [](auto*) { return 1; };
+constexpr auto two = [](auto x, auto y) { return x + y; };
+int offset = 1;
+
+int main() {
+    if (run({[](auto x) { return x + 1; }, [](auto x) { return x + 1; }}) != 42) return 50;
+    if (run({[](auto x) { return x + 1; }, [](int x) { return x + 2; }}) != 43) return 51;
+    Plain v{[](auto x) { return x + 1; }};
+    if (v.f(1) != 2) return 52;
+    Copied w{[](auto x) { return x + 1; }};
+    if (w.f(1) != 2) return 53;
+    Box<F> x{[](auto x) { return x + 1; }, [](auto x) { return x + 2; }};
+    if (x.f(1) != 2 || x.n != 2) return 54;
+    alignas(F) unsigned char room[sizeof(F)];
+    F* p = ::new (static_cast<void*>(room)) F([](auto x) { return x * 3; });
+    if ((*p)(5) != 15) return 55;
+    Pair pair(3, [](auto x) { return x - 1; });
+    if (pair.f(pair.k) != 2) return 56;
+    auto captures = [&](auto x) { return x + offset; };
+    static_assert(std::is_convertible_v<decltype(generic), F>);
+    static_assert(!std::is_convertible_v<decltype(two), F> && !std::is_convertible_v<decltype(of_pointer), F>);
+    static_assert(std::is_convertible_v<decltype(two), int (*)(int, int)>);
+    static_assert(std::is_constructible_v<F, decltype(generic)> && std::is_assignable_v<F&, decltype(generic)>);
+    static_assert(!std::is_constructible_v<F, decltype(captures)> && !std::is_convertible_v<decltype(captures), F>);
+    return 42;
+}

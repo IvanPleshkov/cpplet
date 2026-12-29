@@ -7362,9 +7362,10 @@ static NodePtr fold_intrinsic_call(const Node& call, SymbolTable& st, std::strin
         // (#2898's wait for a member of a specialisation, `G<long>::E`,
         // is the general #3016 bail above.)
         auto user_conversion = [&]() -> NodePtr {
-            if (fd && !td && !ptr_peeled && closure_converts_to(*from, from_written ? *from_written : *args.children[0],
-                                                                *fd, *to, st, scope)) return make_bool_lit(true, call);
             bool undecided = false;
+            if (fd && !td && !ptr_peeled && closure_converts_to(*from, from_written ? *from_written : *args.children[0],
+                                                                *fd, *to, st, scope, &undecided)) return make_bool_lit(true, call);
+            if (undecided) return nullptr;
             const Declaration* selected = nullptr;
             NodePtr result;
             bool value = user_conversion_exists(*from, fd, *to, td, st, scope,

@@ -232,6 +232,11 @@ bool assigned_by_implicit_of_base(const Node& target, const Node& source, Symbol
 // ... the assignment `x = y`, an expression?
 bool implicit_of_base_is_chosen(const Node& assignment, SymbolTable& st, const Scope* scope,
                                 const InstanceRegistry& registry);
+// The pointer to function a captureless closure gives where a `to` is wanted. A generic one makes it
+// from the parameters of `to` ([expr.prim.lambda.closure]/9), and returns what its body returns for
+// them. `*guessed`: that is not known, and taken to be the wanted type.
+NodePtr closure_function_pointer(const Node& from, const Declaration& cls, const Node& to, SymbolTable& st,
+                                 const Scope* scope, bool* guessed = nullptr);
 bool is_concrete_referent(const Node& t);
 NodePtr array_without_cv(const Node& t, unsigned& cv, SymbolTable& st, const Scope* scope);
 bool class_converts_to_by_name(const Scope& cls_scope, const Node& target,

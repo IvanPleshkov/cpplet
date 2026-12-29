@@ -4044,51 +4044,44 @@ bool one_type_in_two_scopes(const Node& a, const Scope* sa, const Node& b, const
     }
 }
 
-// The pointer to function a captureless closure gives where a `to` is wanted. A generic one makes it
-// from the parameters of `to` ([expr.prim.lambda.closure]/9); a return type it has yet to deduce is
-// taken to be the wanted one.
-static NodePtr closure_function_pointer(const Node& from, const Declaration& cls, const Node& to, SymbolTable& st,
-                                        const Scope* scope) {
-    if (NodePtr plain = closure_pointer_type(from, from, st, scope, st.instance_registry())) return plain;
+// See overload_internal.h.
+NodePtr overload_internal::closure_function_pointer(const Node& from, const Declaration& cls, const Node& to,
+                                                    SymbolTable& st, const Scope* scope, bool* guessed) {
+    const InstanceRegistry* const registry = st.instance_registry();
+    if (NodePtr plain = closure_pointer_type(from, from, st, scope, registry)) return plain;
     const Declaration* const op = closure_call_operator(cls);
     if (!op || !op->is_template || !op->template_decl_node || !cls.ast_node
         || cls.ast_node->lambda_pointer_conversion != LambdaPointerConversion::Available) return nullptr;
-    const Node* wanted = refbind::peel_ref_and_cv(&to);
-    if (wanted) wanted = ast_helpers::peel_cv(peel_type_alias_chain(wanted, st, scope, st.instance_registry()));
-    if (!wanted || wanted->kind != NodeKind::PointerType || wanted->children.empty() || !wanted->children[0])
-        return nullptr;
-    const Node* const signature = peel_type_alias_chain(wanted->children[0].get(), st, scope, st.instance_registry());
-    NodePtr made = function_type_of(*op, from);
-    if (!signature || signature->kind != NodeKind::FunctionType || signature->children.size() < 2 || !made) return nullptr;
-    std::unordered_set<std::string_view> names;
-    for (const auto& p : op->template_decl_node->children[0]->children)
-        if (p) names.insert(ast_helpers::template_param_name(*p));
-    const auto types_of = [](const Node& list, std::vector<Node*>& out) {
-        for (const auto& p : list.children) {
-            if (!p || p->kind != NodeKind::ParamDecl || p->children.empty() || !p->children[0]) return false;
-            out.push_back(p.get());
-        }
-        return true;
-    };
-    std::vector<Node*> parameters, given;
-    if (!types_of(*made->children[1], parameters) || !types_of(*signature->children[1], given)) return nullptr;
-    const bool pack = !parameters.empty() && parameters.back()->is_pack;
-    if (pack ? given.size() + 1 < parameters.size() : given.size() != parameters.size()) return nullptr;
-    SubstitutionMap mapping;
-    SubstitutionPackMap packs;
-    std::vector<NodePtr> storage;
-    for (std::size_t i = 0; i < given.size(); ++i) {
-        if (pack && i + 1 >= parameters.size()) break;   // each element is deduced from its own
-        if (!deduce_pattern_public(*parameters[i]->children[0], *given[i]->children[0], names, mapping, storage,
-                                   st.target_info(), false, &packs)) return nullptr;
+    bool of_member = false;
+    const Node* const wanted = w73_over_over::target_function_type(&to, st, scope, registry, &of_member);
+    const Node* const written = template_wrapped_decl(*op->template_decl_node);
+    const Node* returns = nullptr;
+    std::vector<const Node*> params;
+    if (!wanted || of_member || !written || written->children.empty() || !written->children[0]
+        || !w73_over_over::split_function_type(*wanted, returns, params)
+        || !w73_over_over::deduce_from_target(*op, nullptr, wanted, st, nullptr, nullptr)) return nullptr;
+    auto pointer = std::make_unique<Node>();
+    pointer->kind = NodeKind::PointerType;
+    pointer->start_loc = from.start_loc;
+    pointer->end_loc = from.end_loc;
+    pointer->children.push_back(deep_copy(*wanted));
+    if (type_contains_auto_anchor(*written->children[0])) {
+        auto call = std::make_unique<Node>();
+        call->kind = NodeKind::CallExpr;
+        call->start_loc = from.start_loc;
+        call->end_loc = from.end_loc;
+        call->children.push_back(declval_expression(*named_class(cls, from)));
+        auto args = std::make_unique<Node>();
+        args->kind = NodeKind::ArgList;
+        for (const Node* const p : params) args->children.push_back(declval_expression(*p));
+        call->children.push_back(std::move(args));
+        UnevaluatedOperandScope unevaluated(scope);
+        NodePtr returned = infer_type(*call, st, scope, registry);
+        if (returned && !type_contains_auto_anchor(*returned) && !tree_has_dependent_name_ref(*returned))
+            pointer->children[0]->children[0] = std::move(returned);
+        else if (guessed) *guessed = true;
     }
-    NodePtr result = deep_copy(*wanted);
-    result->children[0] = deep_copy(*signature);
-    if (!pack && !type_contains_auto_anchor(*made->children[0])) {
-        SubstitutionResult returned = substitute(*made->children[0], mapping, packs, st.target_info());
-        if (returned.ok && returned.tree) result->children[0]->children[0] = std::move(returned.tree);
-    }
-    return result;
+    return pointer;
 }
 
 bool select_user_conversion(const Node& from_type,
@@ -4519,11 +4512,9 @@ bool select_user_conversion(const Node& from_type,
 }
 
 bool closure_converts_to(const Node& from, const Node& written, const Declaration& cls, const Node& to, SymbolTable& st,
-                         const Scope* scope) {
-    // The signature of a generic closure is a guess here: the return type, the constraints and `auto&` are not read. The
-    // conversion function is const, not volatile; and `bool` is a second conversion, narrowing in braces.
-    const Declaration* const op = verdict_is_closure_class(&cls) ? closure_call_operator(cls) : nullptr;
-    if (!op || op->is_template) return false;
+                         const Scope* scope, bool* waits) {
+    // The conversion function is const, not volatile; and `bool` is a second conversion, narrowing in braces.
+    if (!verdict_is_closure_class(&cls) || !closure_call_operator(cls)) return false;
     const auto behind_aliases = [&](const Node& n) {
         const Node* const a = alias_target_type(n, st, scope);
         return a ? deep_copy(*a) : nullptr;
@@ -4533,8 +4524,17 @@ bool closure_converts_to(const Node& from, const Node& written, const Declaratio
     if (value_category::is_cv_qualified_type(object, KeywordId::Volatile, behind_aliases)) return false;
     const Node* wanted = refbind::peel_ref_and_cv(&to);
     if (wanted) wanted = ast_helpers::peel_cv(peel_type_alias_chain(wanted, st, scope, st.instance_registry()));
-    return wanted && wanted->kind == NodeKind::PointerType
-        && user_conversion_exists(from, &cls, to, nullptr, st, scope, /*src_lvalue=*/false, /*src_const=*/false,
+    if (!wanted || wanted->kind != NodeKind::PointerType) return false;
+    if (closure_call_operator(cls)->is_template) {
+        // The body says what it returns once the operator is made, which that question asks for.
+        bool guessed = false;
+        if (!closure_function_pointer(from, cls, to, st, scope, &guessed)) return false;
+        if (guessed) {
+            if (waits) *waits = true;
+            return false;
+        }
+    }
+    return user_conversion_exists(from, &cls, to, nullptr, st, scope, /*src_lvalue=*/false, /*src_const=*/false,
                                   /*to_lvalue_ref=*/false, /*allow_explicit=*/false);
 }
 
