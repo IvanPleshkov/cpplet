@@ -288,7 +288,10 @@ class __pipe_closure : public range_adaptor_closure<__pipe_closure<D, E>> {
     [[no_unique_address]] E second_;
 public:
     template<class T> constexpr __pipe_closure(const D& first, T&& second) : first_(first), second_(static_cast<T&&>(second)) {}
-    template<class R> constexpr auto operator()(R&& r) const { return second_(first_(static_cast<R&&>(r))); }
+    template<class R> constexpr auto operator()(R&& r) const& { return second_(first_(static_cast<R&&>(r))); }
+    template<class R> constexpr auto operator()(R&& r) && {
+        return static_cast<E&&>(second_)(static_cast<D&&>(first_)(static_cast<R&&>(r)));
+    }
 };
 
 namespace views {
@@ -637,7 +640,7 @@ public:
         constexpr explicit sentinel(sentinel_t<Base> end, const Pred* pred) : end_(end), pred_(pred) {}
         constexpr sentinel_t<Base> base() const { return end_; }
         friend constexpr bool operator==(const iterator_t<Base>& x, const sentinel& y) {
-            return x == y.end_ || !(*y.pred_)(*x);
+            return x == y.end_ || !static_cast<bool>(std::invoke(*y.pred_, *x));
         }
     };
     take_while_view() = default;
@@ -2778,7 +2781,9 @@ template<class Fn, class A>
 struct __bound_closure : range_adaptor_closure<__bound_closure<Fn, A>> {
     A arg_;
     constexpr explicit __bound_closure(A arg) : arg_(std::move(arg)) {}
-    template<class R> constexpr auto operator()(R&& r) const { return Fn()(static_cast<R&&>(r), arg_); }
+    template<class R> constexpr auto operator()(R&& r) const& { return Fn()(static_cast<R&&>(r), arg_); }
+    // `views::split(std::string(", "))`: the view owns what a closure that goes away held.
+    template<class R> constexpr auto operator()(R&& r) && { return Fn()(static_cast<R&&>(r), static_cast<A&&>(arg_)); }
 };
 
 // https://en.cppreference.com/w/cpp/ranges/filter_view

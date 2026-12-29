@@ -1,0 +1,49 @@
+// `text | views::split(", "sv)`: the pattern was made of one `char`, by another constructor of split_view, and read after
+// it was gone. And a pattern that a closure holds belongs to the view when the closure goes away.
+#include <ranges>
+#include <string>
+#include <string_view>
+#include <vector>
+using namespace std::literals;
+namespace views = std::views;
+
+template <class R> std::string shown(R&& r) {
+    std::string out;
+    for (auto&& word : r) {
+        for (char c : word) out += c;
+        out += '|';
+    }
+    return out;
+}
+struct Word { int n; bool small() const { return n < 3; } };
+struct Mine : std::ranges::view_base {
+    const int* begin() const { return nullptr; }
+    const int* end() const { return nullptr; }
+};
+static_assert(std::ranges::view<Mine>);
+
+int main() {
+    std::string text = "a, b, c";
+    std::string_view comma = ", ";
+    if (shown(text | views::split(comma)) != "a|b|c|" || shown(views::split(text, comma)) != "a|b|c|") return 50;
+    if (shown(text | views::split(", "sv)) != "a|b|c|" || shown("x--y"sv | views::split("--"sv)) != "x|y|") return 51;
+
+    auto parts = text | views::split(std::string(", "));
+    if (shown(parts) != "a|b|c|" || shown(parts) != "a|b|c|") return 52;
+    auto by_comma = views::split(std::string(", "));
+    if (shown(text | by_comma) != "a|b|c|" || shown(text | by_comma) != "a|b|c|") return 53;
+    auto two = text | (views::split(std::string(", ")) | views::take(2));
+    if (shown(two) != "a|b|") return 54;
+
+    std::vector<std::string> words{"x", "y", "z"};
+    auto joined = words | views::join_with(std::string(" + "));
+    std::string all;
+    for (char c : joined) all += c;
+    if (all != "x + y + z") return 55;
+
+    std::vector<Word> v{{1}, {2}, {3}, {1}};
+    int n = 0;
+    for (const Word& w : v | views::take_while(&Word::small)) n = n * 10 + w.n;
+    if (n != 12) return 56;
+    return 42;
+}
