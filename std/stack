@@ -30,6 +30,12 @@ public:
         requires (!is_integral_v<InputIt>)
     stack(InputIt first, InputIt last) : c(first, last) {}
     template<__range_of<value_type> R> stack(from_range_t, R&& rg) : c() { push_range(static_cast<R&&>(rg)); }
+    template<class InputIt, class Alloc>
+        requires (!is_integral_v<InputIt> && uses_allocator_v<Container, Alloc>)
+    stack(InputIt first, InputIt last, const Alloc& a) : c(first, last, a) {}
+    template<__range_of<value_type> R, class Alloc>
+        requires uses_allocator_v<Container, Alloc>
+    stack(from_range_t, R&& rg, const Alloc& a) : c(a) { push_range(static_cast<R&&>(rg)); }
     template<class Alloc>
         requires uses_allocator_v<Container, Alloc>
     explicit stack(const Alloc& a) : c(a) {}
@@ -79,8 +85,14 @@ stack(Container, Alloc) -> stack<typename Container::value_type, Container>;
 template<class InputIt>
     requires (!is_integral_v<InputIt>)
 stack(InputIt, InputIt) -> stack<typename iterator_traits<InputIt>::value_type>;
+template<class InputIt, __allocator_argument Alloc>
+    requires (!is_integral_v<InputIt>)
+stack(InputIt, InputIt, Alloc)
+    -> stack<typename iterator_traits<InputIt>::value_type, deque<typename iterator_traits<InputIt>::value_type, Alloc>>;
 template<class R>
-stack(from_range_t, R&&) -> stack<ranges::range_value_t<R>>;
+stack(from_range_t, R&&) -> stack<__range_value<R>>;
+template<class R, __allocator_argument Alloc>
+stack(from_range_t, R&&, Alloc) -> stack<__range_value<R>, deque<__range_value<R>, Alloc>>;
 
 template<class T, class Container>
 bool operator==(const stack<T, Container>& a, const stack<T, Container>& b) {

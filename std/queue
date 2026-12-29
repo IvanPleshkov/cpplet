@@ -33,6 +33,12 @@ public:
         requires (!is_integral_v<InputIt>)
     queue(InputIt first, InputIt last) : c(first, last) {}
     template<__range_of<value_type> R> queue(from_range_t, R&& rg) : c() { push_range(static_cast<R&&>(rg)); }
+    template<class InputIt, class Alloc>
+        requires (!is_integral_v<InputIt> && uses_allocator_v<Container, Alloc>)
+    queue(InputIt first, InputIt last, const Alloc& a) : c(first, last, a) {}
+    template<__range_of<value_type> R, class Alloc>
+        requires uses_allocator_v<Container, Alloc>
+    queue(from_range_t, R&& rg, const Alloc& a) : c(a) { push_range(static_cast<R&&>(rg)); }
     template<class Alloc>
         requires uses_allocator_v<Container, Alloc>
     explicit queue(const Alloc& a) : c(a) {}
@@ -84,8 +90,14 @@ queue(Container, Alloc) -> queue<typename Container::value_type, Container>;
 template<class InputIt>
     requires (!is_integral_v<InputIt>)
 queue(InputIt, InputIt) -> queue<typename iterator_traits<InputIt>::value_type>;
+template<class InputIt, __allocator_argument Alloc>
+    requires (!is_integral_v<InputIt>)
+queue(InputIt, InputIt, Alloc)
+    -> queue<typename iterator_traits<InputIt>::value_type, deque<typename iterator_traits<InputIt>::value_type, Alloc>>;
 template<class R>
-queue(from_range_t, R&&) -> queue<ranges::range_value_t<R>>;
+queue(from_range_t, R&&) -> queue<__range_value<R>>;
+template<class R, __allocator_argument Alloc>
+queue(from_range_t, R&&, Alloc) -> queue<__range_value<R>, deque<__range_value<R>, Alloc>>;
 
 template<class T, class Container>
 bool operator==(const queue<T, Container>& a, const queue<T, Container>& b) {
@@ -141,6 +153,39 @@ public:
         c.insert(c.end(), first, last);
         make_heap(c.begin(), c.end(), comp);
     }
+    // [priqueue.cons.alloc]
+    template<class Alloc> requires uses_allocator_v<Container, Alloc>
+    explicit priority_queue(const Alloc& a) : c(a), comp() {}
+    template<class Alloc> requires uses_allocator_v<Container, Alloc>
+    priority_queue(const Compare& x, const Alloc& a) : c(a), comp(x) {}
+    template<class Alloc> requires uses_allocator_v<Container, Alloc>
+    priority_queue(const Compare& x, const Container& y, const Alloc& a) : c(y, a), comp(x) {
+        make_heap(c.begin(), c.end(), comp);
+    }
+    template<class Alloc> requires uses_allocator_v<Container, Alloc>
+    priority_queue(const Compare& x, Container&& y, const Alloc& a) : c(static_cast<Container&&>(y), a), comp(x) {
+        make_heap(c.begin(), c.end(), comp);
+    }
+    template<class Alloc> requires uses_allocator_v<Container, Alloc>
+    priority_queue(const priority_queue& from, const Alloc& a) : c(from.c, a), comp(from.comp) {}
+    template<class Alloc> requires uses_allocator_v<Container, Alloc>
+    priority_queue(priority_queue&& from, const Alloc& a) : c(static_cast<Container&&>(from.c), a), comp(static_cast<Compare&&>(from.comp)) {}
+    template<class InputIt, class Alloc>
+        requires (!is_integral_v<InputIt> && uses_allocator_v<Container, Alloc>)
+    priority_queue(InputIt first, InputIt last, const Alloc& a) : c(first, last, a), comp() {
+        make_heap(c.begin(), c.end(), comp);
+    }
+    template<class InputIt, class Alloc>
+        requires (!is_integral_v<InputIt> && uses_allocator_v<Container, Alloc>)
+    priority_queue(InputIt first, InputIt last, const Compare& x, const Alloc& a) : c(first, last, a), comp(x) {
+        make_heap(c.begin(), c.end(), comp);
+    }
+    template<__range_of<value_type> R, class Alloc>
+        requires uses_allocator_v<Container, Alloc>
+    priority_queue(from_range_t, R&& rg, const Compare& x, const Alloc& a) : c(a), comp(x) { push_range(static_cast<R&&>(rg)); }
+    template<__range_of<value_type> R, class Alloc>
+        requires uses_allocator_v<Container, Alloc>
+    priority_queue(from_range_t, R&& rg, const Alloc& a) : c(a), comp() { push_range(static_cast<R&&>(rg)); }
 
     [[nodiscard]] bool empty() const { return c.empty(); }
     size_type size() const { return c.size(); }
@@ -175,10 +220,38 @@ protected:
     Compare comp;
 };
 
+// https://en.cppreference.com/w/cpp/container/priority_queue/deduction_guides
 template<class Compare, class Container>
+    requires (!__allocator_argument<Compare> && !__allocator_argument<Container>)
 priority_queue(Compare, Container) -> priority_queue<typename Container::value_type, Container, Compare>;
+template<class InputIt, class Compare = less<typename iterator_traits<InputIt>::value_type>,
+         class Container = vector<typename iterator_traits<InputIt>::value_type>>
+    requires (!is_integral_v<InputIt> && !__allocator_argument<Compare> && !__allocator_argument<Container>)
+priority_queue(InputIt, InputIt, Compare = Compare(), Container = Container())
+    -> priority_queue<typename iterator_traits<InputIt>::value_type, Container, Compare>;
+template<class R, class Compare = less<__range_value<R>>>
+    requires (!__allocator_argument<Compare>)
+priority_queue(from_range_t, R&&, Compare = Compare()) -> priority_queue<__range_value<R>, vector<__range_value<R>>, Compare>;
+template<class Compare, class Container, class Alloc>
+    requires (!__allocator_argument<Compare> && uses_allocator_v<Container, Alloc>)
+priority_queue(Compare, Container, Alloc) -> priority_queue<typename Container::value_type, Container, Compare>;
+template<class InputIt, __allocator_argument Alloc>
+    requires (!is_integral_v<InputIt>)
+priority_queue(InputIt, InputIt, Alloc)
+    -> priority_queue<typename iterator_traits<InputIt>::value_type, vector<typename iterator_traits<InputIt>::value_type, Alloc>>;
+template<class InputIt, class Compare, __allocator_argument Alloc>
+    requires (!is_integral_v<InputIt> && !__allocator_argument<Compare>)
+priority_queue(InputIt, InputIt, Compare, Alloc)
+    -> priority_queue<typename iterator_traits<InputIt>::value_type, vector<typename iterator_traits<InputIt>::value_type, Alloc>, Compare>;
+template<class R, class Compare, __allocator_argument Alloc>
+    requires (!__allocator_argument<Compare>)
+priority_queue(from_range_t, R&&, Compare, Alloc) -> priority_queue<__range_value<R>, vector<__range_value<R>, Alloc>, Compare>;
+template<class R, __allocator_argument Alloc>
+priority_queue(from_range_t, R&&, Alloc) -> priority_queue<__range_value<R>, vector<__range_value<R>, Alloc>>;
 
 template<class T, class Container, class Compare>
 enable_if_t<is_swappable_v<Container> && is_swappable_v<Compare>> swap(priority_queue<T, Container, Compare>& x, priority_queue<T, Container, Compare>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
+template<class T, class Container, class Compare, class Alloc>
+struct uses_allocator<priority_queue<T, Container, Compare>, Alloc> : uses_allocator<Container, Alloc>::type {};
 
 }  // namespace std

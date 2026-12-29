@@ -1,0 +1,38 @@
+// #3465: std::flat_set and std::flat_multiset ([flat.set], [flat.multiset]): modifiers, lookup, order, the container.
+#include <flat_set>
+#include <deque>
+#include <string>
+#include <string_view>
+int main() {
+    std::flat_set<int> s{5, 1, 3, 1, 5};
+    if (s.size() != 3 || *s.begin() != 1 || *s.rbegin() != 5) return 50;
+    auto [at, fresh] = s.insert(4);
+    if (!fresh || *at != 4 || s.insert(4).second) return 51;
+    if (s.erase(3) != 1 || s.erase(3) != 0 || s.contains(3) || !s.contains(4)) return 52;
+    if (*s.lower_bound(2) != 4 || *s.upper_bound(4) != 5 || s.find(9) != s.end()) return 53;
+    int more[] = {9, 7, 8, 7, 1};
+    s.insert(more, more + 5);
+    int n = 0;
+    for (int x : s) n = n * 10 + x;
+    if (n != 145789) return 54;
+    std::vector<int> taken = std::move(s).extract();
+    if (taken.size() != 6 || !s.empty()) return 55;
+    s.replace(std::vector<int>{1, 2, 3});
+    if (s.size() != 3 || std::erase_if(s, [](int x) { return x == 2; }) != 1 || s.size() != 2 || s.contains(2)) return 56;
+    std::flat_set<int> t{1, 4};
+    if (s == t || !(s < t) || (t <=> t) != 0) return 57;
+    swap(s, t);
+    if (!s.contains(4) || !t.contains(3) || *s.erase(s.begin()) != 4) return 58;
+
+    std::flat_set<std::string, std::less<>, std::deque<std::string>> words{"pear", "apple", "fig"};
+    if (!words.contains(std::string_view("fig")) || words.count("plum") != 0 || *words.find("apple") != "apple") return 59;
+    if (!words.emplace(3, 'z').second || *words.rbegin() != "zzz" || words.erase(std::string_view("pear")) != 1) return 60;
+
+    std::flat_multiset<int> m{2, 1, 2, 3};
+    if (m.size() != 4 || m.count(2) != 2 || *m.insert(2) != 2 || m.count(2) != 3 || m.erase(2) != 3) return 61;
+    auto [lo, hi] = m.equal_range(2);
+    if (lo != hi || *lo != 3 || *m.emplace_hint(m.end(), 1) != 1 || m.count(1) != 2) return 62;
+    m.insert(std::sorted_equivalent, {1, 5});
+    if (m.size() != 5 || m.count(1) != 3 || *m.rbegin() != 5) return 63;
+    return 42;
+}

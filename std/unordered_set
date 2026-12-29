@@ -17,10 +17,32 @@ public:
 };
 // https://en.cppreference.com/w/cpp/container/unordered_set/deduction_guides
 template<class InputIt, class Hash = hash<iter_value_t<InputIt>>, class Pred = equal_to<iter_value_t<InputIt>>, class Allocator = allocator<iter_value_t<InputIt>>>
-requires __iterator_argument<InputIt>
+requires (__iterator_argument<InputIt> && !__allocator_argument<Hash> && !__allocator_argument<Pred>)
 unordered_set(InputIt, InputIt, size_t = 0, Hash = Hash(), Pred = Pred(), Allocator = Allocator()) -> unordered_set<iter_value_t<InputIt>, Hash, Pred, Allocator>;
 template<class Key, class Hash = hash<Key>, class Pred = equal_to<Key>, class Allocator = allocator<Key>>
+    requires (!__allocator_argument<Hash> && !__allocator_argument<Pred>)
 unordered_set(initializer_list<Key>, size_t = 0, Hash = Hash(), Pred = Pred(), Allocator = Allocator()) -> unordered_set<Key, Hash, Pred, Allocator>;
+template<class R, class Hash = hash<__range_value<R>>, class Pred = equal_to<__range_value<R>>, class Allocator = allocator<__range_value<R>>>
+    requires (!__allocator_argument<Hash> && !__allocator_argument<Pred>)
+unordered_set(from_range_t, R&&, size_t = 0, Hash = Hash(), Pred = Pred(), Allocator = Allocator()) -> unordered_set<__range_value<R>, Hash, Pred, Allocator>;
+template<class InputIt, __allocator_argument Allocator> requires __iterator_argument<InputIt>
+unordered_set(InputIt, InputIt, size_t, Allocator) -> unordered_set<iter_value_t<InputIt>, hash<iter_value_t<InputIt>>, equal_to<iter_value_t<InputIt>>, Allocator>;
+template<class InputIt, __allocator_argument Allocator> requires __iterator_argument<InputIt>
+unordered_set(InputIt, InputIt, Allocator) -> unordered_set<iter_value_t<InputIt>, hash<iter_value_t<InputIt>>, equal_to<iter_value_t<InputIt>>, Allocator>;
+template<class InputIt, class Hash, __allocator_argument Allocator> requires __iterator_argument<InputIt>
+unordered_set(InputIt, InputIt, size_t, Hash, Allocator) -> unordered_set<iter_value_t<InputIt>, Hash, equal_to<iter_value_t<InputIt>>, Allocator>;
+template<class R, __allocator_argument Allocator>
+unordered_set(from_range_t, R&&, size_t, Allocator) -> unordered_set<__range_value<R>, hash<__range_value<R>>, equal_to<__range_value<R>>, Allocator>;
+template<class R, __allocator_argument Allocator>
+unordered_set(from_range_t, R&&, Allocator) -> unordered_set<__range_value<R>, hash<__range_value<R>>, equal_to<__range_value<R>>, Allocator>;
+template<class R, class Hash, __allocator_argument Allocator>
+unordered_set(from_range_t, R&&, size_t, Hash, Allocator) -> unordered_set<__range_value<R>, Hash, equal_to<__range_value<R>>, Allocator>;
+template<class Key, __allocator_argument Allocator>
+unordered_set(initializer_list<Key>, size_t, Allocator) -> unordered_set<Key, hash<Key>, equal_to<Key>, Allocator>;
+template<class Key, __allocator_argument Allocator>
+unordered_set(initializer_list<Key>, Allocator) -> unordered_set<Key, hash<Key>, equal_to<Key>, Allocator>;
+template<class Key, class Hash, __allocator_argument Allocator>
+unordered_set(initializer_list<Key>, size_t, Hash, Allocator) -> unordered_set<Key, Hash, equal_to<Key>, Allocator>;
 template<class Key, class Hash, class Pred, class Allocator>
 void swap(unordered_set<Key, Hash, Pred, Allocator>& x, unordered_set<Key, Hash, Pred, Allocator>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
 
@@ -34,10 +56,32 @@ public:
 };
 // https://en.cppreference.com/w/cpp/container/unordered_multiset/deduction_guides
 template<class InputIt, class Hash = hash<iter_value_t<InputIt>>, class Pred = equal_to<iter_value_t<InputIt>>, class Allocator = allocator<iter_value_t<InputIt>>>
-requires __iterator_argument<InputIt>
+requires (__iterator_argument<InputIt> && !__allocator_argument<Hash> && !__allocator_argument<Pred>)
 unordered_multiset(InputIt, InputIt, size_t = 0, Hash = Hash(), Pred = Pred(), Allocator = Allocator()) -> unordered_multiset<iter_value_t<InputIt>, Hash, Pred, Allocator>;
 template<class Key, class Hash = hash<Key>, class Pred = equal_to<Key>, class Allocator = allocator<Key>>
+    requires (!__allocator_argument<Hash> && !__allocator_argument<Pred>)
 unordered_multiset(initializer_list<Key>, size_t = 0, Hash = Hash(), Pred = Pred(), Allocator = Allocator()) -> unordered_multiset<Key, Hash, Pred, Allocator>;
+template<class R, class Hash = hash<__range_value<R>>, class Pred = equal_to<__range_value<R>>, class Allocator = allocator<__range_value<R>>>
+    requires (!__allocator_argument<Hash> && !__allocator_argument<Pred>)
+unordered_multiset(from_range_t, R&&, size_t = 0, Hash = Hash(), Pred = Pred(), Allocator = Allocator()) -> unordered_multiset<__range_value<R>, Hash, Pred, Allocator>;
+template<class InputIt, __allocator_argument Allocator> requires __iterator_argument<InputIt>
+unordered_multiset(InputIt, InputIt, size_t, Allocator) -> unordered_multiset<iter_value_t<InputIt>, hash<iter_value_t<InputIt>>, equal_to<iter_value_t<InputIt>>, Allocator>;
+template<class InputIt, __allocator_argument Allocator> requires __iterator_argument<InputIt>
+unordered_multiset(InputIt, InputIt, Allocator) -> unordered_multiset<iter_value_t<InputIt>, hash<iter_value_t<InputIt>>, equal_to<iter_value_t<InputIt>>, Allocator>;
+template<class InputIt, class Hash, __allocator_argument Allocator> requires __iterator_argument<InputIt>
+unordered_multiset(InputIt, InputIt, size_t, Hash, Allocator) -> unordered_multiset<iter_value_t<InputIt>, Hash, equal_to<iter_value_t<InputIt>>, Allocator>;
+template<class R, __allocator_argument Allocator>
+unordered_multiset(from_range_t, R&&, size_t, Allocator) -> unordered_multiset<__range_value<R>, hash<__range_value<R>>, equal_to<__range_value<R>>, Allocator>;
+template<class R, __allocator_argument Allocator>
+unordered_multiset(from_range_t, R&&, Allocator) -> unordered_multiset<__range_value<R>, hash<__range_value<R>>, equal_to<__range_value<R>>, Allocator>;
+template<class R, class Hash, __allocator_argument Allocator>
+unordered_multiset(from_range_t, R&&, size_t, Hash, Allocator) -> unordered_multiset<__range_value<R>, Hash, equal_to<__range_value<R>>, Allocator>;
+template<class Key, __allocator_argument Allocator>
+unordered_multiset(initializer_list<Key>, size_t, Allocator) -> unordered_multiset<Key, hash<Key>, equal_to<Key>, Allocator>;
+template<class Key, __allocator_argument Allocator>
+unordered_multiset(initializer_list<Key>, Allocator) -> unordered_multiset<Key, hash<Key>, equal_to<Key>, Allocator>;
+template<class Key, class Hash, __allocator_argument Allocator>
+unordered_multiset(initializer_list<Key>, size_t, Hash, Allocator) -> unordered_multiset<Key, Hash, equal_to<Key>, Allocator>;
 template<class Key, class Hash, class Pred, class Allocator>
 void swap(unordered_multiset<Key, Hash, Pred, Allocator>& x, unordered_multiset<Key, Hash, Pred, Allocator>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
 

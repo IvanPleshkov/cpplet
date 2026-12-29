@@ -1,0 +1,58 @@
+// #3465: the class of a container that is made from a range is deduced ([unord.map.overview], [queue.syn], [stack.syn]).
+#include <map>
+#include <queue>
+#include <ranges>
+#include <set>
+#include <stack>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+template<class A, class B> constexpr bool same = std::is_same_v<A, B>;
+int main() {
+    std::vector<int> v{3, 1, 4, 3};
+    std::vector<std::pair<int, std::string>> p{{1, "a"}, {2, "b"}, {1, "c"}};
+    std::unordered_set us(std::from_range, v);
+    std::unordered_multiset ums(std::from_range, v, 8);
+    std::unordered_map um(std::from_range, p);
+    std::unordered_multimap umm(std::from_range, p, 8, std::hash<int>());
+    static_assert(same<decltype(us), std::unordered_set<int>> && same<decltype(ums), std::unordered_multiset<int>>);
+    static_assert(same<decltype(um), std::unordered_map<int, std::string>> && same<decltype(umm), std::unordered_multimap<int, std::string>>);
+    if (us.size() != 3 || ums.count(3) != 2 || um.at(1) != "a" || umm.count(1) != 2) return 50;
+
+    std::set se(std::from_range, v, std::greater<int>());
+    std::multiset mse(std::from_range, v);
+    std::map ma(std::from_range, p);
+    std::multimap mma(std::from_range, p, std::greater<int>());
+    static_assert(same<decltype(se), std::set<int, std::greater<int>>> && same<decltype(mse), std::multiset<int>>);
+    static_assert(same<decltype(ma), std::map<int, std::string>> && same<decltype(mma), std::multimap<int, std::string, std::greater<int>>>);
+    if (*se.begin() != 4 || mse.size() != 4 || ma.size() != 2 || mma.begin()->second != "b") return 51;
+
+    std::priority_queue q(std::from_range, v);
+    std::priority_queue lowest(std::from_range, v, std::greater<int>());
+    std::stack t(std::from_range, v);
+    std::queue u(std::from_range, v);
+    static_assert(same<decltype(q), std::priority_queue<int>> && same<decltype(t), std::stack<int>> && same<decltype(u), std::queue<int>>);
+    static_assert(same<decltype(lowest), std::priority_queue<int, std::vector<int>, std::greater<int>>>);
+    if (q.top() != 4 || lowest.top() != 1 || t.top() != 3 || u.front() != 3) return 52;
+    v.push_back(9);
+    q.push_range(v);
+    t.push_range(v);
+    u.push_range(v);
+    if (q.top() != 9 || q.size() != 9 || t.top() != 9 || u.back() != 9) return 53;
+
+    auto a = p | std::ranges::to<std::unordered_map>();
+    auto b = v | std::views::transform([](int x) { return x * 2L; }) | std::ranges::to<std::unordered_set>();
+    auto c = std::ranges::to<std::unordered_multimap>(p);
+    static_assert(same<decltype(a), std::unordered_map<int, std::string>> && same<decltype(b), std::unordered_set<long>>);
+    static_assert(same<decltype(c), std::unordered_multimap<int, std::string>>);
+    if (a.size() != 2 || !b.contains(18) || c.size() != 3) return 54;
+
+    std::unordered_map m(p.begin(), p.end());
+    std::unordered_map copy(m);
+    std::unordered_map listed{std::pair{1, 2L}, std::pair{3, 4L}};
+    static_assert(same<decltype(m), decltype(um)> && same<decltype(copy), decltype(um)>);
+    static_assert(same<decltype(listed), std::unordered_map<int, long>>);
+    if (m.size() != 2 || copy.size() != 2 || listed.at(3) != 4) return 55;
+    return 42;
+}

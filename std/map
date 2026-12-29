@@ -101,7 +101,10 @@ public:
     pair<iterator, bool> insert(const value_type& v) { return _insert(v); }
     pair<iterator, bool> insert(value_type&& v) { return _insert(static_cast<value_type&&>(v)); }
     template<class P> requires is_constructible_v<value_type, P&&>
-    pair<iterator, bool> insert(P&& v) { return _insert(static_cast<P&&>(v)); }
+    pair<iterator, bool> insert(P&& v) {   // as `emplace` does: a tuple, or a class with a conversion, is no pair yet
+        if constexpr (is_same_v<remove_cvref_t<P>, pair<Key, T>>) return _insert(static_cast<P&&>(v));
+        else return emplace(static_cast<P&&>(v));
+    }
     iterator insert(const_iterator, const value_type& v) { return insert(v).first; }
     iterator insert(const_iterator, value_type&& v) { return insert(static_cast<value_type&&>(v)).first; }
     template<class P> requires is_constructible_v<value_type, P&&>
@@ -241,9 +244,11 @@ public:
 };
 
 // https://en.cppreference.com/w/cpp/container/map/deduction_guides
-template<class R, class Compare = less<remove_const_t<typename __range_value<R>::first_type>>, class Allocator = allocator<pair<const remove_const_t<typename __range_value<R>::first_type>, typename __range_value<R>::second_type>>>
-map(from_range_t, R&&, Compare = Compare(), Allocator = Allocator())
-    -> map<remove_const_t<typename __range_value<R>::first_type>, typename __range_value<R>::second_type, Compare, Allocator>;
+template<class R, class Compare = less<__range_key<R>>, class Allocator = allocator<pair<const __range_key<R>, __range_mapped<R>>>>
+    requires (!__allocator_argument<Compare>)
+map(from_range_t, R&&, Compare = Compare(), Allocator = Allocator()) -> map<__range_key<R>, __range_mapped<R>, Compare, Allocator>;
+template<class R, __allocator_argument Allocator>
+map(from_range_t, R&&, Allocator) -> map<__range_key<R>, __range_mapped<R>, less<__range_key<R>>, Allocator>;
 template<class InputIt, class Compare = less<remove_const_t<typename iterator_traits<InputIt>::value_type::first_type>>, class Allocator = allocator<typename iterator_traits<InputIt>::value_type>>
 map(InputIt, InputIt, Compare = Compare(), Allocator = Allocator())
     -> map<remove_const_t<typename iterator_traits<InputIt>::value_type::first_type>,
@@ -368,7 +373,7 @@ public:
     iterator insert(const value_type& v) { return _insert(v); }
     iterator insert(value_type&& v) { return _insert(static_cast<value_type&&>(v)); }
     template<class P> requires is_constructible_v<value_type, P&&>
-    iterator insert(P&& v) { return _insert(static_cast<P&&>(v)); }
+    iterator insert(P&& v) { return emplace(static_cast<P&&>(v)); }
     template<class P> iterator _insert_hint(const_iterator hint, P&& v) {
         auto pos = _tree.hinted_position(hint._node, v.first);
         return iterator(_tree.emplace_before(pos, static_cast<P&&>(v)));
@@ -376,7 +381,7 @@ public:
     iterator insert(const_iterator hint, const value_type& v) { return _insert_hint(hint, v); }
     iterator insert(const_iterator hint, value_type&& v) { return _insert_hint(hint, static_cast<value_type&&>(v)); }
     template<class P> requires is_constructible_v<value_type, P&&>
-    iterator insert(const_iterator hint, P&& v) { return _insert_hint(hint, static_cast<P&&>(v)); }
+    iterator insert(const_iterator hint, P&& v) { return emplace_hint(hint, static_cast<P&&>(v)); }
     template<class... Args> iterator emplace(Args&&... args) {
         return iterator(_tree.emplace_multi(nullptr, static_cast<Args&&>(args)...));
     }
@@ -458,9 +463,11 @@ public:
     template<class K> requires __transparent<Compare> pair<const_iterator, const_iterator> equal_range(const K& k) const { return pair<const_iterator, const_iterator>(lower_bound(k), upper_bound(k)); }
 };
 
-template<class R, class Compare = less<remove_const_t<typename __range_value<R>::first_type>>, class Allocator = allocator<pair<const remove_const_t<typename __range_value<R>::first_type>, typename __range_value<R>::second_type>>>
-multimap(from_range_t, R&&, Compare = Compare(), Allocator = Allocator())
-    -> multimap<remove_const_t<typename __range_value<R>::first_type>, typename __range_value<R>::second_type, Compare, Allocator>;
+template<class R, class Compare = less<__range_key<R>>, class Allocator = allocator<pair<const __range_key<R>, __range_mapped<R>>>>
+    requires (!__allocator_argument<Compare>)
+multimap(from_range_t, R&&, Compare = Compare(), Allocator = Allocator()) -> multimap<__range_key<R>, __range_mapped<R>, Compare, Allocator>;
+template<class R, __allocator_argument Allocator>
+multimap(from_range_t, R&&, Allocator) -> multimap<__range_key<R>, __range_mapped<R>, less<__range_key<R>>, Allocator>;
 template<class InputIt, class Compare = less<remove_const_t<typename iterator_traits<InputIt>::value_type::first_type>>, class Allocator = allocator<typename iterator_traits<InputIt>::value_type>>
 multimap(InputIt, InputIt, Compare = Compare(), Allocator = Allocator())
     -> multimap<remove_const_t<typename iterator_traits<InputIt>::value_type::first_type>,

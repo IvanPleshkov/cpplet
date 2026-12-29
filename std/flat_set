@@ -2,331 +2,507 @@
 
 // https://en.cppreference.com/w/cpp/header/flat_set
 
-#include "__allocator"
+#include "version"
+#include "__flat_common"
 #include "vector"
+#include "algorithm"
 #include "__function_objects"
 #include "utility"
 #include "initializer_list"
 #include "compare"
-#include "flat_map"
 
 namespace std {
 
-// https://en.cppreference.com/w/cpp/container/flat_set
-//
-// Sorted-vector unique-key container — the spec's defining property.
-// Mirrors `std::set`'s implementation (sorted `vector<Key>` + binary
-// search) but exposes `keys()` / `.extract()` / `.replace()` per the
-// flat_set surface.
-//
-// Std-departure: drop the `KeyContainer` template parameter (CB-120
-// family — dependent default template arg makes the member field
-// lose class type). `container_type` typedef is hardcoded to
-// `vector<Key>`; users wanting a different backing container must
-// fork or wait for the CB to land.
-template<class Key, class Compare = less<Key>>
-class flat_set {
-    vector<Key> _data;
-    Compare _comp;
+// What `flat_set` and `flat_multiset` have in common ([flat.set], [flat.multiset]): a container with random access that is
+// kept in the order of `Compare`. `Unique`: of two equivalent keys the first stays.
+template<class Key, class Compare, class KeyContainer, bool Unique>
+class __flat_keys {
 public:
     using key_type = Key;
     using value_type = Key;
     using key_compare = Compare;
     using value_compare = Compare;
-    using container_type = vector<Key>;
     using reference = value_type&;
     using const_reference = const value_type&;
-    using size_type = size_t;
-    using difference_type = ptrdiff_t;
-    using iterator = const Key*;
-    using const_iterator = const Key*;
+    using size_type = typename KeyContainer::size_type;
+    using difference_type = typename KeyContainer::difference_type;
+    using iterator = typename KeyContainer::const_iterator;   // a key is not changed in place
+    using const_iterator = iterator;
     using reverse_iterator = std::reverse_iterator<iterator>;
     using const_reverse_iterator = std::reverse_iterator<const_iterator>;
+    using container_type = KeyContainer;
 
-    flat_set() : _data(), _comp() {}
-    explicit flat_set(const Compare& c) : _data(), _comp(c) {}
-    flat_set(const flat_set& other) : _data(other._data), _comp(other._comp) {}
-    flat_set(flat_set&& other) noexcept
-        : _data(static_cast<vector<Key>&&>(other._data)), _comp(other._comp) {}
-    // Take an existing container and sort+unique it in-place.
-    flat_set(container_type c, const Compare& comp = Compare())
-        : _data(static_cast<container_type&&>(c)), _comp(comp) {
-        _normalize();
-    }
-    // Sorted-unique tag — skip sort/unique pass when caller asserts
-    // the container is already sorted with no duplicates.
-    flat_set(sorted_unique_t, container_type c, const Compare& comp = Compare())
-        : _data(static_cast<container_type&&>(c)), _comp(comp) {}
-    template<class InputIt> flat_set(InputIt first, InputIt last, const Compare& c = Compare())
-        : _data(), _comp(c) {
-        while (first != last) { insert(*first); ++first; }
-    }
-    template<__range_of<value_type> R> flat_set(from_range_t, R&& rg, const Compare& c = Compare()) : _data(), _comp(c) {
-        insert_range(static_cast<R&&>(rg));
-    }
-    flat_set(initializer_list<value_type> il, const Compare& c = Compare())
-        : _data(), _comp(c) {
-        const Key* src = il.begin();
-        size_t n = il.size();
-        for (size_t i = 0; i < n; ++i) insert(src[i]);
-    }
-    ~flat_set() {}
-
-    flat_set& operator=(const flat_set& other) {
-        if (this == &other) return *this;
-        _data = other._data;
-        _comp = other._comp;
-        return *this;
-    }
-    flat_set& operator=(flat_set&& other) noexcept {
-        _data = static_cast<vector<Key>&&>(other._data);
-        _comp = other._comp;
-        return *this;
-    }
-
-    iterator begin() noexcept { return _data.size() ? &_data[0] : nullptr; }
-    const_iterator begin() const noexcept { return _data.size() ? &_data[0] : nullptr; }
-    iterator end() noexcept { return _data.size() ? &_data[0] + _data.size() : nullptr; }
-    const_iterator end() const noexcept { return _data.size() ? &_data[0] + _data.size() : nullptr; }
-    reverse_iterator rbegin() noexcept { return reverse_iterator(end()); }
+    // https://en.cppreference.com/w/cpp/container/flat_set/begin
+    const_iterator begin() const noexcept { return _c.begin(); }
+    const_iterator end() const noexcept { return _c.end(); }
     const_reverse_iterator rbegin() const noexcept { return const_reverse_iterator(end()); }
-    reverse_iterator rend() noexcept { return reverse_iterator(begin()); }
     const_reverse_iterator rend() const noexcept { return const_reverse_iterator(begin()); }
     const_iterator cbegin() const noexcept { return begin(); }
     const_iterator cend() const noexcept { return end(); }
     const_reverse_iterator crbegin() const noexcept { return rbegin(); }
     const_reverse_iterator crend() const noexcept { return rend(); }
 
-    [[nodiscard]] bool empty() const noexcept { return _data.empty(); }
-    size_type size() const noexcept { return _data.size(); }
-    size_type max_size() const noexcept { return size_type(-1) / sizeof(Key); }
+    [[nodiscard]] bool empty() const noexcept { return _c.empty(); }
+    size_type size() const noexcept { return _c.size(); }
+    size_type max_size() const noexcept { return _c.max_size(); }
 
-    // Binary search: returns index where key could be inserted to
-    // maintain sort. If key already present, returns its index.
-    size_t _bsearch(const Key& key) const {
-        size_t lo = 0, hi = _data.size();
-        while (lo < hi) {
-            size_t mid = lo + (hi - lo) / 2;
-            if (_comp(_data[mid], key)) lo = mid + 1;
-            else hi = mid;
-        }
-        return lo;
-    }
-
-    // Sort + de-duplicate `_data` after an unsorted-container ctor.
-    void _normalize() {
-        // Selection sort — keeps the workaround footprint minimal.
-        size_t n = _data.size();
-        for (size_t i = 0; i < n; ++i) {
-            size_t min_i = i;
-            for (size_t j = i + 1; j < n; ++j) {
-                if (_comp(_data[j], _data[min_i])) min_i = j;
-            }
-            if (min_i != i) {
-                Key tmp = _data[i]; _data[i] = _data[min_i]; _data[min_i] = tmp;
-            }
-        }
-        // De-duplicate in-place.
-        size_t w = 0;
-        for (size_t r = 0; r < n; ++r) {
-            if (w == 0 || _comp(_data[w - 1], _data[r])) {
-                _data[w++] = _data[r];
-            }
-        }
-        while (_data.size() > w) _data.pop_back();
-    }
-
-    pair<iterator, bool> insert(const Key& v) {
-        size_t idx = _bsearch(v);
-        if (idx < _data.size() && !_comp(v, _data[idx])) {
-            return pair<iterator, bool>(&_data[0] + idx, false);
-        }
-        _data.push_back(v);
-        for (size_t i = _data.size() - 1; i > idx; --i) {
-            _data[i] = _data[i - 1];
-        }
-        _data[idx] = v;
-        return pair<iterator, bool>(&_data[0] + idx, true);
-    }
-    pair<iterator, bool> insert(Key&& v) { return insert(static_cast<const Key&>(v)); }
-    iterator insert(const_iterator, const Key& v) { return insert(v).first; }
-    iterator insert(const_iterator, Key&& v) { return insert(static_cast<const Key&>(v)).first; }
-    template<class InputIt> void insert(InputIt first, InputIt last) {
-        while (first != last) { insert(*first); ++first; }
+    // https://en.cppreference.com/w/cpp/container/flat_set/insert
+    template<class InputIt> requires __iterator_argument<InputIt> void insert(InputIt first, InputIt last) {
+        const size_type kept = _c.size();
+        __flat_guard<__flat_keys> guard(*this);
+        for (; first != last; ++first) _c.insert(_c.end(), *first);
+        _order(kept, false);
+        guard.done();
     }
     template<__range_of<value_type> R> void insert_range(R&& rg) {
-        for (auto&& x : rg) insert(static_cast<decltype(x)&&>(x));
+        const size_type kept = _c.size();
+        __flat_guard<__flat_keys> guard(*this);
+        for (auto&& x : rg) _c.insert(_c.end(), static_cast<decltype(x)&&>(x));
+        _order(kept, false);
+        guard.done();
     }
-    void insert(initializer_list<value_type> il) {
-        const Key* src = il.begin();
-        size_t n = il.size();
-        for (size_t i = 0; i < n; ++i) insert(src[i]);
-    }
+    void insert(initializer_list<value_type> il) { insert(il.begin(), il.end()); }
 
-    // Extract takes the container out of the flat_set; replace puts
-    // one in. Container must be sorted-unique per spec for replace.
-    container_type extract() {
-        container_type out = static_cast<container_type&&>(_data);
-        _data = container_type();
+    // https://en.cppreference.com/w/cpp/container/flat_set/extract
+    container_type extract() && {
+        container_type out = static_cast<container_type&&>(_c);
+        _c.clear();
         return out;
     }
-    void replace(container_type c) {
-        _data = static_cast<container_type&&>(c);
-    }
+    void replace(container_type&& cont) { _c = static_cast<container_type&&>(cont); }
 
-    size_type erase(const Key& v) {
-        size_t idx = _bsearch(v);
-        if (idx >= _data.size() || _comp(v, _data[idx])) return 0;
-        for (size_t i = idx; i + 1 < _data.size(); ++i) _data[i] = _data[i + 1];
-        _data.pop_back();
-        return 1;
-    }
-    iterator erase(const_iterator pos) {
-        size_t idx = pos - &_data[0];
-        for (size_t i = idx; i + 1 < _data.size(); ++i) _data[i] = _data[i + 1];
-        _data.pop_back();
-        return _data.size() && idx < _data.size() ? &_data[0] + idx : nullptr;
-    }
-    void clear() noexcept { _data.clear(); }
-    void swap(flat_set& other) noexcept {
-        _data.swap(other._data);
-        Compare tc = _comp; _comp = other._comp; other._comp = tc;
-    }
+    // https://en.cppreference.com/w/cpp/container/flat_set/erase
+    iterator erase(const_iterator position) { return _c.erase(position); }
+    iterator erase(const_iterator first, const_iterator last) { return _c.erase(first, last); }
+    size_type erase(const key_type& x) { return _erase_key(x); }
+    template<class K> requires (__transparent<Compare> && !is_convertible_v<K, const_iterator>)
+    size_type erase(K&& x) { return _erase_key(x); }
+    void clear() noexcept { _c.clear(); }
 
     key_compare key_comp() const { return _comp; }
     value_compare value_comp() const { return _comp; }
 
-    iterator find(const Key& v) {
-        size_t idx = _bsearch(v);
-        if (idx < _data.size() && !_comp(v, _data[idx])) return &_data[0] + idx;
-        return end();
+    // https://en.cppreference.com/w/cpp/container/flat_set/find
+    const_iterator find(const key_type& x) const { return _find(x); }
+    template<class K> requires __transparent<Compare> const_iterator find(const K& x) const { return _find(x); }
+    size_type count(const key_type& x) const { return _upper(x) - _lower(x); }
+    template<class K> requires __transparent<Compare> size_type count(const K& x) const { return _upper(x) - _lower(x); }
+    bool contains(const key_type& x) const { return _find(x) != end(); }
+    template<class K> requires __transparent<Compare> bool contains(const K& x) const { return _find(x) != end(); }
+    const_iterator lower_bound(const key_type& x) const { return _at(_lower(x)); }
+    template<class K> requires __transparent<Compare> const_iterator lower_bound(const K& x) const { return _at(_lower(x)); }
+    const_iterator upper_bound(const key_type& x) const { return _at(_upper(x)); }
+    template<class K> requires __transparent<Compare> const_iterator upper_bound(const K& x) const { return _at(_upper(x)); }
+    pair<const_iterator, const_iterator> equal_range(const key_type& x) const { return {_at(_lower(x)), _at(_upper(x))}; }
+    template<class K> requires __transparent<Compare> pair<const_iterator, const_iterator> equal_range(const K& x) const {
+        return {_at(_lower(x)), _at(_upper(x))};
     }
-    const_iterator find(const Key& v) const {
-        size_t idx = _bsearch(v);
-        if (idx < _data.size() && !_comp(v, _data[idx])) return &_data[0] + idx;
-        return end();
-    }
-    size_type count(const Key& v) const { return find(v) != end() ? 1 : 0; }
-    bool contains(const Key& v) const { return find(v) != end(); }
 
-    iterator lower_bound(const Key& v) {
-        size_t idx = _bsearch(v);
-        return _data.size() ? &_data[0] + idx : nullptr;
+protected:
+    __flat_keys() : _c(), _comp() {}
+    explicit __flat_keys(const Compare& comp) : _c(), _comp(comp) {}
+    __flat_keys(KeyContainer&& cont, const Compare& comp) : _c(static_cast<KeyContainer&&>(cont)), _comp(comp) {}
+    template<class Alloc> __flat_keys(__with_allocator_t, const Alloc& a, const Compare& comp) : _c(a), _comp(comp) {}
+    template<class Alloc> __flat_keys(__with_allocator_t, const Alloc& a, const KeyContainer& cont, const Compare& comp)
+        : _c(cont, a), _comp(comp) {}
+    template<class Alloc> __flat_keys(__with_allocator_t, const Alloc& a, KeyContainer&& cont, const Compare& comp)
+        : _c(static_cast<KeyContainer&&>(cont), a), _comp(comp) {}
+
+    // The elements from `kept` on are new: `sorted` ones, or in any order.
+    void _order(size_type kept, bool sorted) {
+        const auto middle = _c.begin() + static_cast<difference_type>(kept);
+        if (!sorted) std::stable_sort(middle, _c.end(), _comp);
+        if (kept != 0) std::inplace_merge(_c.begin(), middle, _c.end(), _comp);
+        if constexpr (Unique)
+            _c.erase(std::unique(_c.begin(), _c.end(), [this](const Key& a, const Key& b) { return !_comp(a, b); }), _c.end());
     }
-    const_iterator lower_bound(const Key& v) const {
-        size_t idx = _bsearch(v);
-        return _data.size() ? &_data[0] + idx : nullptr;
+    template<class InputIt> void _append_sorted(InputIt first, InputIt last) {
+        const size_type kept = _c.size();
+        __flat_guard<__flat_keys> guard(*this);
+        for (; first != last; ++first) _c.insert(_c.end(), *first);
+        _order(kept, true);
+        guard.done();
     }
-    iterator upper_bound(const Key& v) {
-        size_t idx = _bsearch(v);
-        if (idx < _data.size() && !_comp(v, _data[idx])) ++idx;
-        return _data.size() ? &_data[0] + idx : nullptr;
+
+    template<class K> size_type _lower(const K& x) const { return std::__flat_lower(_c, x, _comp); }
+    template<class K> size_type _upper(const K& x) const { return std::__flat_upper(_c, x, _comp); }
+    const_iterator _at(size_type i) const { return _c.begin() + static_cast<difference_type>(i); }
+    template<class K> const_iterator _find(const K& x) const {
+        const size_type i = _lower(x);
+        return i < _c.size() && !_comp(x, *_at(i)) ? _at(i) : end();
     }
-    const_iterator upper_bound(const Key& v) const {
-        size_t idx = _bsearch(v);
-        if (idx < _data.size() && !_comp(v, _data[idx])) ++idx;
-        return _data.size() ? &_data[0] + idx : nullptr;
+    template<class K> size_type _erase_key(const K& x) {
+        const size_type from = _lower(x), to = _upper(x);
+        _c.erase(_at(from), _at(to));
+        return to - from;
+    }
+
+    KeyContainer _c;
+    [[no_unique_address]] Compare _comp;
+};
+
+// https://en.cppreference.com/w/cpp/container/flat_set
+template<class Key, class Compare = less<Key>, class KeyContainer = vector<Key>>
+class flat_set : public __flat_keys<Key, Compare, KeyContainer, true> {
+    using __base = __flat_keys<Key, Compare, KeyContainer, true>;
+    using __base::_c;
+    using __base::_comp;
+public:
+    using typename __base::value_type;
+    using typename __base::key_compare;
+    using typename __base::iterator;
+    using typename __base::const_iterator;
+    using typename __base::size_type;
+    using typename __base::container_type;
+
+    // https://en.cppreference.com/w/cpp/container/flat_set/flat_set
+    flat_set() : __base() {}
+    explicit flat_set(const key_compare& comp) : __base(comp) {}
+    explicit flat_set(container_type cont, const key_compare& comp = key_compare())
+        : __base(static_cast<container_type&&>(cont), comp) { this->_order(0, false); }
+    flat_set(sorted_unique_t, container_type cont, const key_compare& comp = key_compare())
+        : __base(static_cast<container_type&&>(cont), comp) {}
+    template<class InputIt> requires __iterator_argument<InputIt>
+    flat_set(InputIt first, InputIt last, const key_compare& comp = key_compare()) : __base(comp) { this->insert(first, last); }
+    template<class InputIt> requires __iterator_argument<InputIt>
+    flat_set(sorted_unique_t s, InputIt first, InputIt last, const key_compare& comp = key_compare()) : __base(comp) {
+        insert(s, first, last);
+    }
+    template<__range_of<value_type> R> flat_set(from_range_t, R&& rg) : __base() { this->insert_range(static_cast<R&&>(rg)); }
+    template<__range_of<value_type> R> flat_set(from_range_t, R&& rg, const key_compare& comp) : __base(comp) {
+        this->insert_range(static_cast<R&&>(rg));
+    }
+    flat_set(initializer_list<value_type> il, const key_compare& comp = key_compare()) : flat_set(il.begin(), il.end(), comp) {}
+    flat_set(sorted_unique_t s, initializer_list<value_type> il, const key_compare& comp = key_compare())
+        : flat_set(s, il.begin(), il.end(), comp) {}
+
+    // [flat.set.cons.alloc]
+    template<class Alloc> requires uses_allocator_v<container_type, Alloc>
+    explicit flat_set(const Alloc& a) : __base(__with_allocator_t(), a, key_compare()) {}
+    template<class Alloc> requires uses_allocator_v<container_type, Alloc>
+    flat_set(const key_compare& comp, const Alloc& a) : __base(__with_allocator_t(), a, comp) {}
+    template<class Alloc> requires uses_allocator_v<container_type, Alloc>
+    flat_set(const container_type& cont, const Alloc& a) : flat_set(cont, key_compare(), a) {}
+    template<class Alloc> requires uses_allocator_v<container_type, Alloc>
+    flat_set(const container_type& cont, const key_compare& comp, const Alloc& a)
+        : __base(__with_allocator_t(), a, cont, comp) { this->_order(0, false); }
+    template<class Alloc> requires uses_allocator_v<container_type, Alloc>
+    flat_set(sorted_unique_t, const container_type& cont, const Alloc& a)
+        : __base(__with_allocator_t(), a, cont, key_compare()) {}
+    template<class Alloc> requires uses_allocator_v<container_type, Alloc>
+    flat_set(sorted_unique_t, const container_type& cont, const key_compare& comp, const Alloc& a)
+        : __base(__with_allocator_t(), a, cont, comp) {}
+    template<class Alloc> requires uses_allocator_v<container_type, Alloc>
+    flat_set(const flat_set& other, const Alloc& a) : __base(__with_allocator_t(), a, other._c, other._comp) {}
+    template<class Alloc> requires uses_allocator_v<container_type, Alloc>
+    flat_set(flat_set&& other, const Alloc& a)
+        : __base(__with_allocator_t(), a, static_cast<container_type&&>(other._c), other._comp) { other.clear(); }
+    template<class InputIt, class Alloc> requires (__iterator_argument<InputIt> && uses_allocator_v<container_type, Alloc>)
+    flat_set(InputIt first, InputIt last, const Alloc& a) : flat_set(first, last, key_compare(), a) {}
+    template<class InputIt, class Alloc> requires (__iterator_argument<InputIt> && uses_allocator_v<container_type, Alloc>)
+    flat_set(InputIt first, InputIt last, const key_compare& comp, const Alloc& a) : __base(__with_allocator_t(), a, comp) {
+        this->insert(first, last);
+    }
+    template<class InputIt, class Alloc> requires (__iterator_argument<InputIt> && uses_allocator_v<container_type, Alloc>)
+    flat_set(sorted_unique_t s, InputIt first, InputIt last, const Alloc& a) : flat_set(s, first, last, key_compare(), a) {}
+    template<class InputIt, class Alloc> requires (__iterator_argument<InputIt> && uses_allocator_v<container_type, Alloc>)
+    flat_set(sorted_unique_t s, InputIt first, InputIt last, const key_compare& comp, const Alloc& a)
+        : __base(__with_allocator_t(), a, comp) { insert(s, first, last); }
+    template<__range_of<value_type> R, class Alloc> requires uses_allocator_v<container_type, Alloc>
+    flat_set(from_range_t, R&& rg, const Alloc& a) : __base(__with_allocator_t(), a, key_compare()) {
+        this->insert_range(static_cast<R&&>(rg));
+    }
+    template<__range_of<value_type> R, class Alloc> requires uses_allocator_v<container_type, Alloc>
+    flat_set(from_range_t, R&& rg, const key_compare& comp, const Alloc& a) : __base(__with_allocator_t(), a, comp) {
+        this->insert_range(static_cast<R&&>(rg));
+    }
+    template<class Alloc> requires uses_allocator_v<container_type, Alloc>
+    flat_set(initializer_list<value_type> il, const Alloc& a) : flat_set(il.begin(), il.end(), key_compare(), a) {}
+    template<class Alloc> requires uses_allocator_v<container_type, Alloc>
+    flat_set(initializer_list<value_type> il, const key_compare& comp, const Alloc& a) : flat_set(il.begin(), il.end(), comp, a) {}
+    template<class Alloc> requires uses_allocator_v<container_type, Alloc>
+    flat_set(sorted_unique_t s, initializer_list<value_type> il, const Alloc& a)
+        : flat_set(s, il.begin(), il.end(), key_compare(), a) {}
+    template<class Alloc> requires uses_allocator_v<container_type, Alloc>
+    flat_set(sorted_unique_t s, initializer_list<value_type> il, const key_compare& comp, const Alloc& a)
+        : flat_set(s, il.begin(), il.end(), comp, a) {}
+
+    flat_set& operator=(initializer_list<value_type> il) {
+        this->clear();
+        this->insert(il);
+        return *this;
+    }
+
+    // https://en.cppreference.com/w/cpp/container/flat_set/emplace
+    template<class... Args> requires is_constructible_v<value_type, Args...> pair<iterator, bool> emplace(Args&&... args) {
+        value_type x(static_cast<Args&&>(args)...);
+        return _insert(static_cast<value_type&&>(x));
+    }
+    template<class... Args> requires is_constructible_v<value_type, Args...> iterator emplace_hint(const_iterator, Args&&... args) {
+        return emplace(static_cast<Args&&>(args)...).first;
+    }
+    using __base::insert;
+    pair<iterator, bool> insert(const value_type& x) { return _insert(x); }
+    pair<iterator, bool> insert(value_type&& x) { return _insert(static_cast<value_type&&>(x)); }
+    template<class K> requires (__transparent<Compare> && is_constructible_v<value_type, K>)
+    pair<iterator, bool> insert(K&& x) { return _insert(static_cast<K&&>(x)); }
+    iterator insert(const_iterator, const value_type& x) { return _insert(x).first; }
+    iterator insert(const_iterator, value_type&& x) { return _insert(static_cast<value_type&&>(x)).first; }
+    template<class K> requires (__transparent<Compare> && is_constructible_v<value_type, K>)
+    iterator insert(const_iterator, K&& x) { return _insert(static_cast<K&&>(x)).first; }
+    template<class InputIt> requires __iterator_argument<InputIt> void insert(sorted_unique_t, InputIt first, InputIt last) {
+        this->_append_sorted(first, last);
+    }
+    void insert(sorted_unique_t, initializer_list<value_type> il) { this->_append_sorted(il.begin(), il.end()); }
+
+    // https://en.cppreference.com/w/cpp/container/flat_set/swap
+    void swap(flat_set& y) noexcept {
+        ranges::swap(_c, y._c);
+        ranges::swap(_comp, y._comp);
+    }
+    friend void swap(flat_set& x, flat_set& y) noexcept { x.swap(y); }
+    friend bool operator==(const flat_set& x, const flat_set& y) { return std::equal(x.begin(), x.end(), y.begin(), y.end()); }
+    friend __synth_three_way_result<value_type> operator<=>(const flat_set& x, const flat_set& y) {
+        return std::lexicographical_compare_three_way(x.begin(), x.end(), y.begin(), y.end(), __synth_three_way);
+    }
+
+private:
+    // The key is made only where none is equivalent to `x`.
+    template<class K> pair<iterator, bool> _insert(K&& x) {
+        const size_type i = this->_lower(x);
+        if (i < _c.size() && !_comp(x, *this->_at(i))) return {this->_at(i), false};
+        return {_c.emplace(this->_at(i), static_cast<K&&>(x)), true};
     }
 };
 
-template<class Key, class Compare>
-void swap(flat_set<Key, Compare>& x, flat_set<Key, Compare>& y) noexcept { x.swap(y); }
+// https://en.cppreference.com/w/cpp/container/flat_set/deduction_guides
+template<class KeyContainer, class Compare = less<typename KeyContainer::value_type>>
+    requires (__container_argument<KeyContainer> && !__allocator_argument<Compare>)
+flat_set(KeyContainer, Compare = Compare()) -> flat_set<typename KeyContainer::value_type, Compare, KeyContainer>;
+template<class KeyContainer, __allocator_argument Alloc>
+    requires (__container_argument<KeyContainer> && uses_allocator_v<KeyContainer, Alloc>)
+flat_set(KeyContainer, Alloc) -> flat_set<typename KeyContainer::value_type, less<typename KeyContainer::value_type>, KeyContainer>;
+template<class KeyContainer, class Compare, __allocator_argument Alloc>
+    requires (__container_argument<KeyContainer> && !__allocator_argument<Compare> && uses_allocator_v<KeyContainer, Alloc>)
+flat_set(KeyContainer, Compare, Alloc) -> flat_set<typename KeyContainer::value_type, Compare, KeyContainer>;
+template<class KeyContainer, class Compare = less<typename KeyContainer::value_type>>
+    requires (__container_argument<KeyContainer> && !__allocator_argument<Compare>)
+flat_set(sorted_unique_t, KeyContainer, Compare = Compare()) -> flat_set<typename KeyContainer::value_type, Compare, KeyContainer>;
+template<class KeyContainer, __allocator_argument Alloc>
+    requires (__container_argument<KeyContainer> && uses_allocator_v<KeyContainer, Alloc>)
+flat_set(sorted_unique_t, KeyContainer, Alloc)
+    -> flat_set<typename KeyContainer::value_type, less<typename KeyContainer::value_type>, KeyContainer>;
+template<class KeyContainer, class Compare, __allocator_argument Alloc>
+    requires (__container_argument<KeyContainer> && !__allocator_argument<Compare> && uses_allocator_v<KeyContainer, Alloc>)
+flat_set(sorted_unique_t, KeyContainer, Compare, Alloc) -> flat_set<typename KeyContainer::value_type, Compare, KeyContainer>;
+template<class InputIt, class Compare = less<typename iterator_traits<InputIt>::value_type>>
+    requires (__iterator_argument<InputIt> && !__allocator_argument<Compare>)
+flat_set(InputIt, InputIt, Compare = Compare()) -> flat_set<typename iterator_traits<InputIt>::value_type, Compare>;
+template<class InputIt, class Compare = less<typename iterator_traits<InputIt>::value_type>>
+    requires (__iterator_argument<InputIt> && !__allocator_argument<Compare>)
+flat_set(sorted_unique_t, InputIt, InputIt, Compare = Compare()) -> flat_set<typename iterator_traits<InputIt>::value_type, Compare>;
+template<class R, class Compare = less<__range_value<R>>, __allocator_argument Alloc = allocator<__range_value<R>>>
+    requires (!__allocator_argument<Compare>)
+flat_set(from_range_t, R&&, Compare = Compare(), Alloc = Alloc())
+    -> flat_set<__range_value<R>, Compare, vector<__range_value<R>, typename allocator_traits<Alloc>::template rebind_alloc<__range_value<R>>>>;
+template<class R, __allocator_argument Alloc>
+flat_set(from_range_t, R&&, Alloc)
+    -> flat_set<__range_value<R>, less<__range_value<R>>, vector<__range_value<R>, typename allocator_traits<Alloc>::template rebind_alloc<__range_value<R>>>>;
+template<class Key, class Compare = less<Key>> requires (!__allocator_argument<Compare>)
+flat_set(initializer_list<Key>, Compare = Compare()) -> flat_set<Key, Compare>;
+template<class Key, class Compare = less<Key>> requires (!__allocator_argument<Compare>)
+flat_set(sorted_unique_t, initializer_list<Key>, Compare = Compare()) -> flat_set<Key, Compare>;
+
+template<class Key, class Compare, class KeyContainer, class Alloc>
+struct uses_allocator<flat_set<Key, Compare, KeyContainer>, Alloc> : uses_allocator<KeyContainer, Alloc> {};
+
+// https://en.cppreference.com/w/cpp/container/flat_set/erase_if
+template<class Key, class Compare, class KeyContainer, class Predicate>
+typename flat_set<Key, Compare, KeyContainer>::size_type erase_if(flat_set<Key, Compare, KeyContainer>& c, Predicate pred) {
+    KeyContainer keys = static_cast<flat_set<Key, Compare, KeyContainer>&&>(c).extract();
+    const auto last = std::remove_if(keys.begin(), keys.end(), [&](const Key& k) { return static_cast<bool>(pred(k)); });
+    const auto dropped = static_cast<typename KeyContainer::size_type>(keys.end() - last);
+    keys.erase(last, keys.end());
+    c.replace(static_cast<KeyContainer&&>(keys));
+    return dropped;
+}
 
 // https://en.cppreference.com/w/cpp/container/flat_multiset
-// Sorted-vector duplicates-allowed companion to `flat_set`.
-template<class Key, class Compare = less<Key>>
-class flat_multiset {
-    vector<Key> _data;
-    Compare _comp;
+template<class Key, class Compare = less<Key>, class KeyContainer = vector<Key>>
+class flat_multiset : public __flat_keys<Key, Compare, KeyContainer, false> {
+    using __base = __flat_keys<Key, Compare, KeyContainer, false>;
+    using __base::_c;
+    using __base::_comp;
 public:
-    using key_type = Key;
-    using value_type = Key;
-    using key_compare = Compare;
-    using value_compare = Compare;
-    using container_type = vector<Key>;
-    using size_type = size_t;
-    using difference_type = ptrdiff_t;
-    using iterator = const Key*;
-    using const_iterator = const Key*;
+    using typename __base::value_type;
+    using typename __base::key_compare;
+    using typename __base::iterator;
+    using typename __base::const_iterator;
+    using typename __base::size_type;
+    using typename __base::container_type;
 
-    flat_multiset() : _data(), _comp() {}
-    explicit flat_multiset(const Compare& c) : _data(), _comp(c) {}
+    // https://en.cppreference.com/w/cpp/container/flat_multiset/flat_multiset
+    flat_multiset() : __base() {}
+    explicit flat_multiset(const key_compare& comp) : __base(comp) {}
+    explicit flat_multiset(container_type cont, const key_compare& comp = key_compare())
+        : __base(static_cast<container_type&&>(cont), comp) { this->_order(0, false); }
+    flat_multiset(sorted_equivalent_t, container_type cont, const key_compare& comp = key_compare())
+        : __base(static_cast<container_type&&>(cont), comp) {}
+    template<class InputIt> requires __iterator_argument<InputIt>
+    flat_multiset(InputIt first, InputIt last, const key_compare& comp = key_compare()) : __base(comp) { this->insert(first, last); }
+    template<class InputIt> requires __iterator_argument<InputIt>
+    flat_multiset(sorted_equivalent_t s, InputIt first, InputIt last, const key_compare& comp = key_compare()) : __base(comp) {
+        insert(s, first, last);
+    }
+    template<__range_of<value_type> R> flat_multiset(from_range_t, R&& rg) : __base() { this->insert_range(static_cast<R&&>(rg)); }
+    template<__range_of<value_type> R> flat_multiset(from_range_t, R&& rg, const key_compare& comp) : __base(comp) {
+        this->insert_range(static_cast<R&&>(rg));
+    }
+    flat_multiset(initializer_list<value_type> il, const key_compare& comp = key_compare()) : flat_multiset(il.begin(), il.end(), comp) {}
+    flat_multiset(sorted_equivalent_t s, initializer_list<value_type> il, const key_compare& comp = key_compare())
+        : flat_multiset(s, il.begin(), il.end(), comp) {}
 
-    iterator begin() noexcept { return _data.size() ? &_data[0] : nullptr; }
-    const_iterator begin() const noexcept { return _data.size() ? &_data[0] : nullptr; }
-    iterator end() noexcept { return _data.size() ? &_data[0] + _data.size() : nullptr; }
-    const_iterator end() const noexcept { return _data.size() ? &_data[0] + _data.size() : nullptr; }
-    [[nodiscard]] bool empty() const noexcept { return _data.empty(); }
-    size_type size() const noexcept { return _data.size(); }
+    // [flat.multiset.cons.alloc]
+    template<class Alloc> requires uses_allocator_v<container_type, Alloc>
+    explicit flat_multiset(const Alloc& a) : __base(__with_allocator_t(), a, key_compare()) {}
+    template<class Alloc> requires uses_allocator_v<container_type, Alloc>
+    flat_multiset(const key_compare& comp, const Alloc& a) : __base(__with_allocator_t(), a, comp) {}
+    template<class Alloc> requires uses_allocator_v<container_type, Alloc>
+    flat_multiset(const container_type& cont, const Alloc& a) : flat_multiset(cont, key_compare(), a) {}
+    template<class Alloc> requires uses_allocator_v<container_type, Alloc>
+    flat_multiset(const container_type& cont, const key_compare& comp, const Alloc& a)
+        : __base(__with_allocator_t(), a, cont, comp) { this->_order(0, false); }
+    template<class Alloc> requires uses_allocator_v<container_type, Alloc>
+    flat_multiset(sorted_equivalent_t, const container_type& cont, const Alloc& a)
+        : __base(__with_allocator_t(), a, cont, key_compare()) {}
+    template<class Alloc> requires uses_allocator_v<container_type, Alloc>
+    flat_multiset(sorted_equivalent_t, const container_type& cont, const key_compare& comp, const Alloc& a)
+        : __base(__with_allocator_t(), a, cont, comp) {}
+    template<class Alloc> requires uses_allocator_v<container_type, Alloc>
+    flat_multiset(const flat_multiset& other, const Alloc& a) : __base(__with_allocator_t(), a, other._c, other._comp) {}
+    template<class Alloc> requires uses_allocator_v<container_type, Alloc>
+    flat_multiset(flat_multiset&& other, const Alloc& a)
+        : __base(__with_allocator_t(), a, static_cast<container_type&&>(other._c), other._comp) { other.clear(); }
+    template<class InputIt, class Alloc> requires (__iterator_argument<InputIt> && uses_allocator_v<container_type, Alloc>)
+    flat_multiset(InputIt first, InputIt last, const Alloc& a) : flat_multiset(first, last, key_compare(), a) {}
+    template<class InputIt, class Alloc> requires (__iterator_argument<InputIt> && uses_allocator_v<container_type, Alloc>)
+    flat_multiset(InputIt first, InputIt last, const key_compare& comp, const Alloc& a) : __base(__with_allocator_t(), a, comp) {
+        this->insert(first, last);
+    }
+    template<class InputIt, class Alloc> requires (__iterator_argument<InputIt> && uses_allocator_v<container_type, Alloc>)
+    flat_multiset(sorted_equivalent_t s, InputIt first, InputIt last, const Alloc& a) : flat_multiset(s, first, last, key_compare(), a) {}
+    template<class InputIt, class Alloc> requires (__iterator_argument<InputIt> && uses_allocator_v<container_type, Alloc>)
+    flat_multiset(sorted_equivalent_t s, InputIt first, InputIt last, const key_compare& comp, const Alloc& a)
+        : __base(__with_allocator_t(), a, comp) { insert(s, first, last); }
+    template<__range_of<value_type> R, class Alloc> requires uses_allocator_v<container_type, Alloc>
+    flat_multiset(from_range_t, R&& rg, const Alloc& a) : __base(__with_allocator_t(), a, key_compare()) {
+        this->insert_range(static_cast<R&&>(rg));
+    }
+    template<__range_of<value_type> R, class Alloc> requires uses_allocator_v<container_type, Alloc>
+    flat_multiset(from_range_t, R&& rg, const key_compare& comp, const Alloc& a) : __base(__with_allocator_t(), a, comp) {
+        this->insert_range(static_cast<R&&>(rg));
+    }
+    template<class Alloc> requires uses_allocator_v<container_type, Alloc>
+    flat_multiset(initializer_list<value_type> il, const Alloc& a) : flat_multiset(il.begin(), il.end(), key_compare(), a) {}
+    template<class Alloc> requires uses_allocator_v<container_type, Alloc>
+    flat_multiset(initializer_list<value_type> il, const key_compare& comp, const Alloc& a) : flat_multiset(il.begin(), il.end(), comp, a) {}
+    template<class Alloc> requires uses_allocator_v<container_type, Alloc>
+    flat_multiset(sorted_equivalent_t s, initializer_list<value_type> il, const Alloc& a)
+        : flat_multiset(s, il.begin(), il.end(), key_compare(), a) {}
+    template<class Alloc> requires uses_allocator_v<container_type, Alloc>
+    flat_multiset(sorted_equivalent_t s, initializer_list<value_type> il, const key_compare& comp, const Alloc& a)
+        : flat_multiset(s, il.begin(), il.end(), comp, a) {}
 
-    size_t _upper_bound_idx(const Key& k) const {
-        size_t lo = 0, hi = _data.size();
-        while (lo < hi) {
-            size_t mid = lo + (hi - lo) / 2;
-            if (_comp(k, _data[mid])) hi = mid;
-            else lo = mid + 1;
-        }
-        return lo;
-    }
-    size_t _lower_bound_idx(const Key& k) const {
-        size_t lo = 0, hi = _data.size();
-        while (lo < hi) {
-            size_t mid = lo + (hi - lo) / 2;
-            if (_comp(_data[mid], k)) lo = mid + 1;
-            else hi = mid;
-        }
-        return lo;
+    flat_multiset& operator=(initializer_list<value_type> il) {
+        this->clear();
+        this->insert(il);
+        return *this;
     }
 
-    // Insert at upper_bound so equal keys keep insertion order.
-    iterator insert(const value_type& v) {
-        size_t idx = _upper_bound_idx(v);
-        _data.push_back(v);
-        for (size_t i = _data.size() - 1; i > idx; --i) _data[i] = _data[i - 1];
-        _data[idx] = v;
-        return &_data[0] + idx;
+    // https://en.cppreference.com/w/cpp/container/flat_multiset/emplace
+    template<class... Args> requires is_constructible_v<value_type, Args...> iterator emplace(Args&&... args) {
+        value_type x(static_cast<Args&&>(args)...);
+        return _c.emplace(this->_at(this->_upper(x)), static_cast<value_type&&>(x));
     }
+    // As near to `hint` as the order lets it be ([flat.multiset.modifiers]).
+    template<class... Args> requires is_constructible_v<value_type, Args...>
+    iterator emplace_hint(const_iterator hint, Args&&... args) {
+        value_type x(static_cast<Args&&>(args)...);
+        const size_type lower = this->_lower(x), upper = this->_upper(x), at = static_cast<size_type>(hint - this->begin());
+        return _c.emplace(this->_at(at < lower ? lower : at > upper ? upper : at), static_cast<value_type&&>(x));
+    }
+    using __base::insert;
+    iterator insert(const value_type& x) { return emplace(x); }
+    iterator insert(value_type&& x) { return emplace(static_cast<value_type&&>(x)); }
+    iterator insert(const_iterator hint, const value_type& x) { return emplace_hint(hint, x); }
+    iterator insert(const_iterator hint, value_type&& x) { return emplace_hint(hint, static_cast<value_type&&>(x)); }
+    template<class InputIt> requires __iterator_argument<InputIt> void insert(sorted_equivalent_t, InputIt first, InputIt last) {
+        this->_append_sorted(first, last);
+    }
+    void insert(sorted_equivalent_t, initializer_list<value_type> il) { this->_append_sorted(il.begin(), il.end()); }
 
-    size_type erase(const key_type& k) {
-        size_t lo = _lower_bound_idx(k);
-        size_t hi = _upper_bound_idx(k);
-        if (lo >= hi) return 0;
-        size_type removed = hi - lo;
-        for (size_t i = lo; i + removed < _data.size(); ++i) {
-            _data[i] = _data[i + removed];
-        }
-        for (size_t r = 0; r < removed; ++r) _data.pop_back();
-        return removed;
+    // https://en.cppreference.com/w/cpp/container/flat_multiset/swap
+    void swap(flat_multiset& y) noexcept {
+        ranges::swap(_c, y._c);
+        ranges::swap(_comp, y._comp);
     }
-    void swap(flat_multiset& other) noexcept {
-        _data.swap(other._data);
-        Compare tc = _comp; _comp = other._comp; other._comp = tc;
-    }
-    void clear() noexcept { _data.clear(); }
-
-    iterator find(const key_type& k) {
-        size_t idx = _lower_bound_idx(k);
-        if (idx < _data.size() && !_comp(k, _data[idx])) return &_data[0] + idx;
-        return end();
-    }
-    const_iterator find(const key_type& k) const {
-        size_t idx = _lower_bound_idx(k);
-        if (idx < _data.size() && !_comp(k, _data[idx])) return &_data[0] + idx;
-        return end();
-    }
-    size_type count(const key_type& k) const {
-        return _upper_bound_idx(k) - _lower_bound_idx(k);
-    }
-    bool contains(const key_type& k) const { return find(k) != end(); }
-    iterator lower_bound(const key_type& k) {
-        return _data.size() ? &_data[0] + _lower_bound_idx(k) : nullptr;
-    }
-    iterator upper_bound(const key_type& k) {
-        return _data.size() ? &_data[0] + _upper_bound_idx(k) : nullptr;
+    friend void swap(flat_multiset& x, flat_multiset& y) noexcept { x.swap(y); }
+    friend bool operator==(const flat_multiset& x, const flat_multiset& y) { return std::equal(x.begin(), x.end(), y.begin(), y.end()); }
+    friend __synth_three_way_result<value_type> operator<=>(const flat_multiset& x, const flat_multiset& y) {
+        return std::lexicographical_compare_three_way(x.begin(), x.end(), y.begin(), y.end(), __synth_three_way);
     }
 };
 
-template<class Key, class Compare>
-void swap(flat_multiset<Key, Compare>& x, flat_multiset<Key, Compare>& y) noexcept { x.swap(y); }
+// https://en.cppreference.com/w/cpp/container/flat_multiset/deduction_guides
+template<class KeyContainer, class Compare = less<typename KeyContainer::value_type>>
+    requires (__container_argument<KeyContainer> && !__allocator_argument<Compare>)
+flat_multiset(KeyContainer, Compare = Compare()) -> flat_multiset<typename KeyContainer::value_type, Compare, KeyContainer>;
+template<class KeyContainer, __allocator_argument Alloc>
+    requires (__container_argument<KeyContainer> && uses_allocator_v<KeyContainer, Alloc>)
+flat_multiset(KeyContainer, Alloc) -> flat_multiset<typename KeyContainer::value_type, less<typename KeyContainer::value_type>, KeyContainer>;
+template<class KeyContainer, class Compare, __allocator_argument Alloc>
+    requires (__container_argument<KeyContainer> && !__allocator_argument<Compare> && uses_allocator_v<KeyContainer, Alloc>)
+flat_multiset(KeyContainer, Compare, Alloc) -> flat_multiset<typename KeyContainer::value_type, Compare, KeyContainer>;
+template<class KeyContainer, class Compare = less<typename KeyContainer::value_type>>
+    requires (__container_argument<KeyContainer> && !__allocator_argument<Compare>)
+flat_multiset(sorted_equivalent_t, KeyContainer, Compare = Compare()) -> flat_multiset<typename KeyContainer::value_type, Compare, KeyContainer>;
+template<class KeyContainer, __allocator_argument Alloc>
+    requires (__container_argument<KeyContainer> && uses_allocator_v<KeyContainer, Alloc>)
+flat_multiset(sorted_equivalent_t, KeyContainer, Alloc)
+    -> flat_multiset<typename KeyContainer::value_type, less<typename KeyContainer::value_type>, KeyContainer>;
+template<class KeyContainer, class Compare, __allocator_argument Alloc>
+    requires (__container_argument<KeyContainer> && !__allocator_argument<Compare> && uses_allocator_v<KeyContainer, Alloc>)
+flat_multiset(sorted_equivalent_t, KeyContainer, Compare, Alloc) -> flat_multiset<typename KeyContainer::value_type, Compare, KeyContainer>;
+template<class InputIt, class Compare = less<typename iterator_traits<InputIt>::value_type>>
+    requires (__iterator_argument<InputIt> && !__allocator_argument<Compare>)
+flat_multiset(InputIt, InputIt, Compare = Compare()) -> flat_multiset<typename iterator_traits<InputIt>::value_type, Compare>;
+template<class InputIt, class Compare = less<typename iterator_traits<InputIt>::value_type>>
+    requires (__iterator_argument<InputIt> && !__allocator_argument<Compare>)
+flat_multiset(sorted_equivalent_t, InputIt, InputIt, Compare = Compare()) -> flat_multiset<typename iterator_traits<InputIt>::value_type, Compare>;
+template<class R, class Compare = less<__range_value<R>>, __allocator_argument Alloc = allocator<__range_value<R>>>
+    requires (!__allocator_argument<Compare>)
+flat_multiset(from_range_t, R&&, Compare = Compare(), Alloc = Alloc())
+    -> flat_multiset<__range_value<R>, Compare, vector<__range_value<R>, typename allocator_traits<Alloc>::template rebind_alloc<__range_value<R>>>>;
+template<class R, __allocator_argument Alloc>
+flat_multiset(from_range_t, R&&, Alloc)
+    -> flat_multiset<__range_value<R>, less<__range_value<R>>, vector<__range_value<R>, typename allocator_traits<Alloc>::template rebind_alloc<__range_value<R>>>>;
+template<class Key, class Compare = less<Key>> requires (!__allocator_argument<Compare>)
+flat_multiset(initializer_list<Key>, Compare = Compare()) -> flat_multiset<Key, Compare>;
+template<class Key, class Compare = less<Key>> requires (!__allocator_argument<Compare>)
+flat_multiset(sorted_equivalent_t, initializer_list<Key>, Compare = Compare()) -> flat_multiset<Key, Compare>;
+
+template<class Key, class Compare, class KeyContainer, class Alloc>
+struct uses_allocator<flat_multiset<Key, Compare, KeyContainer>, Alloc> : uses_allocator<KeyContainer, Alloc> {};
+
+// https://en.cppreference.com/w/cpp/container/flat_multiset/erase_if
+template<class Key, class Compare, class KeyContainer, class Predicate>
+typename flat_multiset<Key, Compare, KeyContainer>::size_type erase_if(flat_multiset<Key, Compare, KeyContainer>& c, Predicate pred) {
+    KeyContainer keys = static_cast<flat_multiset<Key, Compare, KeyContainer>&&>(c).extract();
+    const auto last = std::remove_if(keys.begin(), keys.end(), [&](const Key& k) { return static_cast<bool>(pred(k)); });
+    const auto dropped = static_cast<typename KeyContainer::size_type>(keys.end() - last);
+    keys.erase(last, keys.end());
+    c.replace(static_cast<KeyContainer&&>(keys));
+    return dropped;
+}
 
 }  // namespace std

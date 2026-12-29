@@ -179,6 +179,13 @@ template<size_t N> using make_index_sequence = make_integer_sequence<size_t, N>;
 template<class... T> using index_sequence_for = make_index_sequence<sizeof...(T)>;
 
 template<class... T> class tuple;
+template<class T, size_t N> struct array;
+
+// What a pair is made of beside another pair ([tuple.like]; of a subrange it is not, [pairs.pair]/13).
+template<class P> constexpr bool __two_values = false;
+template<class A, class B> constexpr bool __two_values<tuple<A, B>> = true;
+template<class T> constexpr bool __two_values<array<T, 2>> = true;
+template<size_t I, class P> using __value_of_two = decltype(get<I>(declval<P>()));
 
 // The tag of `pair`'s constructor for the maps: the mapped object is made in
 // place from any number of arguments.
@@ -222,6 +229,11 @@ struct pair {
         requires (is_constructible_v<T1, U1> && is_constructible_v<T2, U2>)
     constexpr explicit(!is_convertible_v<U1, T1> || !is_convertible_v<U2, T2>)
     pair(pair<U1, U2>&& p) : first(static_cast<U1&&>(p.first)), second(static_cast<U2&&>(p.second)) {}
+    template<class P>
+        requires (__two_values<remove_cvref_t<P>> && is_constructible_v<T1, __value_of_two<0, P>>
+                  && is_constructible_v<T2, __value_of_two<1, P>>)
+    constexpr explicit(!is_convertible_v<__value_of_two<0, P>, T1> || !is_convertible_v<__value_of_two<1, P>, T2>)
+    pair(P&& p) : first(get<0>(static_cast<P&&>(p))), second(get<1>(static_cast<P&&>(p))) {}
     // `try_emplace(k, args...)` and `m[k]` of a map: `first` from `k`, `second`
     // from `args...`, with no object between ([map.modifiers], [map.access]).
     template<class K, class... Args>
@@ -283,6 +295,15 @@ struct pair {
     constexpr pair& operator=(pair<U1, U2>&& p)
         requires (is_assignable_v<T1&, U1> && is_assignable_v<T2&, U2>)
     { first = static_cast<U1&&>(p.first); second = static_cast<U2&&>(p.second); return *this; }
+
+    template<class P>
+        requires (__two_values<remove_cvref_t<P>> && is_assignable_v<T1&, __value_of_two<0, P>>
+                  && is_assignable_v<T2&, __value_of_two<1, P>>)
+    constexpr pair& operator=(P&& p) {
+        first = get<0>(static_cast<P&&>(p));
+        second = get<1>(static_cast<P&&>(p));
+        return *this;
+    }
 
     // https://en.cppreference.com/w/cpp/utility/pair/swap
     constexpr void swap(pair& p) noexcept(is_nothrow_swappable_v<T1> && is_nothrow_swappable_v<T2>) { using std::swap; swap(first, p.first); swap(second, p.second); }

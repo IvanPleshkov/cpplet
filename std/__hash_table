@@ -152,6 +152,7 @@ public:
     template<__range_of<value_type> R> __hash_table(from_range_t, R&& rg, size_type n = 0, const Hash& hf = Hash(), const Pred& eql = Pred(),
                                    const Allocator& a = Allocator()) : __hash_table(n, hf, eql, a) { insert_range(static_cast<R&&>(rg)); }
     template<__range_of<value_type> R> __hash_table(from_range_t, R&& rg, size_type n, const Allocator& a) : __hash_table(n, Hash(), Pred(), a) { insert_range(static_cast<R&&>(rg)); }
+    template<__range_of<value_type> R> __hash_table(from_range_t, R&& rg, const Allocator& a) : __hash_table(a) { insert_range(static_cast<R&&>(rg)); }
     template<__range_of<value_type> R> __hash_table(from_range_t, R&& rg, size_type n, const Hash& hf, const Allocator& a) : __hash_table(n, hf, Pred(), a) { insert_range(static_cast<R&&>(rg)); }
     // [unord.req.general]: the hash function, the predicate and the maximum load factor are copied, also by a move:
     // the source keeps usable ones.

@@ -16987,6 +16987,83 @@
             (NameRef T)))
         (ClassDecl class
           (NameRef tuple)))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T))
+          (TemplateNonTypeParam
+            (NameRef size_t)
+            (NameRef N)))
+        (ClassDecl struct
+          (NameRef array)))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef P)))
+        (DeclModifierList
+          (TokenKw constexpr)
+          (VarDecl
+            (BuiltinType bool)
+            (NameRef __two_values)
+            (BoolLit false))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef A))
+          (TemplateTypeParam class
+            (NameRef B)))
+        (DeclModifierList
+          (TokenKw constexpr)
+          (VarDecl
+            (BuiltinType bool)
+            (TemplateId
+              (NameRef __two_values)
+              (TemplateArgList
+                (TemplateId
+                  (NameRef tuple)
+                  (TemplateArgList
+                    (NameRef A)
+                    (NameRef B)))))
+            (BoolLit true))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (DeclModifierList
+          (TokenKw constexpr)
+          (VarDecl
+            (BuiltinType bool)
+            (TemplateId
+              (NameRef __two_values)
+              (TemplateArgList
+                (TemplateId
+                  (NameRef array)
+                  (TemplateArgList
+                    (NameRef T)
+                    (IntegerLit 2)))))
+            (BoolLit true))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateNonTypeParam
+            (NameRef size_t)
+            (NameRef I))
+          (TemplateTypeParam class
+            (NameRef P)))
+        (UsingAliasDecl
+          (NameRef __value_of_two)
+          (DecltypeExpr
+            (CallExpr
+              (TemplateId
+                (NameRef get)
+                (TemplateArgList
+                  (NameRef I)))
+              (ArgList
+                (CallExpr
+                  (TemplateId
+                    (NameRef declval)
+                    (TemplateArgList
+                      (NameRef P)))
+                  (ArgList)))))))
       (ClassDecl struct
         (NameRef __mapped_in_place_t)
         (ClassBody struct
@@ -17373,6 +17450,99 @@
             (TemplateDecl
               (TemplateParamList
                 (TemplateTypeParam class
+                  (NameRef P)))
+              (RequiresClause
+                (ParenExpr
+                  (BinaryOp &&
+                    (BinaryOp &&
+                      (TemplateId
+                        (NameRef __two_values)
+                        (TemplateArgList
+                          (TemplateId
+                            (NameRef remove_cvref_t)
+                            (TemplateArgList
+                              (NameRef P)))))
+                      (TemplateId
+                        (NameRef is_constructible_v)
+                        (TemplateArgList
+                          (NameRef T1)
+                          (TemplateId
+                            (NameRef __value_of_two)
+                            (TemplateArgList
+                              (IntegerLit 0)
+                              (NameRef P))))))
+                    (TemplateId
+                      (NameRef is_constructible_v)
+                      (TemplateArgList
+                        (NameRef T2)
+                        (TemplateId
+                          (NameRef __value_of_two)
+                          (TemplateArgList
+                            (IntegerLit 1)
+                            (NameRef P))))))))
+              (DeclModifierList
+                (TokenKw constexpr)
+                (TokenKw explicit)
+                (ParenExpr
+                  (BinaryOp ||
+                    (UnaryOp !
+                      (TemplateId
+                        (NameRef is_convertible_v)
+                        (TemplateArgList
+                          (TemplateId
+                            (NameRef __value_of_two)
+                            (TemplateArgList
+                              (IntegerLit 0)
+                              (NameRef P)))
+                          (NameRef T1))))
+                    (UnaryOp !
+                      (TemplateId
+                        (NameRef is_convertible_v)
+                        (TemplateArgList
+                          (TemplateId
+                            (NameRef __value_of_two)
+                            (TemplateArgList
+                              (IntegerLit 1)
+                              (NameRef P)))
+                          (NameRef T2))))))
+                (CtorDef
+                  (NameRef pair)
+                  (ParamList
+                    (ParamDecl
+                      (ReferenceType
+                        (NameRef P))
+                      (NameRef p)))
+                  (MemInitList
+                    (MemInit
+                      (NameRef first)
+                      (ArgList
+                        (CallExpr
+                          (TemplateId
+                            (NameRef get)
+                            (TemplateArgList
+                              (IntegerLit 0)))
+                          (ArgList
+                            (NamedCast static_cast
+                              (ReferenceType
+                                (NameRef P))
+                              (NameRef p))))))
+                    (MemInit
+                      (NameRef second)
+                      (ArgList
+                        (CallExpr
+                          (TemplateId
+                            (NameRef get)
+                            (TemplateArgList
+                              (IntegerLit 1)))
+                          (ArgList
+                            (NamedCast static_cast
+                              (ReferenceType
+                                (NameRef P))
+                              (NameRef p)))))))
+                  (Block))))
+            (TemplateDecl
+              (TemplateParamList
+                (TemplateTypeParam class
                   (NameRef K))
                 (TemplateTypeParam class pack
                   (NameRef Args)))
@@ -17723,6 +17893,82 @@
                             (ReferenceType
                               (NameRef T2))
                             (NameRef U2)))))))))
+            (TemplateDecl
+              (TemplateParamList
+                (TemplateTypeParam class
+                  (NameRef P)))
+              (RequiresClause
+                (ParenExpr
+                  (BinaryOp &&
+                    (BinaryOp &&
+                      (TemplateId
+                        (NameRef __two_values)
+                        (TemplateArgList
+                          (TemplateId
+                            (NameRef remove_cvref_t)
+                            (TemplateArgList
+                              (NameRef P)))))
+                      (TemplateId
+                        (NameRef is_assignable_v)
+                        (TemplateArgList
+                          (ReferenceType
+                            (NameRef T1))
+                          (TemplateId
+                            (NameRef __value_of_two)
+                            (TemplateArgList
+                              (IntegerLit 0)
+                              (NameRef P))))))
+                    (TemplateId
+                      (NameRef is_assignable_v)
+                      (TemplateArgList
+                        (ReferenceType
+                          (NameRef T2))
+                        (TemplateId
+                          (NameRef __value_of_two)
+                          (TemplateArgList
+                            (IntegerLit 1)
+                            (NameRef P))))))))
+              (DeclModifierList
+                (TokenKw constexpr)
+                (FuncDef
+                  (ReferenceType
+                    (NameRef pair))
+                  (OperatorName operator=)
+                  (ParamList
+                    (ParamDecl
+                      (ReferenceType
+                        (NameRef P))
+                      (NameRef p)))
+                  (Block
+                    (ExprStmt
+                      (BinaryOp =
+                        (NameRef first)
+                        (CallExpr
+                          (TemplateId
+                            (NameRef get)
+                            (TemplateArgList
+                              (IntegerLit 0)))
+                          (ArgList
+                            (NamedCast static_cast
+                              (ReferenceType
+                                (NameRef P))
+                              (NameRef p))))))
+                    (ExprStmt
+                      (BinaryOp =
+                        (NameRef second)
+                        (CallExpr
+                          (TemplateId
+                            (NameRef get)
+                            (TemplateArgList
+                              (IntegerLit 1)))
+                          (ArgList
+                            (NamedCast static_cast
+                              (ReferenceType
+                                (NameRef P))
+                              (NameRef p))))))
+                    (ReturnStmt
+                      (UnaryOp *
+                        (ThisExpr)))))))
             (DeclModifierList
               (TokenKw constexpr)
               (FuncDef
