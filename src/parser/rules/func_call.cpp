@@ -356,6 +356,7 @@ public:
         // `for (B<1 | 2> v(1), w(3); …)`: declarators of a declaration
         // whose type is still to be folded (angle_roles.h).
         if (operand_waits_for_list(p, i) || follows_comma_after_raw_list(p, i)) return {};
+        if (declared_with_late_template_id(p, i)) return {};
         // Only fire in horizontal source-order containers. Without
         // this, after `binary-op` folds `(a) + (b)` into a BinaryOp,
         // func-call sees `[ParenExpr, ParenExpr]` inside the BinaryOp

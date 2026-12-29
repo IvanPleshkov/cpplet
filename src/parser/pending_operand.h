@@ -123,14 +123,12 @@ inline bool follows_operand_with_raw_list(const Node& p, std::size_t i) {
 // The same holds of a name qualified by such a template-id
 // (`B<1 | 2>::T* p = q;`), and of `&` and `&&`.
 inline bool late_template_id_starts_declaration(const Node& p, std::size_t i, PunctuatorId op) {
-    const Node* t = peek(p, i);
-    if (!t) return false;
-    if (t->kind == NodeKind::QualifiedName) {
-        if (std::none_of(t->children.begin(), t->children.end(), [](const NodePtr& c) {
-                return c && c->kind == NodeKind::TemplateId;
-            })) return false;
-    } else if (t->kind != NodeKind::TemplateId) {
-        return false;
+    if (!names_with_template_id(peek(p, i))) return false;
+    // `typename B<N - 1>::T* p;`: the keyword says that it is a type. `T* (p) = &x;` declares too, but as the product
+    // that the declarations of the names settle.
+    if (is_kw(peek(p, i, -1), KeywordId::Typename)) {
+        const Node* const operand = peek(p, i, 2);
+        return is_punct(peek(p, i, 1), op) && !(operand && operand->kind == NodeKind::ParenExpr);
     }
     if (!type_starts_statement(p, i)) return false;
     if (declares_range_variable(p, i)) return true;
@@ -151,6 +149,27 @@ inline bool late_template_id_starts_declaration(const Node& p, std::size_t i, Pu
     return is_punct(peek(p, i, 1), op)
         && name && name->kind == NodeKind::NameRef
         && is_punct(peek(p, i, 3), PunctuatorId::Assign);
+}
+
+// Is `i` the name that `B<N - 1>::T* f(T& t);` declares, whose type is still to be composed?
+inline bool declared_with_late_template_id(const Node& p, std::size_t i) {
+    std::size_t at = i;
+    PunctuatorId op = PunctuatorId::Invalid;
+    for (;;) {
+        at = index_alive_offset(p, at, -1);
+        if (at == static_cast<std::size_t>(-1)) return false;
+        const Node* const n = p.children[at].get();
+        if (is_punct(n, PunctuatorId::Star) || is_punct(n, PunctuatorId::Amp) || is_punct(n, PunctuatorId::LogicalAnd))
+            op = n->punct_id;
+        else if (!is_kw(n, KeywordId::Const) && !is_kw(n, KeywordId::Volatile))
+            break;
+    }
+    if (op == PunctuatorId::Invalid) return false;
+    const Node& type = *p.children[at];
+    if (type.kind == NodeKind::QualifiedType && type.children.size() == 1)
+        return names_with_template_id(type.children[0].get());
+    return names_with_template_id(&type)
+        && (is_kw(peek(p, at, -1), KeywordId::Typename) || late_template_id_starts_declaration(p, at, op));
 }
 
 }  // namespace rules

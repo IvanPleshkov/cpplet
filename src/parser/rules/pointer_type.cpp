@@ -756,6 +756,9 @@ public:
             } else {
                 right_ok = !operand_follows_declarator_shape(p, i);
             }
+        } else if (term && term->kind == NodeKind::ParenExpr) {
+            // `typename B<N - 1>::T* f(T& t);`: `func-param-rescue` makes the list of `(T & t)`.
+            right_ok = t->kind == NodeKind::QualifiedType || late_template_id_starts_declaration(p, i, PunctuatorId::Star);
         } else if (term && term->kind == NodeKind::BracketGroup) {
             // `int* aop[N];` — array of pointers. Fold pointer-type
             // first so the trailing brackets pair with the resulting

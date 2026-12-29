@@ -136,6 +136,10 @@ public:
         if (my_prec == 0) return {};
         if (!r || !is_expr_kind(r->kind)) return {};
         if (follows_explicit_object_this(p, i)) return {};
+        // `typename B<N - 1>::T* f(T& t);`: late-pointer-type and late-reference-type take it.
+        if ((o->punct_id == PunctuatorId::Star || o->punct_id == PunctuatorId::Amp || o->punct_id == PunctuatorId::LogicalAnd)
+            && late_template_id_starts_declaration(p, i, o->punct_id)) return {};
+        if (o->punct_id == PunctuatorId::Assign && l->kind == NodeKind::NameRef && declared_with_late_template_id(p, i)) return {};
         // The declarations of the names settled it (angle_roles.h): an angle
         // of a list is no operator, and the right operand is a template-id.
         if (opens_list(o) || closes_list(o) || opens_list(peek(p, i, 3))) return {};

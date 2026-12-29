@@ -1,0 +1,68 @@
+// `typename Up<T, N - 1>::type* p;`: a template argument with an operator is read only after the types of the
+// declaration are put together. The declaration was a product, and the class had no member.
+template <class T, int N> struct Up { using type = T; int v = 3; };
+
+template <class T, int N> struct Len { using type = typename Len<T, N - 1>::type*; };
+template <class T> struct Len<T, 0> { using type = T; };
+template <class T, int N> struct Old { typedef typename Up<T, N * 2>::type& type; };
+
+template <class T, int N> struct Members {
+    typename Up<T, N + 1>::type *b = nullptr, *c = nullptr, d = 4;
+    typename Up<T, N + 1>::type& r;
+    const typename Up<T, N + 1>::type* const e = nullptr;
+    Members(typename Up<T, N + 1>::type& x, typename Up<T, N + 1>::type* p = nullptr) : r(x) { b = p; }
+    typename Up<T, N + 1>::type* get() const { return b; }
+    template <class U> typename Up<U, N + 1>::type* cast(U* u) {
+        typename Up<U, N + 1>::type* z = u;
+        typename Up<U, N + 1>::type* y;
+        y = z;
+        return static_cast<typename Up<U, N + 1>::type*>(y);
+    }
+};
+
+template <class T, int N> typename Up<T, N - 1>::type* pointer(T& t) { return &t; }
+template <class T, int N> typename Up<T, N - 1>::type& reference(T& t) { return t; }
+template <class T, int N> const typename Up<T, N - 1>::type* constant(const T& t, int = N * 2) { return &t; }
+template <class T, int N> auto behind(T& t) -> typename Up<T, N - 1>::type* { return &t; }
+template <class T, int N> auto behind_reference(T& t) -> typename Up<T, N - 1>::type const& { return t; }
+template <class T, int N> Up<T, N - 1>* none(T&) { return nullptr; }
+
+template <class T, int N, class = typename Up<T, N + 1>::type*> int by_default(T) { return 1; }
+template <class T, int N> int in_a_loop(T t) {
+    auto same = [](typename Up<T, N - 1>::type* p) -> typename Up<T, N - 1>::type* { return p; };
+    for (typename Up<T, N - 1>::type* i = &t; i; i = nullptr) return *same(i);
+    return 0;
+}
+
+// Products still.
+template <int N> struct V {
+    static constexpr int v = N;
+    static int g(int a) { return a + N; }
+};
+constexpr int k = 2;
+int z = V<k + 1>::v * V<k - 1>::v, y = V<k + 1>::v * V<k - 1>::g(4), w = V<k + 1>::v & k;
+struct Sizes {
+    int a = V<k + 1>::v * k;
+    int q[V<k + 1>::v * k];
+};
+template <int N> int products(int c) {
+    int* p = &c;
+    V<N + 1>::v * c;
+    return V<N + 1>::v * *p + V<N + 1>::v * V<N - 1>::g(c) + (V<N + 1>::v & c) + (V<N + 1>::v && c);
+}
+
+int main() {
+    int x = 5;
+    int* p = &x;
+    Len<int, 2>::type q = &p;
+    if (**q != 5 || !__is_same(Len<char, 3>::type, char***)) return 50;
+    if (!__is_same(Old<int, 1>::type, int&)) return 51;
+    Members<int, 1> m(x, &x);
+    if (m.get() != &x || m.c || m.d != 4 || &m.r != &x || m.e || m.cast(&x) != &x) return 52;
+    if (pointer<int, 3>(x) != &x || &reference<int, 3>(x) != &x || constant<int, 3>(x) != &x) return 53;
+    if (behind<int, 3>(x) != &x || &behind_reference<int, 3>(x) != &x || none<int, 3>(x)) return 54;
+    if (by_default<int, 2>(1) != 1 || in_a_loop<int, 4>(9) != 9) return 55;
+    if (z != 3 || y != 15 || w != 2 || Sizes().a != 6 || sizeof(Sizes::q) != 6 * sizeof(int)) return 56;
+    if (products<3>(2) != 4 * 2 + 4 * 4 + 0 + 1) return 57;
+    return 42;
+}

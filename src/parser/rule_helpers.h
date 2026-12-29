@@ -3976,12 +3976,21 @@ inline bool paren_group_may_start_cast(const Node& p, std::size_t g) {
     return paren_group_may_start_cast(before);
 }
 
-// `using P = B<1 | 2>*;`, `static_cast<B<N + 1>&>(b)` — is the template-id at
-// `i` followed by ptr-operators that no operand follows? A type then, never
+// Is `n` a template-id or a name qualified by one: `B<N + 1>`, `B<N + 1>::T`?
+inline bool names_with_template_id(const Node* n) {
+    return n && (n->kind == NodeKind::TemplateId
+                 || (n->kind == NodeKind::QualifiedName
+                     && std::any_of(n->children.begin(), n->children.end(),
+                                    [](const NodePtr& c) { return c && c->kind == NodeKind::TemplateId; })));
+}
+
+// `using P = B<1 | 2>*;`, `static_cast<B<N + 1>&>(b)`, `using P = typename
+// B<N - 1>::T*;` — is the template-id at `i`, or the name qualified by one,
+// followed by ptr-operators that no operand follows? A type then, never
 // the left operand of a product (#3242).
 inline bool abstract_ptr_operator_follows(const Node& p, std::size_t i) {
     const Node* t = peek(p, i);
-    if (!t || t->kind != NodeKind::TemplateId) return false;
+    if (!names_with_template_id(t)) return false;
     long off = 1;
     const Node* n = peek(p, i, off);
     if (!is_punct(n, PunctuatorId::Star) && !is_punct(n, PunctuatorId::Amp)
@@ -3991,6 +4000,8 @@ inline bool abstract_ptr_operator_follows(const Node& p, std::size_t i) {
            || is_kw(n, KeywordId::Const) || is_kw(n, KeywordId::Volatile)) {
         n = peek(p, i, ++off);
     }
+    // `-> B<N - 1>* { … }`
+    if (n && (n->kind == NodeKind::Block || n->kind == NodeKind::TryStmt)) return left_is_trailing_return_arrow(p, i);
     return !n || is_punct(n, PunctuatorId::Semicolon)
         || is_punct(n, PunctuatorId::Comma) || is_punct(n, PunctuatorId::Assign)
         || is_punct(n, PunctuatorId::Greater)

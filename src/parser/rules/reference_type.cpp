@@ -313,6 +313,9 @@ public:
                 right_ok = is_punct(after, PunctuatorId::Semicolon)
                     || is_punct(after, PunctuatorId::Comma);
             }
+        } else if (term && term->kind == NodeKind::ParenExpr) {
+            // `typename B<N - 1>::T& f(T& t);`: `func-param-rescue` makes the list of `(T & t)`.
+            right_ok = t->kind == NodeKind::QualifiedType || late_template_id_starts_declaration(p, i, amp->punct_id);
         } else if (term && term->kind == NodeKind::ParenGroup) {
             // `int& f(…)` — reference return type of a function
             // declarator. Mirror pointer-type's treatment. Inside an
