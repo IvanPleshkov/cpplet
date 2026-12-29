@@ -250,13 +250,22 @@ public:
             // preference: `x * T{3}` as a discarded expression
             // statement loses, the ubiquitous pointer-decl wins — but not
             // where no declaration begins: `V q = x * T{3};`.
+            // `B<N - 1> const* p{&b};`, `int B<N - 1>::* m{&B<N - 1>::v};`: no expression has `const *` or `:: *` in it.
+            if (!ok_prev && (is_punct(prev, PunctuatorId::Star) || is_punct(prev, PunctuatorId::Amp) || is_punct(prev, PunctuatorId::LogicalAnd))) {
+                const Node* before = peek(p, i, -2);
+                if (is_kw(before, KeywordId::Const) || is_kw(before, KeywordId::Volatile)
+                    || is_punct(before, PunctuatorId::ScopeResolution)) return {};
+            }
             // `B<N - 1>* p{&b};`, `B<N - 1>& r{b};`: a declarator as soon as the type is there.
             if (!ok_prev && type_node->kind == NodeKind::NameRef
                 && (is_punct(prev, PunctuatorId::Star) || is_punct(prev, PunctuatorId::Amp) || is_punct(prev, PunctuatorId::LogicalAnd))
                 && (operand_waits_for_list(p, i) || declared_with_late_template_id(p, i))) return {};
             if (!ok_prev && is_punct(prev, PunctuatorId::Star)) {
                 const Node* before_star = peek(p, i, -2);
-                if (before_star && is_type_kind(before_star->kind) && !multiplies_after_an_operand(p, index_alive_offset(p, i, -2))) {
+                if (before_star && is_type_kind(before_star->kind)
+                    && !(type_node->is_global_qualified && !is_decl_scope_kind(p.kind))
+                    && !(p.kind == NodeKind::Block && declared_as_variable_earlier(p, index_alive_offset(p, i, -2), *before_star))
+                    && !multiplies_after_an_operand(p, index_alive_offset(p, i, -2))) {
                     return {};
                 }
             }

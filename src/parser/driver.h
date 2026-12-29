@@ -155,6 +155,14 @@ private:
     // restart from rule 0). On false, the rule's scan completed and
     // ctx.scan_pos was advanced.
     bool scan_rule_in_block(BlockScanCtx& ctx, std::size_t ri);
+    // A list of template arguments that no rule has read yet: where its `>` stands, and the end of the statement around it.
+    struct RawList {
+        std::size_t close;
+        std::size_t end;
+    };
+    static void find_raw_lists(const Node& node, std::vector<RawList>& lists);
+    static bool behind_raw_list(const std::vector<RawList>& lists, std::size_t i);
+    bool note_read_lists(BlockScanCtx& ctx, std::size_t from, std::size_t to, std::size_t size_before);
     // Write one `[fire]` line for the firing of rule `ri` that was just
     // committed at `parent.children[i]`. Called only when `fire_trace_`
     // is set; reads the committed product back out of the parent, so it
@@ -164,6 +172,7 @@ private:
                     std::size_t consumed, bool had_trailing) const;
 
     std::vector<RulePtr> rules_;
+    std::size_t qualified_name_rule_ = 0;
     // Optional per-node trace sink. Null = no tracing.
     std::FILE* step_trace_ = nullptr;
     // Optional per-firing trace sink (#322). Null = no tracing.
@@ -230,6 +239,7 @@ private:
         std::vector<std::size_t> scan_pos;
         std::vector<std::vector<std::pair<std::uint32_t, std::uint32_t>>> dirty_windows;
         std::vector<std::pair<std::size_t, std::size_t>> intervals_to_scan;
+        std::vector<RawList> raw_lists;
     };
     std::vector<std::unique_ptr<StepScratch>> step_scratch_;
 };

@@ -59,6 +59,8 @@ static void fill_punct_filter(PositionDispatch& slot, Predicate accepts) {
 
 TreeRewriter::TreeRewriter(std::vector<RulePtr> rules) : rules_(std::move(rules)) {
     max_passes_ = kDefaultMaxParsePasses;
+    qualified_name_rule_ = static_cast<std::size_t>(
+        std::find_if(rules_.begin(), rules_.end(), [](const RulePtr& r) { return r->name() == "qualified-name"; }) - rules_.begin());
     // Process-wide epoch counter. Starts at 1 so that nodes with the
     // default `parse_clean_epoch == 0` are always treated as having a
     // stale clean mark on first encounter. 32 bits = 4B distinct
@@ -268,6 +270,9 @@ struct TreeRewriter::BlockScanCtx {
     bool parent_kind_in_range;
     bool& any_progress;
     bool& fired_here;
+    std::vector<RawList>& raw_lists;
+    bool lists_first;           // what stands behind a raw list waits for it
+    bool name_first = false;    // the qualified name that begins with the list just read comes before every other rule
 };
 
 // One `[fire]` line per committed rewrite (#322). The shape is
@@ -310,6 +315,55 @@ void TreeRewriter::log_firing(const Node& parent, std::size_t i,
                      static_cast<int>(tk.size()), tk.data());
     }
     std::fputc('\n', fire_trace_);
+}
+
+// `Num<N - 1>::value * ns::g(3) * k`: the rules need several steps to read the list, and until then `* ns::g(3)` looks like
+// the operand of a prefix operator. So nothing behind such a list is read before it, up to the end of the statement.
+void TreeRewriter::find_raw_lists(const Node& node, std::vector<RawList>& lists) {
+    lists.clear();
+    std::size_t first_without_end = 0;
+    for (std::size_t i = 0; i < node.children.size(); ++i) {
+        const Node* const c = node.children[i].get();
+        if (rules::closes_list(c) && c->int_value != rules::kClosesHead) {
+            lists.push_back({i, node.children.size()});
+        } else if (rules::is_punct(c, PunctuatorId::Semicolon)) {
+            for (; first_without_end < lists.size(); ++first_without_end) lists[first_without_end].end = i;
+        }
+    }
+}
+
+bool TreeRewriter::behind_raw_list(const std::vector<RawList>& lists, std::size_t i) {
+    const auto behind = std::lower_bound(lists.begin(), lists.end(), i, [](const RawList& l, std::size_t at) { return l.close < at; });
+    return behind != lists.begin() && std::prev(behind)->end > i;
+}
+
+// A rule has replaced the children [from, to): the lists that ended there are read, and what waited for them is open. True
+// where the name goes on, as in `B<1 | 4>::T a[2]`: `B<1 | 4>::T` has to be made next, or `T a[2]` is taken for an array.
+bool TreeRewriter::note_read_lists(BlockScanCtx& ctx, std::size_t from, std::size_t to, std::size_t size_before) {
+    const auto first = std::lower_bound(ctx.raw_lists.begin(), ctx.raw_lists.end(), from,
+                                        [](const RawList& l, std::size_t at) { return l.close < at; });
+    auto last = first;
+    while (last != ctx.raw_lists.end() && last->close < to) ++last;
+    // `int a, *b;` becomes two declarations: the product has more nodes than it replaces, and what follows moves.
+    if (const std::size_t grown = ctx.node.children.size() - size_before) {
+        for (auto l = last; l != ctx.raw_lists.end(); ++l) l->close += grown;
+        for (RawList& l : ctx.raw_lists) if (l.end >= to) l.end += grown;
+    }
+    if (first == last) return false;
+    const std::size_t end = std::prev(last)->end;
+    const Node* const rest = from + 1 < ctx.node.children.size() ? ctx.node.children[from + 1].get() : nullptr;
+    if (rules::closes_list(rest)) {   // the second half of `>>`
+        first->close = from + 1;
+        ctx.raw_lists.erase(first + 1, last);
+        return false;
+    }
+    ctx.raw_lists.erase(first, last);
+    if (!ctx.lists_first) return false;
+    for (std::size_t rj = 0; rj < rules_.size(); ++rj) {
+        const std::size_t hi = std::min(ctx.scan_pos[rj], end);
+        if (from < hi) ctx.dirty_windows[rj].push_back({static_cast<std::uint32_t>(from), static_cast<std::uint32_t>(hi)});
+    }
+    return rules::is_punct(rules::peek(ctx.node, from, 1), PunctuatorId::ScopeResolution);
 }
 
 bool TreeRewriter::scan_rule_in_block(BlockScanCtx& ctx, std::size_t ri) {
@@ -639,7 +693,8 @@ bool TreeRewriter::scan_rule_in_block(BlockScanCtx& ctx, std::size_t ri) {
                     }
                 }
             }
-            if (rules::continues_raw_template_id(node, i)) {
+            if (rules::continues_raw_template_id(node, i)
+                || (ctx.lists_first && !ctx.raw_lists.empty() && i > ctx.raw_lists.front().close && behind_raw_list(ctx.raw_lists, i))) {
                 ++i;
                 continue;
             }
@@ -687,6 +742,7 @@ bool TreeRewriter::scan_rule_in_block(BlockScanCtx& ctx, std::size_t ri) {
             // its matches through the same routine, so the two can't
             // drift (#320). `res.trailing` is moved-from once this
             // returns; every check below asks `had_trailing` instead.
+            const std::size_t size_before = node.children.size();
             const bool had_trailing = commit_rule_result(node, i, res);
             kinds = node.children.kinds_data();
             if (node.children[i]) bm_inc(*node.children[i]);
@@ -697,6 +753,7 @@ bool TreeRewriter::scan_rule_in_block(BlockScanCtx& ctx, std::size_t ri) {
             ++total_applications;
             ++per_rule_firings[ri];
             if (fire_trace_) log_firing(node, i, ri, res.consumed, had_trailing);
+            ctx.name_first = !ctx.raw_lists.empty() && note_read_lists(ctx, i, i + res.consumed, size_before);
             ctx.any_progress = true;
             ctx.fired_here = true;
             // Fold the freshly-installed subtree(s) so their inner
@@ -828,7 +885,7 @@ bool TreeRewriter::scan_rule_in_block(BlockScanCtx& ctx, std::size_t ri) {
             // match ANY higher-priority rule, stay in this rule and
             // continue inner-while at the pulled-back position. Saves
             // the per-firing pass-through of higher-priority rules.
-            std::size_t restart_to = rules_.size();
+            std::size_t restart_to = ctx.name_first ? 0 : rules_.size();
             if (node.children[i]) {
                 const auto k = static_cast<std::size_t>(node.children[i]->kind);
                 if (k < kind_count_) {
@@ -1053,7 +1110,10 @@ bool TreeRewriter::step(Node& node) {
         node, scan_pos, dirty_windows,
         block_punct_mask, punct_count, block_kw_mask, kw_count,
         intervals_to_scan, use_pos_index, parent_kind_idx, parent_kind_in_range,
-        any_progress, fired_here};
+        any_progress, fired_here, scratch.raw_lists, /*lists_first=*/true};
+    if (punct_count[static_cast<std::size_t>(PunctuatorId::Greater)] != 0
+        || punct_count[static_cast<std::size_t>(PunctuatorId::RightShift)] != 0) find_raw_lists(node, scratch.raw_lists);
+    else scratch.raw_lists.clear();
     // Two-phase fixpoint. Phase 1: priority-first sweep until no rule
     // fires. Phase 2: if tombstones remain, compact AND re-run the
     // fixpoint ONCE. Many rules (param-list, multi-decl, …) walk
@@ -1078,14 +1138,24 @@ bool TreeRewriter::step(Node& node) {
             ++local_passes;
             for (std::size_t k = 0; k < active.size(); ++k) {
                 if (scan_rule_in_block(ctx, active[k])) {
+                    if (std::exchange(ctx.name_first, false) && qualified_name_rule_ < rules_.size()) scan_rule_in_block(ctx, qualified_name_rule_);
                     k = static_cast<std::size_t>(-1);  // ++k → 0
                 }
             }
         }
     };
     run_fixpoint();
+    // A list that only what stands behind it lets the rules read, or none.
+    if (!ctx.raw_lists.empty()) {
+        ctx.lists_first = false;
+        std::fill(scan_pos.begin(), scan_pos.end(), 0);
+        for (auto& w : dirty_windows) w.clear();
+        any_progress = true;
+        run_fixpoint();
+    }
     if (node.children.tombstones() > 0) {
         node.children.compact();
+        ctx.raw_lists.clear();
         std::fill(scan_pos.begin(), scan_pos.end(), 0);
         for (auto& w : dirty_windows) w.clear();
         any_progress = true;
