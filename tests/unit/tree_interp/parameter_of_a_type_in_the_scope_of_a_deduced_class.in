@@ -1,0 +1,39 @@
+// #3473 -- a parameter `typename Q::template id<int>`, a type in the scope of a parameter that is deduced: it deduces
+// nothing ([temp.deduct.type]/5), and the class for `Q` has the template. No call of such a function was resolved.
+template <class A, class B> constexpr bool same = false; template <class A> constexpr bool same<A, A> = true;
+struct R {
+    template <class U> using gn = U(U);
+    template <class U> using pt = U (*)(U);
+    template <class U> using id = U;
+    template <class U> struct in { U v; in(U u) : v(u) {} };
+};
+template <class T> struct TR { template <class U> using id = U; template <class U> struct in { U v; T t; in(U u) : v(u), t() {} }; };
+struct Heir : R {};
+int g(int x) { return x + 1; }
+template <class Q> int f1(const Q&, typename Q::template gn<int> e) { return e(6); }
+template <class Q> int f2(const Q&, typename Q::template pt<int> e) { return e(6); }
+template <class Q> int f3(const Q&, typename Q::template id<int> e) { return e; }
+template <class Q> int f5(const Q&, const typename Q::template id<int>& e) { return e; }
+template <class Q> int f6(const Q&, typename Q::template gn<int>* e) { return e(6); }
+template <class Q, class T> int f7(const Q&, T t, typename Q::template id<T> e) { return sizeof(e) * 10 + sizeof(t); }
+struct T { template <class U> static int n(U, typename U::template gn<int> e) { return e(6); } };
+// overloads
+template <class Q> int o(const Q&, typename Q::template id<int*> e) { return 1; }
+template <class Q> int o(const Q&, long e) { return 2; }
+template <class Q> int s(const Q&, typename Q::template nope<int> e) { return 1; }
+template <class Q> int s(const Q&, ...) { return 2; }
+int main() {
+    int i = 0;
+    if (f1(R(), g) != 7) return 50;
+    if (f2(R(), g) != 7) return 51;
+    if (f3(R(), 7) != 7 || f3(R(), 7.5) != 7) return 52;
+    if (f5(R(), 'a') != 97) return 54;
+    if (f6(R(), g) != 7) return 55;
+    if (f7(R(), 'a', 700) != 11) return 56;
+    if (T::n(R(), g) != 7) return 58;
+    if (f1(R(), [](int x) { return x + 2; }) != 8) return 59;
+    if (o(R(), &i) != 1 || o(R(), 5L) != 2) return 60;
+    if (s(R(), 1) != 2) return 61;
+    if (f3(TR<int>(), 9) != 9 || f3(Heir(), 9) != 9 || f1(Heir(), g) != 7) return 62;
+    return 42;
+}

@@ -357,6 +357,10 @@ bool template_has_no_specialization(const SymbolTable& st,
 void collect_deferred_pointee_ids(const Node& tree, std::string_view self,
                                   const Node* own_args, int depth, const target::TargetInfo& ti,
                                   std::unordered_set<const Node*>& out);
+// The same for an alias in the class or in a class of it, `using next = Mat<Row>;`, which names a class and does not
+// need it either. The chain can lead over another template: `typename Mat<T>::template rebind<Row>::other`.
+void collect_deferred_alias_ids(const Node& cls, std::string_view self, const Node* own_args, SymbolTable& st,
+                                std::unordered_set<const Node*>& out);
 extern thread_local bool g_scan_waits_for_locals;
 // The aliases `using string = basic_string<char>;` in a namespace, as std::pmr, that the program
 // `root` never names: a scan files no request for what they stand for.

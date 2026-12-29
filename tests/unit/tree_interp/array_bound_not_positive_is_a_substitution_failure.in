@@ -1,0 +1,33 @@
+// #3445 -- a parameter, an argument or an operand of an array type whose bound is not positive (or wrapped around,
+// `sizeof(T) - 5`) is a substitution failure: the overload is no candidate and the requirement is not met.
+template <class T> int f(char (*)[sizeof(T) - 5]) { return 1; }
+template <class T> int f(...) { return 2; }
+template <int N> int g(char (*)[N]) { return 1; }
+template <int N> int g(...) { return 2; }
+template <int N> int h(int (&)[N - 3]) { return 1; }
+template <int N> int h(...) { return 2; }
+template <int N, class = char[N]> int k(int) { return 1; }
+template <int N> int k(long) { return 2; }
+template <int N> auto r(int) -> decltype(sizeof(char[N])) { return 1; }
+template <int N> int r(long) { return 2; }
+template <class T, class = void> struct Fits { static constexpr int v = 0; };
+template <class T> struct Fits<T, decltype(void(sizeof(char[4 - int(sizeof(T))])))> { static constexpr int v = 1; };
+template <class...> using void_t = void;
+template <class T, class = void> struct Small { static constexpr int v = 0; };
+template <class T> struct Small<T, void_t<char[8 - int(sizeof(T))]>> { static constexpr int v = 1; };
+template <int N> concept Bound = requires { typename void_t<char[N]>; };
+template <int N> constexpr bool B2 = requires { sizeof(char[N]); };
+struct S12 { char m[12]; }; struct S2 { char m[2]; };
+int main() {
+    if (f<int>(nullptr) != 2 || f<long long>(nullptr) != 1) return 50;
+    if (g<-1>(nullptr) != 2 || g<0>(nullptr) != 2 || g<3>(nullptr) != 1) return 51;
+    int a[2] = {};
+    if (h<5>(a) != 1 || h<2>(a) != 2) return 52;
+    if (k<-1>(0) != 2 || k<2>(0) != 1) return 53;
+    if (r<-1>(0) != 2 || r<2>(0) != 1) return 54;
+    if (Fits<char>::v != 1 || Fits<S12>::v != 0) return 55;
+    if (Small<S2>::v != 1 || Small<S12>::v != 0) return 56;
+    if (Bound<-1> || !Bound<1>) return 57;
+    if (B2<-1> || !B2<1>) return 58;
+    return 42;
+}

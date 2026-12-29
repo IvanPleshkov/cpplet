@@ -526,6 +526,21 @@ bool qualified_pattern_is_dependent(
     return false;
 }
 
+// `typename Q::template id<int>`, a type in the scope of a parameter ([temp.deduct.type]/5): neither the scope nor
+// the arguments behind it are deduced.
+bool is_id_in_the_scope_of_a_parameter(const Node& n, const std::unordered_set<std::string_view>& type_param_names) {
+    if (n.kind != NodeKind::TemplateId || n.children.empty() || !n.children[0]
+        || n.children[0]->kind != NodeKind::QualifiedName) return false;
+    const auto names_one = [&](const auto& self, const Node& c) -> bool {
+        return deducible_parameter_name(c, type_param_names)
+            || std::any_of(c.children.begin(), c.children.end(), [&](const NodePtr& k) { return k && self(self, *k); });
+    };
+    const auto& path = n.children[0]->children;
+    for (std::size_t i = 0; i + 1 < path.size(); ++i)
+        if (path[i] && names_one(names_one, *path[i])) return true;
+    return false;
+}
+
 }  // namespace
 
 // Can deduction from an argument bind a template parameter through `n`? Not
@@ -542,6 +557,7 @@ bool can_deduce_through(const Node& n, const std::unordered_set<std::string_view
                 if (n.children[i] && qualified_pattern_is_dependent(*n.children[i], type_param_names)) return false;
             return !n.children.empty() && n.children.back() && can_deduce_through(*n.children.back(), type_param_names);
         case NodeKind::TemplateId:
+            if (is_id_in_the_scope_of_a_parameter(n, type_param_names)) return false;
             if (const Declaration* const alias = alias_template_head_decl(n))
                 if (const NodePtr type = expand_alias_template_pattern(n, *alias))
                     return can_deduce_through(*type, type_param_names);
@@ -574,6 +590,7 @@ bool is_non_deduced_context(
         probe = probe->children[0].get();
     }
     if (!probe) return false;
+    if (is_id_in_the_scope_of_a_parameter(*probe, type_param_names)) return true;
     if (probe->kind != NodeKind::QualifiedName
         && probe->kind != NodeKind::DecltypeExpr) {
         return false;
@@ -738,6 +755,10 @@ bool deduce_pattern(const Node& pattern,
         }
     }
     const Node& arg = *peeled_arg;
+    if (is_id_in_the_scope_of_a_parameter(pattern, type_param_names)) {
+        if (strict_partial_spec) ++g_strict_wildcard_accepts;
+        return true;
+    }
     // [temp.deduct.type]/9, partial-ordering leg: an argument that was
     // originally a pack expansion (`Bs...` of `P<Bs...>`, reached as
     // one slot of an argument list) is matched only by a pack

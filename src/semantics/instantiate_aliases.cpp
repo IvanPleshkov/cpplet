@@ -1507,6 +1507,25 @@ private:
     const std::uint64_t events_ = canonical::spell_event_count();
 };
 
+// `rest::front<int>` and `Un<L>::rest::front<int>` with `using rest = typename Un<List<>>::type;` become
+// `List<>::front<int>`.
+void name_class_in_front_of(Node& id, SymbolTable& st) {
+    const Node* const head = id.kind == NodeKind::TemplateId && id.children.size() == 2 ? id.children[0].get() : nullptr;
+    if (!head || head->kind != NodeKind::QualifiedName || head->resolved_decl || head->children.size() < 2
+        || !head->children.back() || head->children.back()->kind != NodeKind::NameRef) return;
+    NodePtr path = deep_copy(*head);
+    for (int hop = 0; hop < 16 && path->children[0] && path->children[0]->kind == NodeKind::NameRef; ++hop) {
+        const Node* const target = value_category::alias_hop_through_pin(path->children[0].get());
+        if (!target || !args_are_concrete(*target)) return;
+        path->children[0] = deep_copy(*target);
+        ast_helpers::flatten_qualified_names(*path);
+    }
+    if (!path->children[0] || path->children[0]->kind != NodeKind::TemplateId || !name_the_owner(*path, st)
+        || path->children.size() != 2 || !tree_is_fully_reduced(*path->children[0], &st)) return;
+    path->children.back()->resolved_decl = nullptr;
+    id.children[0] = std::move(path);
+}
+
 NodePtr try_reduce_alias_template_id_impl(const Node& tid,
                                           SymbolTable& st,
                                           int depth,
@@ -1624,6 +1643,7 @@ NodePtr try_reduce_alias_template_id_impl(const Node& tid,
     // The same for the ids and members inside the arguments: `at<ra<U>>`
     // with `ra` another alias template (#1751).
     if (sub.tree && !allow_partial && args_are_concrete(tid)) reduce_nested_aliases(*sub.tree, st, depth);
+    if (sub.tree && !allow_partial) name_class_in_front_of(*sub.tree, st);
     // Commit only on a FULLY reduced shape: a `decay<int>::type`
     // residue would key the registry under a third spelling
     // distinct from `decay_t<int>` and from the underlying class

@@ -1355,6 +1355,41 @@ void collect_deferred_pointee_ids(const Node& tree, std::string_view self,
     g_some_classes_are_deferred = g_some_classes_are_deferred || !out.empty();
 }
 
+void collect_deferred_alias_ids(const Node& cls, std::string_view self, const Node* own_args, SymbolTable& st,
+                                std::unordered_set<const Node*>& out) {
+    const auto grows = [&](const Node& id) {
+        if (id.kind != NodeKind::TemplateId || id.children.size() < 2 || !args_are_concrete(*id.children[1])) return false;
+        const Declaration* const primary = class_template_primary(*id.children[0]);
+        if (!primary || !template_has_no_specialization(st, primary->template_decl_node)) return false;
+        if (template_name_of(id) == self && template_args_grow(id.children[1].get(), own_args)) return true;
+        // The names of the chain so far: `Mat<Mat<Mat<int>::Row>::Row>`.
+        const std::string link = std::string(template_name_of(id)) + '<';
+        std::string spelled;
+        for (const NodePtr& a : id.children[1]->children)
+            if (a && !spell_with_st(*a, spelled, st)) return false;
+        int links = 0;
+        for (std::size_t at = spelled.find(link); at != std::string::npos; at = spelled.find(link, at + link.size())) ++links;
+        return links >= 4;
+    };
+    const auto collect = [&](const auto& again, const Node& n) -> void {
+        if (grows(n)) {
+            out.insert(&n);
+            return;
+        }
+        for (const auto& c : n.children)
+            if (c) again(again, *c);
+    };
+    for (const auto& body : cls.children) {
+        if (!body || body->kind != NodeKind::ClassBody) continue;
+        for (const auto& m : body->children) {
+            if (!m) continue;
+            const Node* const target = ast_helpers::alias_target_of(*m);
+            if (target) collect(collect, *target);
+            else if (m->kind == NodeKind::ClassDecl) collect_deferred_alias_ids(*m, self, own_args, st, out);
+        }
+    }
+}
+
 namespace {
 
 bool holds_node(const Node& tree, const Node& n) {
@@ -1440,6 +1475,8 @@ bool name_the_owner(Node& path, SymbolTable& st) {
             const Scope* const members = primary ? class_scope_of(*primary) : nullptr;
             const auto* const named = members ? members->find_direct(path.children[1]->text) : nullptr;
             member = named && named->size() == 1 ? named->front() : nullptr;
+            // `template <class H, class... T> struct Un<List<H, T...>> { using rest = …; };`: a specialization has it.
+            if (!member && primary && !st.specializations_of(primary).empty()) return false;
         }
         if (!member || member->kind != DeclKind::Type || member->is_template || !member->ast_node
             || !ast_helpers::alias_target_of(*member->ast_node)) return true;

@@ -1,0 +1,34 @@
+// #3460 -- a parameter `auto n` of a lambda is a constant by its type and an argument of a function template, also the
+// last one of a recursive one: `sum<0, n>()` was asked for with the name `n` and went `sum<1, n>`, `sum<2, n>` ... on.
+template <unsigned long N> struct constant { constexpr operator unsigned long() const { return N; } };
+template <unsigned long First, unsigned long Last> constexpr int sum() {
+    if constexpr (First == Last) return 0;
+    else return int(First) + sum<First + 1, Last>();
+}
+template <unsigned long First, unsigned long Last> constexpr int one() {
+    if constexpr (First == Last) return 0;
+    else return First * 10 + Last;
+}
+template <class F> constexpr int call(F f) { return f(constant<3>()); }
+template <class F> constexpr int both(F f) { return f(constant<2>()) * 10 + f(constant<4>()); }
+
+struct A {
+    int k = 1;
+    template <unsigned long First, unsigned long Last> constexpr int sum() const {
+        if constexpr (First == Last) return 0;
+        else return int(First) + sum<First + 1, Last>();
+    }
+    template <class F> constexpr int call(F f) const { return f(constant<3>()); }
+    int g() const { return call([this](auto n) { return sum<0, n>() + k; }); }
+};
+
+int main() {
+    if (call([](auto n) { return sum<0, n>(); }) != 3) return 50;
+    if (call([](auto n) { return sum<n, 5>(); }) != 7) return 51;
+    if (call([](auto n) { return one<1, n>() + one<3, n>(); }) != 13) return 52;
+    if (call([](auto n) { return sum<0, n + 1>(); }) != 6) return 53;
+    // The same lambda with two constants: each has its own `sum`.
+    if (both([](auto n) { return sum<0, n>(); }) != 16) return 54;
+    if (A().g() != 4) return 55;
+    return 42;
+}

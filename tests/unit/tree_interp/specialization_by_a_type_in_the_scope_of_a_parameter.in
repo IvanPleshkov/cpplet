@@ -1,0 +1,20 @@
+// #3473 -- a partial specialization with an argument in the scope of a parameter, `K<T, typename T::template id<int>>`:
+// it was never chosen where `id` is an alias template.
+struct R { template <class U> using id = U; template <class U> struct in { }; };
+template <class T, class V> struct K { static constexpr int v = 0; };
+template <class T> struct K<T, typename T::template id<int>> { static constexpr int v = 1; };
+template <class T, class V> struct M { static constexpr int v = 0; };
+template <class T> struct M<T, typename T::template in<int>> { static constexpr int v = 1; };
+template <class T, class U, class V> struct N { static constexpr int v = 0; };
+template <class T, class U> struct N<T, U, typename T::template id<U>*> { static constexpr int v = 1; };
+int main() {
+    if (K<R, int>::v != 1) return 50;
+    if (K<R, long>::v != 0) return 51;
+    if (M<R, R::in<int>>::v != 1) return 52;
+    if (M<R, R::in<long>>::v != 0) return 53;
+    if (M<R, int>::v != 0) return 54;
+    if (N<R, int, int*>::v != 1) return 55;
+    if (N<R, int, long*>::v != 0) return 56;
+    if (N<R, int, int>::v != 0) return 57;
+    return 42;
+}

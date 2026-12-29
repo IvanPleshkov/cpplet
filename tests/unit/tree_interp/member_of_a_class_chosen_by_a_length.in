@@ -1,0 +1,30 @@
+// #3444 -- a default argument that a constant call decides, `conditional_t<(len("abc") == 3), S, T>`, and a class that
+// inherits from the template: the member had the other type.
+constexpr int len(const char* s) { int n = 0; for (; s[n]; ++n); return n; }
+template <bool B, class T, class F> struct If { using type = T; };
+template <class T, class F> struct If<false, T, F> { using type = F; };
+template <bool B, class T, class F> using If_t = typename If<B, T, F>::type;
+
+struct Text {
+    int n = 0;
+    Text() = default;
+    Text(const char* s) : n(len(s)) {}
+    int size() const { return n; }
+};
+struct Other { int size() const { return 100; } };
+
+template <class T, class S = If_t<(len("abc") == 3), Text, T>> struct Named { S s; int n() const { return s.size(); } };
+template <class T> struct Derived : Named<T> { int m() const { return this->n() + 1; } };
+template <class T, class S = If_t<(len("ab") == 3), Text, T>> struct Unnamed { S s; int n() const { return s.size(); } };
+template <class T> struct DerivedToo : Unnamed<T> { int m() const { return this->n() + 1; } };
+
+int main() {
+    Derived<Other> d;
+    d.s = "ab";
+    if (d.m() != 3) return 50;
+    DerivedToo<Other> e;
+    if (e.m() != 101) return 51;
+    Named<int> f{"four"};
+    if (f.n() != 4) return 52;
+    return 42;
+}

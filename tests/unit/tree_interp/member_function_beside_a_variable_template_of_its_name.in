@@ -1,0 +1,28 @@
+// `In<char>::c<char>()` calls the static member function template of `In`, also where another class, the only one in the
+// program, has a variable template of the name `c`: its initializer took the place of the callee.
+struct S { template <class U> static int c() { return 5; } };
+namespace n { template <class U> int c() { return 6; } }
+template <class... O> struct In {
+    template <class U> static constexpr int cnt = sizeof(U);
+    template <class U> static constexpr int c() { return 5; }
+};
+template <class... O> struct Ty { template <class U> struct c { static constexpr int v = 7; }; };
+template <class... P> struct Out { template <class U> static constexpr int c = In<char, P...>::template cnt<U>; };
+template <class T> struct Heir : Out<T> {};
+template <class T> int viaT() { return T::template c<char>(); }
+template <class T> struct Use {
+    using in = In<T>;
+    static constexpr int a = in::template c<T>();
+    static int b() { return In<T>::template c<T>(); }
+};
+int main() {
+    if (In<char>::c<char>() * 10 + Out<long>::c<short> != 52) return 50;
+    if (viaT<In<char>>() != 5) return 51;
+    if (Use<int>::a != 5 || Use<int>::b() != 5) return 52;
+    if (Ty<int>::c<char>::v != 7) return 53;
+    if (!requires { In<int>::c<int>(); }) return 54;
+    if (sizeof(char[In<int>::c<int>()]) != 5) return 55;
+    if (S::c<char>() != 5 || n::c<int>() != 6) return 56;
+    if (Heir<int>::c<short> != 2 || Heir<int>::template c<char> != 1) return 57;
+    return 42;
+}

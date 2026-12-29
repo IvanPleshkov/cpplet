@@ -749,10 +749,10 @@ semantics::SelectedDefinition constexpr_definition_of_call(SymbolTable& st, cons
         // Asked away from the call: from where its pinned name is declared.
         // A qualified name is looked up from its first component.
         const Node* name = call.children[0].get();
-        if (name->kind == NodeKind::QualifiedName && !name->children.empty())
+        // (`Plain::has<int>` is an id whose name is qualified.)
+        while (name && (name->kind == NodeKind::QualifiedName || name->kind == NodeKind::TemplateId) && !name->resolved_decl
+               && !name->children.empty())
             name = name->children.front().get();
-        if (name && name->kind == NodeKind::TemplateId && !name->children.empty())
-            name = name->children[0].get();
         const Declaration* pinned = name ? name->resolved_decl : nullptr;
         if (pinned) scope = pinned->owning_scope;
         else if (!name || !name->ordinary_lookup_scope) {

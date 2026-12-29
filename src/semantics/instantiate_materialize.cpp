@@ -939,6 +939,27 @@ thread_local int g_layout_instances_deep = 0;
 
 namespace {
 
+// `Mat<int>::Row` for the argument `Row` of `Mat<Row>`, written in `Mat<int>`: in the instance `Row` is a class of its
+// own. Null for a name that the class template `into` does not declare.
+NodePtr path_of_hidden_class(const Node& name, const Node& into, SymbolTable& st) {
+    const Declaration* const cls = name.resolved_decl;
+    const Node* const wrapped = template_wrapped_decl(into);
+    const Scope* const members = wrapped && wrapped->kind == NodeKind::ClassDecl ? st.scope_for(wrapped) : nullptr;
+    if (!members || !members->find_direct(name.text) || !cls || cls->kind != DeclKind::Type || cls->is_template) return nullptr;
+    auto path = std::make_unique<Node>();
+    path->kind = NodeKind::QualifiedName;
+    path->start_loc = name.start_loc;
+    path->end_loc = name.end_loc;
+    path->resolved_decl = name.resolved_decl;
+    path->children.push_back(deep_copy(name));
+    bool of_instance = false;
+    for (const Scope* in = cls->owning_scope; in && in->kind == ScopeKind::Class && in->owning_decl; in = in->owning_decl->owning_scope) {
+        path->children.insert(path->children.begin(), named_class(*in->owning_decl, name));
+        of_instance = of_instance || path->children.front()->kind == NodeKind::TemplateId;
+    }
+    return of_instance ? std::move(path) : nullptr;
+}
+
 // The instances whose bodies are written now, the innermost last.
 class InstanceBeingMade {
 public:
@@ -2060,6 +2081,11 @@ Instance* materialize_one(const Node& template_decl,
                 mapping_reduced_storage.push_back(std::move(reduced));
                 reduced_mapping[kv.first] =
                     mapping_reduced_storage.back().get();
+                continue;
+            }
+            if (NodePtr path = path_of_hidden_class(*v, template_decl, st)) {
+                mapping_reduced_storage.push_back(std::move(path));
+                reduced_mapping[kv.first] = mapping_reduced_storage.back().get();
                 continue;
             }
         }
