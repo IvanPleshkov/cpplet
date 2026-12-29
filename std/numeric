@@ -3,6 +3,7 @@
 // https://en.cppreference.com/w/cpp/header/numeric
 
 #include "iterator"
+#include "__subrange"
 #include "__function_objects"
 #include "type_traits"
 #include "utility"
@@ -321,25 +322,26 @@ FwdIt2 transform_inclusive_scan(ExPo, FwdIt1 f, FwdIt1 l, FwdIt2 d, BinOp bop, U
 }
 
 // https://en.cppreference.com/w/cpp/algorithm/ranges/iota
-// `ranges::iota` is a CPO returning the iter-plus-final-value pair
-// (`out_value_result<O, T>` per [alg.iota]/2), unlike `std::iota`
-// which returns void. The previous cpplet stub was a void-returning
-// lambda; this is the proper aggregate-returning form.
-template<class O, class T> struct out_value_result { O out; T value; };
 namespace ranges {
-template<class I, class T> using iota_result = out_value_result<I, T>;
+template<class O, class T> struct out_value_result {
+    [[no_unique_address]] O out;
+    [[no_unique_address]] T value;
+    template<class O2, class T2> requires convertible_to<const O&, O2> && convertible_to<const T&, T2>
+    constexpr operator out_value_result<O2, T2>() const& { return {out, value}; }
+    template<class O2, class T2> requires convertible_to<O, O2> && convertible_to<T, T2>
+    constexpr operator out_value_result<O2, T2>() && { return {std::move(out), std::move(value)}; }
+};
+template<class O, class T> using iota_result = out_value_result<O, T>;
 struct __iota_fn {
-    template<class O, class S, class T>
-    constexpr out_value_result<O, T> operator()(O first, S last, T value) const {
-        while (first != last) {
-            *first = value;
-            ++first;
-            ++value;
-        }
-        out_value_result<O, T> r;
-        r.out = first;
-        r.value = value;
-        return r;
+    template<input_or_output_iterator O, sentinel_for<O> S, weakly_incrementable T> requires indirectly_writable<O, const T&>
+    constexpr iota_result<O, T> operator()(O first, S last, T value) const {
+        for (; first != last; ++first, (void)++value) *first = static_cast<const T&>(value);
+        return {std::move(first), std::move(value)};
+    }
+    template<weakly_incrementable T, output_range<const T&> R>
+    constexpr iota_result<borrowed_iterator_t<R>, T> operator()(R&& r, T value) const {
+        auto end = (*this)(ranges::begin(r), ranges::end(r), std::move(value));
+        return {std::move(end.out), std::move(end.value)};
     }
 };
 inline constexpr __iota_fn iota{};

@@ -1,0 +1,25 @@
+// [alg.iota]: `ranges::iota(range, value)`, and what it returns.
+#include <array>
+#include <list>
+#include <numeric>
+#include <ranges>
+#include <vector>
+int main() {
+    std::vector<int> v(4);
+    auto r = std::ranges::iota(v, 5);
+    if (v != std::vector<int>{5, 6, 7, 8} || r.out != v.end() || r.value != 9) return 50;
+    static_assert(std::is_same_v<decltype(r), std::ranges::iota_result<std::vector<int>::iterator, int>>);
+    std::list<long> l(3);
+    auto [out, value] = std::ranges::iota(l, 1L);
+    if (l != std::list<long>{1, 2, 3} || out != l.end() || value != 4) return 51;
+    int a[3];
+    if (std::ranges::iota(a, 7).out != a + 3 || a[2] != 9) return 52;
+    std::ranges::iota(v | std::views::drop(2), 0);
+    if (v != std::vector<int>{5, 6, 0, 1}) return 53;
+    // The places of the elements of another container.
+    std::vector<std::vector<int>::iterator> places(4);
+    std::ranges::iota(places, v.begin());
+    if (*places[3] != 1) return 54;
+    static_assert(std::is_same_v<decltype(std::ranges::iota(std::array<int, 2>(), 1).out), std::ranges::dangling>);
+    return 42;
+}
