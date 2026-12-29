@@ -1011,6 +1011,19 @@ bool spell_conversion_target(const Node& target, std::string& out) {
         out.append(op.data(), op.size());
         return spell_conversion_target(*t->children[0], out);
     }
+    // `operator W<N - 1>*()`: every operand in parentheses, for the node has lost those of the source.
+    if (t->kind == NodeKind::BinaryOp && t->children.size() == 2 && t->children[0] && t->children[1]) {
+        const std::string_view op = punct_spelling(t->punct_id);
+        if (op.empty()) return false;
+        out += '(';
+        if (!spell_conversion_target(*t->children[0], out)) return false;
+        out += ' ';
+        out.append(op.data(), op.size());
+        out += ' ';
+        if (!spell_conversion_target(*t->children[1], out)) return false;
+        out += ')';
+        return true;
+    }
     if (t->kind == NodeKind::ParenExpr && t->children.size() == 1
         && t->children[0]) {
         out += '(';

@@ -1,5 +1,6 @@
 #include "parser/rules/all.h"
 #include "parser/angle_disambig.h"
+#include "parser/pending_operand.h"
 #include "parser/rule_helpers.h"
 
 using namespace rules;
@@ -87,11 +88,16 @@ public:
         if (is_template_template_parameter_key(p, i)) return {};
         // `for (typename T::type(x); …)`: ask again when `T::type` is one
         // node.
-        if (p.kind == NodeKind::ParenGroup
-            && (t->kind == NodeKind::NameRef
-                || t->kind == NodeKind::QualifiedName)
-            && is_punct(peek(p, i, 2), PunctuatorId::ScopeResolution)
-            && !(i > 0 && peek(p, i, -1)) && is_statement_header(p)) return {};
+        // `if (typename B<N - 1>::T* p = q)`: ask again when the type is composed.
+        if (begins_declaring_slot(p, i)) {
+            if ((t->kind == NodeKind::NameRef || t->kind == NodeKind::QualifiedName || t->kind == NodeKind::TemplateId)
+                && (is_punct(peek(p, i, 2), PunctuatorId::ScopeResolution) || is_punct(peek(p, i, 2), PunctuatorId::Less)))
+                return {};
+            const Node* const op = peek(p, i, 2);
+            if (op && op->kind == NodeKind::TokenPunct
+                && (op->punct_id == PunctuatorId::Star || op->punct_id == PunctuatorId::Amp || op->punct_id == PunctuatorId::LogicalAnd)
+                && late_template_id_starts_declaration(p, index_alive_offset(p, i, 1), op->punct_id)) return {};
+        }
 
         const auto enclosing = angle::find_enclosing_angle(
             p, i, angle::kBackTypenameArgument);
@@ -821,6 +827,7 @@ public:
                 || is_kw(prev, KeywordId::Volatile)
                 || after_template_head
                 || after_decl_specifiers
+                || begins_declaring_slot(p, i)   // `if (int k = 2; typename T::type* p = q)`
                 || left_is_trailing_return_arrow(p, i);
             if (!ok_prev) return {};
         }

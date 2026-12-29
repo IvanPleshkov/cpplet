@@ -312,6 +312,8 @@ public:
                 const Node* after = peek(p, i, 4);
                 right_ok = is_punct(after, PunctuatorId::Semicolon)
                     || is_punct(after, PunctuatorId::Comma);
+            } else {
+                right_ok = late_template_id_starts_declaration(p, i, amp->punct_id);   // `B<N - 1>& r{b};`
             }
         } else if (term && term->kind == NodeKind::ParenExpr) {
             // `typename B<N - 1>::T& f(T& t);`: `func-param-rescue` makes the list of `(T & t)`.

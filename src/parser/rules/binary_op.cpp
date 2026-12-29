@@ -147,6 +147,14 @@ public:
         // binds tighter than any operator.
         if (is_punct(peek(p, i, 3), PunctuatorId::Dot)
             || is_punct(peek(p, i, 3), PunctuatorId::Arrow)) return {};
+        // `B<N - 1>::v * a[1] * f(2)`: subscript-expr and func-call have waited for that list, and bind tighter, too.
+        if (const Node* const group = peek(p, i, 3); r->kind == NodeKind::NameRef && names_with_template_id(l) && group
+            && ((group->kind == NodeKind::BracketGroup && !group->children.empty())
+                || group->kind == NodeKind::ParenGroup || group->kind == NodeKind::ParenExpr)) return {};
+        // `B<N - 1>::v * f(2) * k`: nor is the `(2)` the left operand, before func-call has seen it.
+        if (l->kind == NodeKind::ParenExpr && !is_assign_punct(o->punct_id) && i > 0)
+            if (const Node* const callee = peek(p, i, -1); callee && callee->kind == NodeKind::NameRef
+                && names_with_template_id(peek(p, i, -3))) return {};
         // `template<size_t N = sizeof(T)>`: a parameter and its default.
         // `B<1 | 2> a[2], *p = a;`: a declarator and its initializer.
         if (is_assign_punct(o->punct_id)

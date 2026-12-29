@@ -1,0 +1,71 @@
+// `Up<T, M - 1>** pp = &p;`, `if (typename Up<T, M - 1>::type* p = q)`, `operator typename Up<T, M - 1>::type*()`: the
+// argument `M - 1` is read after the rest of the declaration.
+template <class T, int M> struct Up { using type = T; T v; };
+struct N { int v; N* next; };
+template <class T, int M> struct Holder {
+    T* p;
+    typename Up<T, M - 1>::type* q = p;
+    typename Up<T, M - 1>::type** qq = &q;
+    operator typename Up<T, M - 1>::type*() const { return p; }
+    operator typename Up<T, M - 1>::type&() const { return *p; }
+};
+template <int M> struct Plain { Up<int, M - 1>* p; operator Up<int, M - 1>*() const { return p; } };
+template <class T, int M> int chain(T* q) {
+    int s = 0;
+    while (typename Up<T, M - 1>::type* p = q) { s += p->v; q = q->next; }
+    return s;
+}
+template <class T, int M> int heads(T* q) {
+    int s = 0;
+    if (typename Up<T, M - 1>::type* p = q) s += p->v;
+    if (int k = 10; typename Up<T, M - 1>::type* p = q) s += p->v + k;
+    for (typename Up<T, M - 1>::type* p = q; p; p = p->next) s += p->v * 100;
+    T both[2] = {{1, nullptr}, {2, nullptr}};
+    for (typename Up<T, M - 1>::type& r : both) r.v += 1;
+    for (const typename Up<T, M - 1>::type& r : both) s += r.v * 1000;
+    return s;
+}
+template <int M> int plain(Up<int, 2>* q) {
+    Up<int, M - 1>* p = q;
+    Up<int, M - 1>** pp = &p;
+    Up<int, M - 1>* const* const cc = pp;
+    int s = (*pp)->v + (**cc).v;
+    if (Up<int, M - 1>* r = q) s += r->v;
+    if (int k = 1; Up<int, M - 1>* r = q) s += r->v + k;
+    return s;
+}
+template <class T, int M> int stars(T* q) {
+    typename Up<T, M - 1>::type* p = q;
+    typename Up<T, M - 1>::type** pp = &p;
+    typename Up<T, M - 1>::type*& r = p;
+    const typename Up<T, M - 1>::type* const* c = pp;
+    typename Up<T, M - 1>::type *a = q, **b = &a;
+    return **pp + *r + **c + **b;
+}
+template <class T, int M> typename Up<T, M - 1>::type** through(typename Up<T, M - 1>::type** q) { return q; }
+template <class T, int M> int values(T q) {
+    if (typename Up<T, M - 1>::type(q)) ++q;
+    while (typename Up<T, M - 1>::type{q} * 2 > 4) --q;
+    return q * typename Up<T, M - 1>::type{3};
+}
+int main() {
+    N a{4, nullptr};
+    N b{3, &a};
+    if (chain<N, 2>(&b) != 7) return 50;
+    if (heads<N, 2>(&b) != 5716) return 51;
+    Up<int, 2> u{5};
+    if (plain<3>(&u) != 21) return 52;
+    int k = 4;
+    if (stars<int, 2>(&k) != 16) return 53;
+    int* p = &k;
+    if (**through<int, 2>(&p) != 4) return 54;
+    if (values<int, 2>(6) != 6) return 55;
+    Holder<int, 2> h{&k};
+    int* q = h;
+    int& r = h;
+    if (*q != 4 || &r != &k || **h.qq != 4) return 56;
+    Plain<3> l{&u};
+    Up<int, 2>* back = l;
+    if (back->v != 5) return 57;
+    return 42;
+}

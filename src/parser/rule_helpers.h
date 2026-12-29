@@ -4010,13 +4010,30 @@ inline bool abstract_ptr_operator_follows(const Node& p, std::size_t i) {
         || is_punct(n, PunctuatorId::RightShift);
 }
 
+// Does a slot of the head of `if`, `while`, `switch` or `for` that may hold a declaration begin at `i` of `p`: the
+// first one, or the condition behind an init-statement?
+inline bool begins_declaring_slot(const Node& p, std::size_t i) {
+    if (p.kind != NodeKind::ParenGroup) return false;
+    const Node* const before = peek_prev_alive(p, i);
+    if (!before) return p.keyword_id != KeywordId::Invalid || is_statement_header(p);
+    return p.keyword_id != KeywordId::Invalid && (is_punct(before, PunctuatorId::Semicolon) || is_stmt_kind(before->kind));
+}
+
+// The number of children from the ptr-operator at `off` behind `i` up to the one behind the last of them, `* const *&`.
+inline long behind_ptr_operators(const Node& p, std::size_t i, long off) {
+    for (;; ++off) {
+        const Node* const n = peek(p, i, off);
+        if (!is_punct(n, PunctuatorId::Star) && !is_punct(n, PunctuatorId::Amp) && !is_punct(n, PunctuatorId::LogicalAnd)
+            && !is_kw(n, KeywordId::Const) && !is_kw(n, KeywordId::Volatile)) return off;
+    }
+}
+
 // `for (B<1 | 2>& e : c)` — does the template-id at `i`, folded only in the
 // main fixpoint, start a range-for's declaration? At the start of a group
 // only that declaration reaches a `:` without a `?`.
 inline bool declares_range_variable(const Node& p, std::size_t i) {
-    const Node* t = peek(p, i);
     const Node* name = peek(p, i, 2);
-    return t && t->kind == NodeKind::TemplateId && p.kind == NodeKind::ParenGroup
+    return names_with_template_id(peek(p, i)) && p.kind == NodeKind::ParenGroup
         && !peek_prev_alive(p, i) && name && name->kind == NodeKind::NameRef
         && is_punct(peek(p, i, 3), PunctuatorId::Colon);
 }

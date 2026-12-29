@@ -77,7 +77,7 @@ public:
         if (i > 0 && is_punct(peek(p, i, -1), PunctuatorId::ScopeResolution)) return {};
         // The list of a template-id that is not folded yet (angle_roles.h):
         // `vt<1 | 2> * n`, `B<1 | 2>& r`.
-        if (follows_operand_with_raw_list(p, i)) return {};
+        if (follows_operand_with_raw_list(p, i) || follows_ptr_operator_of_late_type(p, i)) return {};
         // `B<1 | 2>* p;`, `B<N + 1>& f();`: the argument is still
         // unfolded, so the type in front is not there yet (#3242).
         if (i > 0 && is_punct(peek(p, i, -1), PunctuatorId::Greater)) {

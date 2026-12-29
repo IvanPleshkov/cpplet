@@ -1,0 +1,54 @@
+// `Up<int, 3 - 1>* p;`, `Up<int, 3 - 1>* q[2]{&a, &b};` declare, `Up<int, 3 - 1>::n * a[1] * f(2)` multiplies: the
+// argument `3 - 1` is read after the rest of the statement.
+template <class T, int M> struct Up { static constexpr int n = M; using type = T; T v; };
+template <class T, int M> constexpr T vt = M;
+struct K { int v; };
+constexpr int operator*(int a, K k) { return a * k.v; }
+int f(int k) { return k + 1; }
+int numbers[3] = {1, 2, 3};
+int twice = Up<int, 3 - 1>::n * numbers[1];
+Up<int, 3 - 1> a{4};
+Up<int, 3 - 1>* p{&a};
+Up<int, 3 - 1>& r{a};
+Up<int, 3 - 1>* q[2]{&a, &r};
+Up<int, 3 - 1>* z;
+struct S {
+    int b[2] = {Up<int, 3 - 1>::n * numbers[2], 1};
+    int c = Up<int, 3 - 1>::n * numbers[1];
+    Up<int, 3 - 1> own{7};
+    Up<int, 3 - 1>* to{&own};
+    Up<int, 3 - 1>* both[2]{&a, &own};
+};
+template <int M> int locals() {
+    Up<int, M - 1> b{4}, c{5};
+    Up<int, M - 1>* p;
+    p = &b;
+    Up<int, M - 1>* at(&c);
+    Up<int, M - 1>* in{&c};
+    Up<int, M - 1>& ref{c};
+    Up<int, M - 1>* two[2];
+    two[0] = two[1] = p;
+    Up<int, M - 1>* list[2] = {&b, &c};
+    Up<int, M - 1> *x, *y;
+    x = y = in;
+    auto g = [&] { Up<int, M - 1>* p; p = &b; return p; };
+    return p->v + at->v + in->v + ref.v + two[1]->v + list[1]->v + x->v + y->v + g()->v;
+}
+template <int M> int products(int k) {
+    int s = Up<int, M - 1>::n * numbers[1] * numbers[2] + Up<int, M - 1>::n * f(2) * k;
+    for (int i = 0; i < Up<int, M - 1>::n * numbers[1]; i += Up<int, M - 1>::n * numbers[0]) s += i;
+    if (int one = 1; Up<int, M - 1>::n * numbers[1] == 4) s += one;
+    if (Up<int, M - 1>::n * K{2} > 3) s += 1;
+    return s + Up<int, M - 1>::n * K{k};
+}
+int main() {
+    if (twice != 4 || p->v != 4 || &r != &a || q[1] != &a || z) return 50;
+    S s;
+    if (s.b[0] != 6 || s.c != 4 || s.to->v != 7 || s.both[1]->v != 7) return 51;
+    if (locals<3>() != 42) return 52;
+    if (products<3>(3) != 40) return 53;
+    int k = 4;
+    vt<int, 3 - 1> * k;   // a variable template: a product to no effect
+    if (vt<int, 3 - 1> * k + vt<int, 3 - 1> * K{2} != 12) return 54;
+    return 42;
+}

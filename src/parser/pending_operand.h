@@ -4,6 +4,7 @@
 // list still is.
 #pragma once
 
+#include "parser/angle_disambig.h"
 #include "parser/rule_helpers.h"
 
 #include <algorithm>
@@ -136,19 +137,46 @@ inline bool late_template_id_starts_declaration(const Node& p, std::size_t i, Pu
         || p.kind == NodeKind::ClassBody) {
         return true;
     }
-    // In a `for` / `if` / `switch` header only the init-statement
-    // declares; the condition and the increment follow a `;` too.
-    if (p.kind == NodeKind::ParenGroup
-        && (!is_statement_header(p) || peek_prev_alive(p, i))) {
-        return false;
+    // The increment of a `for` follows a `;` too, but assigns to no product either.
+    if (p.kind != NodeKind::Block && !begins_declaring_slot(p, i)) return false;
+    const long name = behind_ptr_operators(p, i, 2);   // `B<1 | 2>** pp = &p;`
+    const Node* const declared = peek(p, i, name);
+    if (!is_punct(peek(p, i, 1), op) || !declared || declared->kind != NodeKind::NameRef) return false;
+    long behind = name + 1;
+    while (peek(p, i, behind) && peek(p, i, behind)->kind == NodeKind::BracketGroup) ++behind;   // `B<1 | 2>* p[2] = {…};`
+    if (is_punct(peek(p, i, behind), PunctuatorId::Assign)) return true;
+    // `B<1 | 2>* p;`, `B<1 | 2>& r{b};`: a class template by its declaration, no variable template. The value of a
+    // member, `B<1 | 2>::v * k;`, may be multiplied, though to no effect.
+    const Node& type = *p.children[i];
+    if (p.kind != NodeKind::Block || type.kind != NodeKind::TemplateId || is_variable_template_id(&type)) return false;
+    const Node* const next = peek(p, i, behind);
+    return is_punct(next, PunctuatorId::Semicolon) || is_punct(next, PunctuatorId::Comma)
+        || (next && behind == name + 1 && (next->kind == NodeKind::Block || next->kind == NodeKind::InitList
+                                           || next->kind == NodeKind::ParenGroup || next->kind == NodeKind::ParenExpr));
+}
+
+// Is the ptr-operator at `i` the second one, or a later one, of a declarator whose type is still to be composed, as in
+// `B<N - 1>::T** pp = &p;`, or may it be, because the list `<N - 1>` waits?
+inline bool follows_ptr_operator_of_late_type(const Node& p, std::size_t i) {
+    std::size_t at = i;
+    std::size_t first = i;
+    for (;;) {
+        at = index_alive_offset(p, at, -1);
+        if (at == static_cast<std::size_t>(-1)) return false;
+        const Node* const n = p.children[at].get();
+        if (is_punct(n, PunctuatorId::Star) || is_punct(n, PunctuatorId::Amp) || is_punct(n, PunctuatorId::LogicalAnd))
+            first = at;
+        else if (!is_kw(n, KeywordId::Const) && !is_kw(n, KeywordId::Volatile))
+            break;
     }
-    if (p.kind != NodeKind::Block && p.kind != NodeKind::ParenGroup) {
-        return false;
+    if (first == i) return false;
+    const Node& type = *p.children[at];
+    if (is_punct(&type, PunctuatorId::Greater)) {
+        const angle::Enclosing open = angle::find_enclosing_angle(p, at, angle::kBackFuncCallDeclarator);
+        return closes_list(&type) || (open.found && angle::proven_argument_list(p, open.lt_idx));
     }
-    const Node* name = peek(p, i, 2);
-    return is_punct(peek(p, i, 1), op)
-        && name && name->kind == NodeKind::NameRef
-        && is_punct(peek(p, i, 3), PunctuatorId::Assign);
+    return closes_list(&type) || (type.kind == NodeKind::NameRef && operand_waits_for_list(p, at))
+        || late_template_id_starts_declaration(p, at, p.children[first]->punct_id);
 }
 
 // Is `i` the name that `B<N - 1>::T* f(T& t);` declares, whose type is still to be composed?

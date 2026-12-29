@@ -1,5 +1,6 @@
 #include "parser/rules/all.h"
 #include "parser/angle_disambig.h"
+#include "parser/pending_operand.h"
 #include "parser/rule_helpers.h"
 
 using namespace rules;
@@ -249,6 +250,10 @@ public:
             // preference: `x * T{3}` as a discarded expression
             // statement loses, the ubiquitous pointer-decl wins — but not
             // where no declaration begins: `V q = x * T{3};`.
+            // `B<N - 1>* p{&b};`, `B<N - 1>& r{b};`: a declarator as soon as the type is there.
+            if (!ok_prev && type_node->kind == NodeKind::NameRef
+                && (is_punct(prev, PunctuatorId::Star) || is_punct(prev, PunctuatorId::Amp) || is_punct(prev, PunctuatorId::LogicalAnd))
+                && (operand_waits_for_list(p, i) || declared_with_late_template_id(p, i))) return {};
             if (!ok_prev && is_punct(prev, PunctuatorId::Star)) {
                 const Node* before_star = peek(p, i, -2);
                 if (before_star && is_type_kind(before_star->kind) && !multiplies_after_an_operand(p, index_alive_offset(p, i, -2))) {
