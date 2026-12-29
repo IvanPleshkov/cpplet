@@ -407,7 +407,7 @@ const Node* specialised_base(const Declaration* cls, const Declaration* tmpl, in
 // `B` in a class derived from `B<int>` is the injected-class-name of that
 // base ([temp.local]/1, [class.member.lookup]): the type `B<int>`, not a
 // template to deduce. Replaces the name in a type position of `n`.
-void replace_injected_base_name(Node& n, const Scope* scope) {
+void replace_injected_base_name(SymbolTable& st, Node& n, const Scope* scope) {
     switch (n.kind) {
         case NodeKind::CallExpr: case NodeKind::NewExpr: case NodeKind::CastExpr:
         case NodeKind::VarDecl: case NodeKind::ParamDecl: case NodeKind::FuncDecl:
@@ -418,6 +418,23 @@ void replace_injected_base_name(Node& n, const Scope* scope) {
         default: return;
     }
     Node* name = n.children.empty() ? nullptr : n.children[0].get();
+    const auto put = [&](const Node& base) {
+        NodePtr type = deep_copy(base);
+        type->start_loc = name->start_loc;
+        type->end_loc = name->end_loc;
+        n.children[0] = std::move(type);
+    };
+    if (name && name->kind == NodeKind::QualifiedName && name->children.size() > 1 && name->children.back()
+        && name->children.back()->kind == NodeKind::NameRef) {   // `static_cast<const D::B&>(d)`
+        const Node* const of = name->children[name->children.size() - 2].get();
+        const Declaration* const tmpl = resolved_class_template_primary(*name);
+        const Declaration* const cls = !of || !tmpl ? nullptr
+            : of->kind == NodeKind::NameRef         ? of->resolved_decl
+            : of->kind == NodeKind::TemplateId ? class_instance_for_type(*of, st, scope, st.instance_registry()) : nullptr;
+        if (cls && cls->kind == DeclKind::Type && cls->introduced_scope && tmpl && tmpl != cls)
+            if (const Node* const base = specialised_base(cls, tmpl, 0)) put(*base);
+        return;
+    }
     if (!name || name->kind != NodeKind::NameRef || name->is_global_qualified || !name->resolved_decl
         || name->resolved_decl->kind != DeclKind::Type) return;
     const Declaration* tmpl = resolved_class_template_primary(*name);
@@ -427,10 +444,7 @@ void replace_injected_base_name(Node& n, const Scope* scope) {
         if (s->kind != ScopeKind::Class) continue;
         const Node* base = specialised_base(s->owning_decl, tmpl, 0);
         if (!base) continue;
-        NodePtr type = deep_copy(*base);
-        type->start_loc = name->start_loc;
-        type->end_loc = name->end_loc;
-        n.children[0] = std::move(type);
+        put(*base);
         return;
     }
 }
@@ -1946,7 +1960,7 @@ void apply_functional_cast(SymbolTable& st, Node& call, const Scope* scope) {
 void walk(SymbolTable& st, Node& n, const Scope* scope) {
     const Scope* here = scope;
     if (auto* s = st.scope_for(&n)) here = s;
-    replace_injected_base_name(n, here);
+    replace_injected_base_name(st, n, here);
     for (auto& c : n.children) {
         if (c) walk(st, *c, here);
     }

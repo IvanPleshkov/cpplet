@@ -1,0 +1,21 @@
+// `const J::variant& v = j;` and `static_cast<J::variant&>(j)` for `struct J : std::variant<…>` ([temp.local]/1).
+#include <cstddef>
+#include <string>
+#include <variant>
+
+struct J : std::variant<std::nullptr_t, int, std::string> {
+    using variant::variant;
+    const variant& base() const { return *this; }
+    int kind() const { return std::visit([](const auto& x) { return static_cast<int>(sizeof(x)); }, base()); }
+};
+
+int main() {
+    J j = 4;
+    const J::variant& v = j;
+    if (std::get<int>(v) != 4) return 50;
+    j = std::string("abc");
+    if (std::get<2>(static_cast<const J::variant&>(j)).size() != 3) return 51;
+    if (std::visit([](auto&&) { return 1; }, static_cast<J::variant&>(j)) != 1) return 52;
+    if (j.kind() != static_cast<int>(sizeof(std::string))) return 53;
+    return 42;
+}

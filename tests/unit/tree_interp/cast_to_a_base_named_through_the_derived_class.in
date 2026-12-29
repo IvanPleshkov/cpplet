@@ -1,0 +1,47 @@
+// [temp.local]/1, [class.qual]: `D::B` for `struct D : B<int>` is the class `B<int>`, as the target of a cast and as the
+// type of a parameter, too.
+template <class T> struct B { T v; T get() const { return v; } static int size() { return sizeof(T); } };
+namespace n { template <class T> struct V { T t; }; }
+template <class T> int of_b(const B<T>& b) { return b.v; }
+template <class T> int of_v(const n::V<T>& v) { return v.t; }
+template <class A, class C> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+struct D : B<int> { int k = 1; };
+struct E : D {};
+struct Two : n::V<char>, B<long> {};
+int by_value(Two::V v) { return v.t; }
+Two::V made() { return {3}; }
+struct Uses : B<int> {
+    using B::get;
+    using B::B;
+    int f() { return static_cast<B&>(*this).v + B::get() + this->B::get(); }
+};
+template <class T> struct Derived : B<T> {};
+template <class T> int through(const T& t) {
+    const typename T::B& b = t;
+    return of_b(b) + of_b(static_cast<const typename T::B&>(t));
+}
+int main() {
+    D d{{4}};
+    if (of_b(static_cast<const D::B&>(d)) != 4) return 50;
+    E e;
+    e.v = 4;
+    const D::B& r = e;
+    E::B* p = &e;
+    D::B c = e;
+    c.v = 5;
+    if (of_b(r) + of_b(static_cast<const E::B&>(e)) + p->v + of_b(c) != 17) return 51;
+    if (D::B::size() != sizeof(int) || !same<D::B, B<int>>) return 52;
+    Two t;
+    t.t = 4;
+    t.v = 5;
+    if (of_v(static_cast<Two::V&>(t)) != 4 || of_b((Two::B&)t) != 5) return 53;
+    if (by_value(t) != 4 || by_value(made()) != 3) return 54;
+    Uses u;
+    u.v = 3;
+    if (u.f() != 9 || u.B::get() != 3) return 55;
+    Derived<int> i;
+    i.v = 3;
+    if (through(i) != 6 || of_b(static_cast<Derived<int>::B&>(i)) != 3) return 56;
+    return 42;
+}
