@@ -1824,7 +1824,11 @@ private:
     // so a read before a store traps: P2795's erroneous value, or the
     // `[[indeterminate]]` one). Every entry of the declaration begins a
     // new object (a loop body's), so the bytes are cleared again.
+    // (The byte of an empty class is padding, and as a member with
+    // `[[no_unique_address]]` it is the first byte of another member, which
+    // may have its value by now: see `store_object`.)
     void mark_indeterminate(const Place& pl) {
+        if (is_empty_class(pl.btype())) return;
         const std::uint64_t s = static_cast<std::uint64_t>(
             type_byte_size(module_->target, pl.btype()));
         gmem().uninit(pl.gaddr(), s, boom_fail());
@@ -2511,6 +2515,7 @@ private:
     // initialisers. `value_init`: zero first ([dcl.init]/9).
     void default_init_bytes(GuestAddr g, TypePtr t, NsdmiMode mode,
                             bool value_init) {
+        if (is_empty_class(t)) return;
         const std::uint64_t n =
             static_cast<std::uint64_t>(type_byte_size(module_->target, t));
         if (value_init) gmem().zero(t, g, boom_fail());

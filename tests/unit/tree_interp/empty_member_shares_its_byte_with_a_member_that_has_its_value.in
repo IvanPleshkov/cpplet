@@ -1,0 +1,19 @@
+// A member of an empty class with [[no_unique_address]] lies on the first byte of another member. Its constructor call must not take
+// the value of that member away, which an aggregate in its place has stored already.
+struct empty { constexpr empty() noexcept = default; template<class... A> constexpr empty(A&&...) noexcept {} };
+template<class A, class B> struct two {
+    [[no_unique_address]] A a; [[no_unique_address]] B b;
+    template<class C, class D> constexpr operator two<C, D>() && { return {static_cast<A&&>(a), static_cast<B&&>(b)}; }
+};
+two<int, int> h() { return {3, 4}; }
+two<int, empty> k() { return h(); }
+two<int, empty> f() { return {3, 4}; }
+int main() {
+    if (f().a != 3) return 50;
+    two<int, empty> x = {5, 6};
+    if (x.a != 5) return 51;
+    auto r = k();
+    if (r.a != 3) return 52;
+    const auto [m, n] = k();
+    return m == 3 ? 42 : 53;
+}
