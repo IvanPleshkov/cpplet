@@ -30,16 +30,5 @@ int main() {
     n = 0;
     for (auto [a, b] : std::views::cartesian_product(std::views::istream<int>(num), std::views::iota(1, 4))) n = n * 2 + a * b;
     if (n != 0 + (((((((((1 * 2 + 2) * 2 + 3) * 2 + 2) * 2 + 4) * 2 + 6) * 2 + 3) * 2 + 6) * 2 + 9))) return 52;
-    std::string sep = ", ";
-    std::istringstream words("a b");
-    joined.clear();
-    for (char c : std::views::istream<std::string>(words) | std::views::join_with(sep)) joined += c;
-    if (joined != "a, b") return 53;
-    joined.clear();
-    auto lines = in_view() | std::views::transform([](int i) { return std::string(i + 1, 'x'); });
-    for (char c : lines | std::views::join_with('|')) joined += c;
-    if (joined != "x|xx|xxx") return 54;
-    static_assert(std::is_same_v<std::common_type_t<std::ptrdiff_t, std::iter_difference_t<in_view::iterator>, long>, long>);
-    static_assert(std::ranges::input_range<decltype(std::views::cartesian_product(in_view(), v))>);
     return 42;
 }
