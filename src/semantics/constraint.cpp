@@ -1427,6 +1427,38 @@ Scope* synthesise_req_param_scope(const Node& re,
     return synth;
 }
 
+// `v(t)` that is resolved names the `operator()`, and a copy of it only the name `v`, which is found where the template is
+// written: a variable of the type `F`. So the object is declared beside the parameters.
+void declare_called_objects(const Node& n, const Node& re, const Scope* outer, SymbolTable& st, Scope*& synth) {
+    const Node* const callee = n.kind == NodeKind::CallExpr && !n.children.empty() ? n.children[0].get() : nullptr;
+    const Declaration* const op = callee && callee->kind == NodeKind::NameRef ? callee->resolved_decl : nullptr;
+    const Scope* const members = op && op->kind == DeclKind::Function && op->name == "operator()" && callee->text != op->name
+        ? op->owning_scope : nullptr;
+    if (members && members->kind == ScopeKind::Class && members->owning_decl
+        && !(synth && synth->find_direct(callee->text))) {
+        if (!synth) synth = st.make_scope(ScopeKind::Function, const_cast<Scope*>(outer), &re);
+        auto type = std::make_unique<Node>();
+        type->kind = NodeKind::NameRef;
+        type->text = members->owning_decl->name;
+        type->start_loc = callee->start_loc;
+        type->end_loc = callee->end_loc;
+        type->resolved_decl = members->owning_decl;
+        if (op->is_const_method) {
+            auto constant = std::make_unique<Node>();
+            constant->kind = NodeKind::QualifiedType;
+            constant->keyword_id = KeywordId::Const;
+            constant->start_loc = callee->start_loc;
+            constant->end_loc = callee->end_loc;
+            constant->children.push_back(std::move(type));
+            type = std::move(constant);
+        }
+        Declaration* const object = st.make_declaration(callee->text, DeclKind::Variable, synth, callee);
+        object->synthesized_type = std::move(type);
+    }
+    for (const NodePtr& c : n.children)
+        if (c) declare_called_objects(*c, re, outer, st, synth);
+}
+
 bool requires_parameter_provably_ill_formed(const Node& re, const SubstitutionMap& mapping,
                                             const SubstitutionPackMap& pack_mapping,
                                             SymbolTable& st, const Scope* scope) {
@@ -2271,7 +2303,9 @@ ConstraintResult eval_requires_expr(const Node& re,
     // their substituted types. `infer_type` runs against this scope
     // when evaluating compound-requirement result-type checks. Null
     // when the requires-expr has no parameter list.
-    Scope* inner_scope = one_parameter_scope(synthesise_req_param_scope(re, mapping, pack_mapping, st, scope), st);
+    Scope* parameters = synthesise_req_param_scope(re, mapping, pack_mapping, st, scope);
+    declare_called_objects(body, re, scope, st, parameters);
+    Scope* inner_scope = one_parameter_scope(parameters, st);
     const Scope* eval_scope = inner_scope ? inner_scope : scope;
     // [expr.prim.req.general]/2: what the requirements name are unevaluated operands.
     const UnevaluatedOperandScope unevaluated(eval_scope);

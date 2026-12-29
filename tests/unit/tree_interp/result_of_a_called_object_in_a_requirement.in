@@ -1,0 +1,60 @@
+// `{ v() } -> same_as<int>` in the `if constexpr` of a function template was met whatever `v()` returns: the call that is
+// resolved names the `operator()`, and the object was looked up where the template is written, a variable of the type `F`.
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <class A, class B> concept Same = same<A, B>;
+
+struct Char { char operator()() const { return 'c'; } };
+struct Int { int operator()() const { return 1; } };
+struct Both { int operator()() { return 1; } char operator()() const { return 'c'; } };
+template <class T> struct Box { T value; T operator()() const { return value; } };
+struct Visit { void operator()(int&) const {} };
+
+template <class F> int plain(F v) {
+    if constexpr (requires { { v() } -> Same<int>; }) return 1;
+    else return 7;
+}
+template <class F> int constant(const F v) {
+    if constexpr (requires { { v() } -> Same<int>; }) return 1;
+    else return 7;
+}
+template <class F> int reference(F&& v) {
+    if constexpr (requires { { v() } -> Same<int>; }) return 1;
+    else return 7;
+}
+template <class F, class G> int two(F v, G w) {
+    if constexpr (requires { { v() } -> Same<int>; { w() } -> Same<char>; }) return 1;
+    else return 7;
+}
+template <class T, class F> int with_parameter(F v) {
+    if constexpr (requires(T& t) { { v(t) } -> Same<int>; }) return 1;
+    else return 7;
+}
+template <class T> struct Walk {
+    template <class F> int go(T* n, F&& visit) {
+        if constexpr (requires(T& t) { { visit(t) } -> Same<int>; }) return visit(*n);
+        else { visit(*n); return 7; }
+    }
+};
+
+int main() {
+    if (plain(Char()) != 7) return 50;
+    if (plain(Int()) != 1) return 51;
+    if (plain([] { return 'c'; }) != 7) return 52;
+    if (plain([] { return 1; }) != 1) return 53;
+    if (plain(Both()) != 1) return 54;
+    if (constant(Both()) != 7) return 55;
+    if (plain(Box<char>{'c'}) != 7) return 56;
+    if (plain(Box<int>{1}) != 1) return 57;
+    if (reference(Char()) != 7) return 58;
+    if (reference(Int()) != 1) return 59;
+    if (two(Int(), Char()) != 1) return 60;
+    if (two(Int(), Int()) != 7) return 61;
+    if (with_parameter<int>(Visit()) != 7) return 62;
+    if (with_parameter<int>([](int&) -> void {}) != 7) return 63;
+    if (with_parameter<int>([](int& x) { return x; }) != 1) return 64;
+    int n = 5;
+    if (Walk<int>().go(&n, [](int& x) { ++x; }) != 7 || n != 6) return 65;
+    if (Walk<int>().go(&n, [](int& x) { return x + 2; }) != 8) return 66;
+    return 42;
+}
