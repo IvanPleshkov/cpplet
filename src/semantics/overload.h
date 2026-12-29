@@ -958,6 +958,8 @@ struct CallOperatorPick {
         Undecided,  // the class (or a fact the ranking read) waits
     };
     Kind kind = None;
+    // None: for want of access, which a member or a friend may have.
+    bool barred = false;
     // Winner only. The parameter types the conversions go to, the
     // deduced template arguments substituted, a pack's one entry per
     // element; null where the parameter is an ellipsis or could not be
@@ -981,7 +983,7 @@ struct CallOperatorPick {
         bool nothrow = false;
         // A conversion function template: `type` is its pattern.
         bool is_template = false;
-        const Declaration* function = nullptr;
+        const Declaration* function = nullptr;   // of a closure, its `operator()`
     };
     std::vector<Conversion> conversions;
 };
@@ -1030,7 +1032,7 @@ std::optional<MovingTemplate> moving_template(const Declaration* cls, bool assig
 // better than a viable `operator()`). Null: another call, none is best, or not known.
 const Declaration* conversion_for_object_call(const Node& object, const Node& args, SymbolTable& st,
                                               const Scope* scope, const InstanceRegistry* registry);
-// The expression `object.f()` of the conversion function `f`.
+// The expression `object.f()` of the conversion function `f`; for the `operator()` of a closure `object.operator()`.
 NodePtr call_of_conversion_function(NodePtr object, const Declaration& f);
 
 // `declval<T>()` as an expression of type and value category `type`

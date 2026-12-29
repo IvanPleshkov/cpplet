@@ -1244,7 +1244,7 @@ private:
         if (pick.kind == CallOperatorPick::Winner)
             for (std::size_t i = 0; i < given.size() && i < pick.params.size(); ++i)
                 if (pick.params[i] && parameter_refuses(*pick.params[i], scope_, *e.children[1]->children[i])) return true;
-        return (pick.kind == CallOperatorPick::NoOperator || (pick.kind == CallOperatorPick::None && !in_class()))
+        return (pick.kind == CallOperatorPick::NoOperator || (pick.kind == CallOperatorPick::None && (!pick.barred || !in_class())))
             && operators_read(*object.view.named)
             && std::all_of(pick.conversions.begin(), pick.conversions.end(), [&](const auto& c) {
                    if (c.is_template) return true;   // no surrogate ([over.call.object]/2)

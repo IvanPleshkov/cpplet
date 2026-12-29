@@ -2321,6 +2321,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 && (names_requires_parameter(*expr.children[0])
                     || expr.children[0]->kind == NodeKind::CallExpr
                     || expr.children[0]->kind == NodeKind::ParenExpr
+                    || expr.children[0]->kind == NodeKind::NamedCast
                     || expr.children[0]->kind == NodeKind::SubscriptExpr
                     || expr.children[0]->kind == NodeKind::UnaryOp)) {
                 const Node& obj = *expr.children[0];
@@ -2342,7 +2343,11 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 member_call.end_loc = expr.end_loc;
                 member_call.children.push_back(std::move(access));
                 member_call.children.push_back(deep_copy(*expr.children[1]));
-                if (NodePtr ret = infer_type(member_call, st, scope, registry)) {
+                // (The `auto` of a lambda whose return type is not deduced yet is no type of the call of a cast,
+                // which the traits ask for: `__is_invocable_r(int, G, int)`.)
+                const auto known = [&](const NodePtr& t) {
+                    return t && !(obj.kind == NodeKind::NamedCast && ast_helpers::is_auto_builtin(*t)); };
+                if (NodePtr ret = infer_type(member_call, st, scope, registry); known(ret)) {
                     return ret;
                 }
                 // #3116 — a LONE member template `operator()`
@@ -2362,7 +2367,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                     t_operator_member_call = member_call.children[1].get();
                     NodePtr ret = infer_type(member_call, st, scope, registry);
                     t_operator_member_call = saved_op_call;
-                    if (ret) return ret;
+                    if (known(ret)) return ret;
                 }
             }
             // Built-in subscript: `arr[i]` / `ptr[i]` yields the

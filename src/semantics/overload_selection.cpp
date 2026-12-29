@@ -1477,7 +1477,9 @@ OperatorChoice choose_operator(const Node& e, SymbolTable& st, const Scope* scop
             t.kind == NodeKind::ReferenceType && !t.children.empty() ? *t.children[0] : t, st, scope);
         shapes.push_back(shape ? *shape : TypeShape{});
         user_type |= shape && shape->levels.size() == 1 && shape->named;
-        reaches_built_in = reaches_built_in && !type_reaches_no_builtin_operator(st, t, scope, takes_null);
+        // The arguments of a call are for the function that the object converts to ([over.call.object]/2).
+        if (use.name != "operator()" || a == use.operands.front())
+            reaches_built_in = reaches_built_in && !type_reaches_no_builtin_operator(st, t, scope, takes_null);
     }
     if (!user_type) return unknown;   // [over.match.oper]/1
     std::vector<CallCandidate> candidates;
@@ -1618,7 +1620,10 @@ CallOperatorPick pick_call_operator_of_type(
         }
         // [class.access.base]/5: the member named in `cls` is accessible
         // only along a public path.
-        if (!accessible) return out;
+        if (!accessible) {
+            out.barred = true;
+            return out;
+        }
     }
     std::size_t explicit_objects = 0;
     for (const Declaration* d : ops) {
@@ -1671,6 +1676,12 @@ CallOperatorPick pick_call_operator_of_type(
                                                nothrow && !undecided, d->is_template, d});
                 }
             }
+            // A closure converts to a pointer to a function with the parameters of its `operator()`.
+            const Declaration* const own =
+                verdict_is_closure_class(todo[i]) ? closure_call_operator(*todo[i]) : nullptr;
+            if (own && std::find(ops.begin(), ops.end(), own) == ops.end())
+                if (NodePtr pointer = closure_pointer_type(*named_class(*todo[i], core), core, st, scope, registry))
+                    out.conversions.push_back({std::move(pointer), true, false, own});
             const auto bases = concrete_member_bases(todo[i], st, registry);
             const auto facts = semantics::base_specifier_facts(todo[i]);
             for (std::size_t k = 0; k < bases.size(); ++k) {
@@ -1710,9 +1721,10 @@ CallOperatorPick pick_call_operator_of_type(
     const Scope* home = winner->owning_scope;
     while (home && home->kind != ScopeKind::Class) home = home->parent;
     const bool republished = !home || home->owning_decl != found[0].cls;
-    if (decl_is_deleted(winner)
-        || (!republished && (winner->access == Declaration::Access::Private
-                             || winner->access == Declaration::Access::Protected))) {
+    const bool deleted = decl_is_deleted(winner);
+    if (deleted || (!republished && (winner->access == Declaration::Access::Private
+                                     || winner->access == Declaration::Access::Protected))) {
+        out.barred = !deleted;
         return out;
     }
     // The picker ranks the object parameter between viable candidates;
@@ -1916,6 +1928,25 @@ NodePtr call_of_conversion_function(NodePtr object, const Declaration& f) {
         n->end_loc = end;
         return n;
     };
+    // The function that a closure converts to does what its `operator()` does. A class derived from the
+    // closure can have an `operator()` of its own, so the closure itself is called: a copy of it for a
+    // `mutable` one, which a constant object converts to a function as well.
+    if (const Declaration* const closure =
+            f.name == "operator()" && f.owning_scope ? f.owning_scope->owning_decl : nullptr) {
+        NodePtr to = add_cv_wrappers(named_class(*closure, *object), f.is_const_method ? kCvConst : 0u);
+        if (f.is_const_method) {
+            auto reference = at(NodeKind::ReferenceType);
+            reference->punct_id = PunctuatorId::Amp;
+            reference->children.push_back(std::move(to));
+            to = std::move(reference);
+        }
+        auto cast = at(NodeKind::NamedCast);
+        cast->keyword_id = KeywordId::StaticCast;
+        cast->tu_order = object->tu_order;
+        cast->children.push_back(std::move(to));
+        cast->children.push_back(std::move(object));
+        return cast;
+    }
     auto name = at(NodeKind::NameRef);
     name->text = f.name;
     name->resolved_decl = &f;
