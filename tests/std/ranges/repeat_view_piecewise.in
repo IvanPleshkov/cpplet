@@ -1,0 +1,14 @@
+// [range.repeat.view]/5: the value and the bound are made of tuples of arguments.
+#include <ranges>
+#include <string>
+#include <tuple>
+#include <utility>
+int main() {
+    std::ranges::repeat_view<std::string, int> r(std::piecewise_construct, std::tuple(3, 'a'), std::tuple(2));
+    std::string all;
+    for (auto& s : r) all += s;
+    if (all != "aaaaaa" || r.size() != 2) return 50;
+    std::ranges::repeat_view<std::pair<int, int>> e(std::piecewise_construct, std::make_tuple(3, 4));
+    if (e.begin()[100].second != 4 || (*e.begin()).first != 3) return 51;
+    return 42;
+}

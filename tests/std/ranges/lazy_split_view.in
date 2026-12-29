@@ -1,0 +1,32 @@
+// [range.lazy.split]: the parts of a range between separators, found while they are read.
+#include <ranges>
+#include <string>
+#include <string_view>
+namespace vs = std::views; namespace rg = std::ranges;
+template<class R> std::string show(R&& r) {
+    std::string s;
+    for (auto part : r) { s += '['; for (char c : part) s += c; s += ']'; }
+    return s;
+}
+int main() {
+    std::string s = "one,two,,three";
+    if (show(s | vs::lazy_split(',')) != "[one][two][][three]") return 50;
+    if (show(vs::lazy_split(s, 'o')) != "[][ne,tw][,,three]") return 51;
+    if (show(std::string_view(",a,") | vs::lazy_split(',')) != "[][a][]") return 52;
+    if (show(std::string_view("") | vs::lazy_split(',')) != "") return 53;
+    if (show(std::string_view("abc") | vs::lazy_split(',')) != "[abc]") return 54;
+    const auto r = std::string_view("x y zz") | vs::lazy_split(' ');
+    auto it = r.begin();
+    auto first = *it;
+    if (*first.begin() != 'x' || first.empty() || rg::distance(r) != 3) return 55;
+    auto old = it++;
+    if (old != r.begin() || it == r.begin() || it == r.end()) return 56;
+    for (auto part : s | vs::lazy_split(',')) *part.begin() = '#';
+    if (s != "#ne,#wo,#three") return 57;
+    using S = decltype(s | vs::lazy_split(','));
+    static_assert(rg::forward_range<S> && !rg::bidirectional_range<S> && rg::common_range<S> && rg::view<S>);
+    static_assert(rg::forward_range<rg::range_value_t<S>> && !rg::common_range<rg::range_value_t<S>>);
+    static_assert(std::is_same_v<rg::range_reference_t<rg::range_value_t<S>>, char&>);
+    static_assert(std::is_same_v<std::iterator_traits<rg::iterator_t<S>>::iterator_category, std::input_iterator_tag>);
+    return 42;
+}

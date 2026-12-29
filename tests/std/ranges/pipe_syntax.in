@@ -10,7 +10,7 @@
 //      CRTP base's substituted friend and `throw 0`'d at run
 //      time. The CRTP friend is the source of truth.
 //   3. Closure types for the 2-arg adaptors (`__filter_closure`,
-//      `__transform_closure`, `__take_closure`, …) each derive
+//      `__bound_closure<…>`, …) each derive
 //      from `range_adaptor_closure<…>` so the unary form
 //      (`views::take(n)`) produces a piping closure instead of
 //      a `throw 0` stub.
@@ -54,7 +54,7 @@ int main() {
     // binary pipe resolves without depending on auto-chain
     // instantiation of the closure-returning function
     // template's deduced return type.
-    std::ranges::views::__take_closure<int> tk(2);
+    std::ranges::views::__bound_closure<std::ranges::views::__take_fn, int> tk(2);
     auto tv = v | tk;
     static_assert(__probe<decltype(tv)>::ok);
 

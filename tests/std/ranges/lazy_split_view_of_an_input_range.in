@@ -1,0 +1,20 @@
+// [range.lazy.split]: of a range that can be read once only, too, and with an empty pattern.
+#include <ranges>
+#include <sstream>
+#include <string>
+namespace vs = std::views; namespace rg = std::ranges;
+template<class R> std::string show(R&& r) {
+    std::string s;
+    for (auto part : r) { s += '['; for (char c : part) s += c; s += ']'; }
+    return s;
+}
+int main() {
+    std::istringstream a("a b c d"), b("a,b,");
+    if (show(rg::istream_view<char>(a) | vs::lazy_split('c')) != "[ab][d]") return 50;
+    auto r = rg::istream_view<char>(b) | vs::lazy_split(',');
+    static_assert(rg::input_range<decltype(r)> && !rg::forward_range<decltype(r)>);
+    if (show(r) != "[a][b][]") return 51;
+    std::string s = "abc";
+    if (show(s | vs::lazy_split(vs::empty<char>)) != "[a][b][c]") return 52;
+    return 42;
+}

@@ -1,0 +1,24 @@
+// [range.drop], [range.drop.while]: of a range without random access, too, which is counted once.
+#include <forward_list>
+#include <list>
+#include <ranges>
+#include <vector>
+namespace vs = std::views; namespace rg = std::ranges;
+int main() {
+    std::list<int> l{1, 2, 3, 4, 5}; std::forward_list<int> f{1, 2, 3}; std::vector<int> v{1, 2, 3, 4, 5};
+    auto number = [](auto&& r) { int n = 0; for (int x : r) n = n * 10 + x; return n; };
+    if (number(l | vs::drop(2)) != 345) return 50;
+    if (number(f | vs::drop(1)) != 23) return 51;
+    if (number(l | vs::drop(9)) != 0) return 52;
+    if (number(v | vs::filter([](int i) { return i % 2 == 1; }) | vs::drop(1)) != 35) return 53;
+    auto d = l | vs::drop(2);
+    if (d.size() != 3 || d.front() != 3 || d.back() != 5) return 54;
+    int calls = 0;
+    auto w = l | vs::drop_while([&](int i) { ++calls; return i < 3; });
+    if (*w.begin() != 3 || number(w) != 345 || calls != 3) return 55;
+    using D = decltype(d); using C = decltype(v | vs::drop(1));
+    static_assert(rg::bidirectional_range<D> && !rg::random_access_range<D> && rg::sized_range<D> && !rg::range<const D>);
+    static_assert(rg::contiguous_range<C> && rg::range<const C> && rg::sized_range<const C>);
+    static_assert(!rg::range<const decltype(w)>);
+    return 42;
+}

@@ -1,0 +1,37 @@
+// [range.istream]: the values that `>>` reads from a stream until it fails.
+#include <ranges>
+#include <sstream>
+#include <string>
+#include <vector>
+namespace vs = std::views; namespace rg = std::ranges;
+int main() {
+    std::istringstream in("1 2 3 4 x");
+    int n = 0;
+    for (int x : vs::istream<int>(in)) n = n * 10 + x;
+    if (n != 1234 || !in.fail()) return 50;
+    std::istringstream w("the quick brown fox");
+    std::vector<std::string> v;
+    for (auto& s : vs::istream<std::string>(w) | vs::filter([](const std::string& s) { return s.size() == 5; })) v.push_back(s);
+    if (v.size() != 2 || v[0] != "quick" || v[1] != "brown") return 51;
+    std::istringstream a("5 6 7 8 9");
+    auto view = rg::istream_view<int>(a);
+    auto i = view.begin();
+    if (*i != 5) return 52;
+    ++i;
+    i++;
+    if (*i != 7 || i == view.end()) return 53;
+    n = 0;
+    for (int x : vs::istream<int>(a) | vs::take(1) | vs::transform([](int i) { return i * i; })) n += x;
+    if (n != 64) return 54;
+    std::wistringstream wide(L"3 4");
+    n = 1;
+    for (int x : rg::wistream_view<int>(wide)) n *= x;
+    if (n != 12) return 55;
+    std::istringstream empty("");
+    for (int x : vs::istream<int>(empty)) return 56 + x;
+    using V = rg::istream_view<int>;
+    static_assert(std::is_same_v<V, rg::basic_istream_view<int, char>>);
+    static_assert(rg::input_range<V> && !rg::forward_range<V> && rg::view<V> && !std::default_initializable<V>);
+    static_assert(std::movable<rg::iterator_t<V>> && !std::copyable<rg::iterator_t<V>>);
+    return 42;
+}
