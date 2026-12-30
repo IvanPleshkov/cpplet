@@ -40,6 +40,7 @@
 #include "ir/result_lend.h"
 #include "ir/callable_select.h"
 #include "semantics/ast_helpers.h"
+#include "semantics/constraint_values.h"
 #include "semantics/deferred_members.h"
 #include "semantics/resolve_auto.h"
 #include "semantics/value_category.h"
@@ -5291,6 +5292,8 @@ bool Lowerer::member_of_primary(const Node& fd) const {
             s = s->lambda_enclosing;
             continue;
         }
+        // A closure in the atom of a constraint whose expression is none for these arguments: `[](typename T::item v) { return v; }`.
+        if (s->kind == ScopeKind::Function && s->ast_node && semantics::is_function_of_an_atom(*s->ast_node)) return true;
         if (s->kind == ScopeKind::Function && s->ast_node && s->ast_node != &fd
             && (tree_has_dependent_name_ref(*s->ast_node) || member_function_is_deferred(*s->ast_node))) {
             return true;

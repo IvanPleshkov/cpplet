@@ -1,0 +1,15 @@
+// The first guess for the constraint of `pick` is wrong. The one error is that of the right choice: `take` has no `B`.
+constexpr int len(int n) {
+    int* p = new int[n];
+    int s = 0;
+    for (int i = 0; i < n; ++i) p[i] = 1, s += p[i];
+    delete[] p;
+    return s;
+}
+struct A { int a = 1; };
+struct B { int b = 2; };
+template <class T> requires (len(sizeof(T)) == 1) auto pick(T) { return A{}; }
+template <class T> auto pick(T) { return B{}; }
+int take(A a) { return a.a; }
+int take(int* p) { return *p; }
+int main() { return take(pick('a')) + take(pick(1)); }

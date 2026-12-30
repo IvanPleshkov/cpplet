@@ -172,6 +172,7 @@ public:
     bool storage_uses_nsdmis = false;
     bool reached(const Function* f) const { return reached_.count(f) != 0; }
     bool reached(const GlobalVar* g) const { return globals_.count(g) != 0; }
+    bool live(const Class* c) const { return live_.count(c) != 0; }
     // docs/design/on-use-units.md — root every OWN default member
     // initializer of `c` (a class whose NSDMIs are always instantiated).
     void root_own_nsdmis(const Class* c) {
@@ -948,7 +949,8 @@ public:
             const target::Target& tgt, std::string_view input_path = {})
         : st_(st), diag_(diag), reg_(reg), target_(tgt), input_path_(input_path) {}
 
-    std::unique_ptr<Module> lower(const Node& root) {
+    // `only`: the bodies of these functions and of what they reach, and no others (`lower_reached_bodies`).
+    std::unique_ptr<Module> lower(const Node& root, const std::vector<const Node*>* only = nullptr) {
         module_ = std::make_unique<Module>(target_);
         lower_root_ = &root;
         collect_explicit_instantiations(root);
@@ -1121,6 +1123,10 @@ public:
         });
         complete_synthesized_ctor_calls();     // the default arguments the
                                                // implicit constructors pass
+        if (only) {
+            lower_reached_bodies(root, *only);
+            return std::move(module_);
+        }
         lower_bodies();
         lower_global_initializers();           // lower each global's init
                                                // AFTER bodies so an init
@@ -1784,6 +1790,8 @@ private:
     // constructing a Value of class type — see
     // `Interpreter::default_value` in tree_interp.cpp.
     void lower_member_initializers();
+    void lower_reached_bodies(const Node& root, const std::vector<const Node*>& functions);
+    const ReachWalker* reached_only_ = nullptr;   // the initializers of the objects and classes that it has reached
     IrNodePtr default_member_initializer_value(Class* cls, std::size_t i, const Node& ast);
     bool lower_extending_initializers();
     void end_temporaries_at_constructor_exit();

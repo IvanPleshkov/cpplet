@@ -5308,6 +5308,11 @@ bool class_not_const_default_constructible(const Class* c, int depth) {
 
 bool class_lacks_default_ctor(const Class* c, int depth) {
     if (!c || depth > 32) return false;
+    // `struct S : S {}` and a class with a member of its own type have errors of their own; to go round there takes 2^32 steps.
+    static thread_local std::vector<const Class*> asked;
+    if (std::find(asked.begin(), asked.end(), c) != asked.end()) return false;
+    asked.push_back(c);
+    struct Answered { ~Answered() { asked.pop_back(); } } answered;
     const Function* dflt = nullptr;
     bool user_declared = false;
     // [class.default.ctor]/1: a default constructor is one callable

@@ -1618,7 +1618,7 @@ OperatorChoice choose_operator(const Node& e, SymbolTable& st, const Scope* scop
         user_type |= shape && shape->levels.size() == 1 && shape->named;
         // The arguments of a call are for the function that the object converts to ([over.call.object]/2).
         if (use.name != "operator()" || a == use.operands.front())
-            reaches_built_in = reaches_built_in && !type_reaches_no_builtin_operator(st, t, scope, takes_null);
+            reaches_built_in = reaches_built_in && !type_reaches_no_builtin_operator(st, t, scope, takes_null, /*implicitly=*/true);
     }
     if (!user_type) return unknown;   // [over.match.oper]/1
     std::vector<CallCandidate> candidates;

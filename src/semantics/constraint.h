@@ -175,6 +175,9 @@ void note_cut_evaluation();
 std::optional<SourceLocation> take_atom_asking_itself();
 long cut_evaluation_count();
 
+// Would `requires { atom; }` be false for these arguments?
+bool refused_as_a_requirement(const Node& atom, const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
+                              SymbolTable& st, const Scope* scope);
 bool class_constraints_fail(const Node& tid, SymbolTable& st, const Scope* scope);
 
 // Are the constraints of the template `of` not satisfied for the arguments written? Of a function

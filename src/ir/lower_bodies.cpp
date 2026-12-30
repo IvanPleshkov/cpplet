@@ -50,6 +50,56 @@ bool reads_class_member(const Node& n) {
     return false;
 }
 
+// The program is wrong and is not lowered; some functions of it are to run all the same, those that decide a constraint
+// (constraint_values.h). Nothing here looks at another body, so nothing depends on what is wrong in it.
+void Lowerer::lower_reached_bodies(const Node& root, const std::vector<const Node*>& functions) {
+    std::vector<BodyJob> waiting = std::move(pending_bodies_);
+    pending_bodies_.clear();
+    for (bool more = true; more;) {
+        ReachWalker reach(*module_);
+        for (const auto& f : module_->functions) {
+            if (!f) continue;
+            if (std::find(functions.begin(), functions.end(), f->ast_back) != functions.end()) reach.root(f.get());
+            if (is_coroutine_resume_name(f->name)) reach.attach_to_frame(f.get());
+        }
+        reach.run();
+        const std::size_t lowered = pending_bodies_.size();
+        const auto rest = std::stable_partition(waiting.begin(), waiting.end(), [&](const BodyJob& j) { return !reach.reached(j.fn); });
+        pending_bodies_.insert(pending_bodies_.end(), rest, waiting.end());
+        waiting.erase(rest, waiting.end());
+        const auto initialized = [&] {
+            std::size_t n = 0;
+            for (const auto& g : module_->globals)
+                if (g && g->init) ++n;
+            for (const auto& c : module_->classes)
+                for (std::size_t i = 0; c && i < c->field_init_ir.size(); ++i)
+                    if (c->field_init_ir[i]) ++n;
+            return n;
+        };
+        const std::size_t before = initialized();
+        reached_only_ = &reach;
+        lowered_globals_ = 0;
+        lower_global_initializers();
+        lower_member_initializers();
+        lower_bodies();
+        while (complete_pending_special_members()) lower_bodies();
+        while (lower_extending_initializers()) lower_bodies();
+        reached_only_ = nullptr;
+        more = pending_bodies_.size() != lowered || initialized() != before;
+    }
+    append_member_destruction_to_dtors();
+    insert_vptr_stores();
+    wrap_ctors_for_subobject_unwind();
+    end_temporaries_at_constructor_exit();
+    precompute_class_layouts(module_->target, module_->classes);
+    build_abi_vtables();
+    make_base_adjustments_explicit(*module_, [this](IrNodePtr& e, TypePtr want) { select_from_overload_set(e, want); });
+    stamp_on_use_origin();
+    pass_c_varargs(*module_);
+    stamp_run_time_functions(root);
+    stamp_module_facts(*module_);
+}
+
 void Lowerer::lower_bodies() {
     // Index-based iteration so on-demand member-template
     // instantiations triggered during body lowering (CB-72 —

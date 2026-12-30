@@ -306,7 +306,8 @@ std::unique_ptr<Module> lower_to_ir(const Node& root,
                                      Diagnostics& diag,
                                      InstanceRegistry& reg,
                                      const target::Target& tgt,
-                                     std::string_view input_path) {
+                                     std::string_view input_path,
+                                     const std::vector<const Node*>* only) {
     // #2791 — the global variables are collected from `root` once, and nothing
     // inserts a declaration into it while lowering runs: a variable-template
     // object first named by an instance lowering itself creates is handed to
@@ -328,7 +329,7 @@ std::unique_ptr<Module> lower_to_ir(const Node& root,
     // while it reads the rest (a new-placement) and puts them back.
     semantics::FoldMapWindow fold_maps(st, "lower_to_ir");
     detail::Lowerer L(st, diag, reg, tgt, input_path);
-    return L.lower(root);
+    return L.lower(root, only);
 }
 
 }  // namespace ir

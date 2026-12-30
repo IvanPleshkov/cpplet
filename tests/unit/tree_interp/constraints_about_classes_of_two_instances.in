@@ -1,0 +1,64 @@
+// The question is about the class of `g<char>` and the class of `g<int>`: they stand in one place and are two classes.
+constexpr int len(int n) {
+    int* p = new int[n];
+    int s = 0;
+    for (int i = 0; i < n; ++i) p[i] = 1, s += p[i];
+    delete[] p;
+    return s;
+}
+template <class T> requires (len(T::v()) == 1) constexpr int f(T) { return 1; }
+template <class T> constexpr int f(T) { return 0; }
+
+template <class U> int of_class() { struct L { static constexpr int v() { return sizeof(U); } }; return f(L{}); }
+
+template <class U> int of_blocks() {
+    int s = 0;
+    { struct L { static constexpr int v() { return sizeof(U); } }; s += f(L{}); }
+    { struct L { static constexpr int v() { return sizeof(U) - 1; } }; s += f(L{}) * 2; }
+    return s;
+}
+
+struct Outer {
+    template <class U> static int go() { struct L { static constexpr int v() { return sizeof(U); } }; return f(L{}); }
+};
+template <class V> struct Around {
+    static int go() { struct L { static constexpr int v() { return sizeof(V); } }; return f(L{}); }
+};
+template <class U> int nested() { struct L { struct M { static constexpr int v() { return sizeof(U); } }; }; return f(typename L::M{}); }
+template <class U> int through_an_alias() {
+    struct L { static constexpr int v() { return sizeof(U); } };
+    using A = L;
+    return f(A{});
+}
+template <class W> int called_by_another() { return of_class<W>() + of_class<W*>() * 2; }
+
+template <class T> requires (len(sizeof(T)) == 1) constexpr int size_is_one(T) { return 1; }
+template <class T> constexpr int size_is_one(T) { return 0; }
+template <class U> int of_enumeration() { enum E : U { a }; return size_is_one(a); }
+template <class T> requires (len(static_cast<int>(T::k)) == 1) constexpr int k_is_one(T) { return 1; }
+template <class T> constexpr int k_is_one(T) { return 0; }
+template <class U> int of_scoped_enumeration() { enum class E { k = sizeof(U) }; return k_is_one(E::k); }
+template <class U> int of_closure() { U u{}; return size_is_one([u] { return u; }); }
+template <class T> requires (len(T{}()) == 1) constexpr int gives_one(T) { return 1; }
+template <class T> constexpr int gives_one(T) { return 0; }
+template <class U> int of_empty_closure() { return gives_one([] { return static_cast<int>(sizeof(U)); }); }
+
+template <const int* P> requires (len(*P) == 1) constexpr int points_to_one() { return 1; }
+template <const int* P> constexpr int points_to_one() { return 0; }
+template <class U> int of_static() { static constexpr int s = sizeof(U); return points_to_one<&s>(); }
+
+int main() {
+    if (of_class<char>() != 1 || of_class<int>() != 0) return 50;
+    if (of_blocks<char>() != 1 || of_blocks<short>() != 2 || of_blocks<int>() != 0) return 51;
+    if (Outer::go<char>() != 1 || Outer::go<int>() != 0) return 52;
+    if (Around<int>::go() != 0 || Around<char>::go() != 1) return 53;
+    if (nested<int>() != 0 || nested<char>() != 1) return 54;
+    if (through_an_alias<char>() != 1 || through_an_alias<int>() != 0) return 55;
+    if (called_by_another<char>() != 1) return 56;
+    if (of_enumeration<char>() != 1 || of_enumeration<int>() != 0) return 57;
+    if (of_closure<char>() != 1 || of_closure<int>() != 0) return 58;
+    if (of_empty_closure<int>() != 0 || of_empty_closure<char>() != 1) return 59;
+    if (of_static<char>() != 1 || of_static<int>() != 0) return 60;
+    if (of_scoped_enumeration<char>() != 1 || of_scoped_enumeration<int>() != 0 || of_scoped_enumeration<short>() != 0) return 61;
+    return 42;
+}

@@ -1,0 +1,61 @@
+// The value of a constraint hangs on the function that another constraint has chosen. What it had while that was a
+// guess is no fact: it is computed again until every value is the one that the others were computed with.
+constexpr int len(int n) {
+    int* p = new int[n];
+    int s = 0;
+    for (int i = 0; i < n; ++i) p[i] = 1, s += p[i];
+    delete[] p;
+    return s;
+}
+template <int N> requires (len(N) == 0) constexpr int count() { return 0; }
+template <int N> requires (len(N) > 0) constexpr int count() { return len(count<N - 1>()) + 1; }
+template <class T> requires (len(count<sizeof(T)>()) == 4) int of_count(T) { return 1; }
+template <class T> int of_count(T) { return 0; }
+
+// Three of them, each asked by the one before; without the first value all of them are wrong.
+template <class T> requires (len(sizeof(T)) > 1) constexpr int first() { return 3; }
+template <class T> constexpr int first() { return 5; }
+template <class T> requires (len(first<T>()) == 5) constexpr int second() { return 1; }
+template <class T> constexpr int second() { return 2; }
+template <class T> struct Third { static constexpr int value = 7; };
+template <class T> requires (len(second<T>()) == 2 && len(first<T>()) == 3) struct Third<T> { static constexpr int value = 8; };
+template <class T> requires (len(Third<T>::value) == 7) || (len(second<T>()) == 0) constexpr int fourth() { return 10; }
+template <class T> constexpr int fourth() { return 20; }
+
+// A concept, a member function and an instance that is made only when the choice before is right.
+template <class T> concept Long = len(fourth<T>()) == 20;
+template <class T> struct Box {
+    constexpr int get() const requires Long<T> { return 1; }
+    constexpr int get() const { return 2; }
+};
+template <class T> requires (len(Box<T>{}.get()) == 1) constexpr int last() { return first<T>() * 10 + second<T>(); }
+template <class T> constexpr int last() { return first<T>() * 10 + Third<T>::value; }
+
+// A member function with a requires-clause of its own.
+template <class T> struct Name {
+    static constexpr int get() requires (len(sizeof(T)) == 4) { return 1; }
+    static constexpr int get() { return 2; }
+};
+template <class T> requires (len(Name<T>::get()) == 1) int of_member(T) { return 1; }
+template <class T> int of_member(T) { return 0; }
+
+// The first choice has no member `b`: what is wrong with it is no error of the program.
+struct A { int a = 1; };
+struct B { int b = 2; };
+template <class T> requires (len(sizeof(T)) == 1) auto pick(T) { return A{}; }
+template <class T> auto pick(T) { return B{}; }
+
+int main() {
+    if (of_count(1) != 1 || of_count('a') != 0) return 50;
+    if (first<int>() != 3 || first<char>() != 5) return 51;
+    if (second<int>() != 2 || second<char>() != 1) return 52;
+    if (Third<int>::value != 8 || Third<char>::value != 7) return 53;
+    if (fourth<int>() != 20 || fourth<char>() != 10) return 54;
+    constexpr int of_int = last<int>(), of_char = last<char>();
+    static_assert(of_int == 32 && of_char == 57);
+    if (of_int != 32) return 55;
+    if (of_char != 57) return 56;
+    if (of_member(1) != 1 || of_member('a') != 0) return 57;
+    if (pick(1).b != 2 || pick('a').a != 1) return 58;
+    return 42;
+}

@@ -3,6 +3,7 @@
 #include <functional>
 #include <memory>
 #include <string_view>
+#include <vector>
 
 struct Node;
 class SymbolTable;
@@ -60,12 +61,15 @@ void stamp_module_facts(Module& m);
 //             (`__builtin_FILE()`); an instance born DURING lowering
 //             (`Lowerer::instantiate_member_template_late`) is folded
 //             against it too (#2124).
+//   - `only`: the root is wrong and is not lowered. The Module has the bodies
+//             of these functions, by their `ast_back`, and of what they reach.
 std::unique_ptr<Module> lower_to_ir(const Node& root,
                                      SymbolTable& st,
                                      Diagnostics& diag,
                                      InstanceRegistry& reg,
                                      const target::Target& tgt,
-                                     std::string_view input_path = {});
+                                     std::string_view input_path = {},
+                                     const std::vector<const Node*>* only = nullptr);
 
 // [temp.inst]/3 (#1398) — "the specialization of the member is
 // implicitly instantiated when the specialization is referenced in a

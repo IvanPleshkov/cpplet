@@ -1,0 +1,1 @@
+<unknown>:6:36: error: a base or a member has the incomplete type 'Itself<int>', that of the class it is in

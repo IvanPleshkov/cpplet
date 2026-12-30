@@ -1,0 +1,19 @@
+// Each function that is left returns the stream, but no call is proven: one is ambiguous, one takes a deleted function.
+// `{ s << t } -> Same<S&>` was satisfied without a word. (g++ and clang++: neither of them is.)
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <class A, class B> concept Same = same<A, B>;
+template <class S, class T> concept Gives = requires(S& s, const T& t) { { s << t } -> Same<S&>; };
+struct N {};
+
+namespace two { template <class C> struct Os { template <class U> Os& operator<<(U); };
+template <class C> Os<C>& operator<<(Os<C>&, N); template <class C> Os<C>& operator<<(Os<C>&, const N&); }
+namespace gone { template <class C> struct Os { template <class U> Os& operator<<(U); };
+template <class C> Os<C>& operator<<(Os<C>&, N) = delete; }
+
+int main() {
+    int n = 0;
+    if constexpr (Gives<two::Os<char>, N>) n += 1;
+    if constexpr (Gives<gone::Os<char>, N>) n += 2;
+    return n == 0 ? 42 : n;
+}

@@ -4834,7 +4834,7 @@ void Lowerer::lower_global_initializers() {
     for (std::size_t i = lowered_globals_; i < module_->globals.size(); ++i) {
         GlobalVar* gv = module_->globals[i].get();
         cmp_current_global_ = gv;
-        if (!gv || !gv->ast_back || gv->init) continue;
+        if (!gv || !gv->ast_back || gv->init || (reached_only_ && !reached_only_->reached(gv))) continue;
         // docs/design/on-use-units.md — the initialiser is the global's
         // unit (a static member instance's: on use, through GlobalRef).
         UnitScope global_unit(*this, UnitKey::global(gv), /*edge=*/false);
@@ -9410,7 +9410,7 @@ void Lowerer::lower_member_initializers() {
     // after the loop.
     std::vector<std::unique_ptr<GlobalVar>> pending_il_globals;
     for (const auto& cls : module_->classes) {
-        if (!cls) continue;
+        if (!cls || (reached_only_ && !reached_only_->live(cls.get()))) continue;
         // #704 — resize (never assign): the pass can run more than
         // once, and entries lowered by an earlier run are skipped
         // below, so their flags must survive.

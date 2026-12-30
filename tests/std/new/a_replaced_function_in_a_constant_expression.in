@@ -1,0 +1,61 @@
+// A constant expression allocates without the `operator new` that the program puts in the place of the library's.
+#include <cstddef>
+#include <cstdlib>
+#include <vector>
+int calls = 0;
+void* operator new(std::size_t n) { ++calls; return std::malloc(n); }
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+void* operator new[](std::size_t n) { ++calls; return std::malloc(n); }
+void operator delete[](void* p) noexcept { std::free(p); }
+void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
+
+struct S {
+    int v;
+    constexpr S(int a) : v(a) {}
+    constexpr ~S() {}
+};
+constexpr int of_array(int n) {
+    int* p = new int[n];
+    int s = 0;
+    for (int i = 0; i < n; ++i) p[i] = 1, s += p[i];
+    delete[] p;
+    return s;
+}
+constexpr int of_object(int n) {
+    S* p = new S(n);
+    int* q = new int(1);
+    const int s = p->v + *q;
+    delete p;
+    delete q;
+    return s;
+}
+constexpr int of_objects(int n) {
+    S* p = new S[2]{S(n), S(1)};
+    const int s = p[0].v + p[1].v;
+    delete[] p;
+    return s;
+}
+constexpr int of_vector(int n) { return static_cast<int>(std::vector<int>(n, 2).size()); }
+
+constexpr int array = of_array(3), object = of_object(3), objects = of_objects(3), vector = of_vector(3);
+static_assert(array == 3 && object == 4 && objects == 4 && vector == 3);
+
+template <class T> requires (of_array(sizeof(T)) > 3) int pick(T) { return 1; }
+template <class T> int pick(T) { return 2; }
+template <class T> requires (of_vector(sizeof(T)) > 3 && of_object(sizeof(T)) > 4) int pick_two(T) { return 1; }
+template <class T> int pick_two(T) { return 2; }
+
+int main(int argc, char**) {
+    if (array != 3 || object != 4 || objects != 4 || vector != 3) return 50;
+    if (pick(1) != 1 || pick('a') != 2) return 51;
+    if (pick_two(1) != 1 || pick_two('a') != 2) return 52;
+    // Where nothing asks for a constant the function of the program is called.
+    int* p = new int[static_cast<std::size_t>(argc)];
+    if (calls != 1) return 53;
+    delete[] p;
+    S* q = new S(argc);
+    if (calls != 2) return 54;
+    delete q;
+    return 42;
+}

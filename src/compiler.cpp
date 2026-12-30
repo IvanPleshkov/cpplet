@@ -926,16 +926,24 @@ std::unordered_map<std::size_t, std::string> anon_tag_identities(
 int Compiler::run_pipeline(Stage stop) {
     // A constraint whose value only the backend computes has it after the first run, and what was made without it is
     // made again (constraint_values.h). One that hangs on another takes a run more.
-    constexpr int kMaxRuns = 8;
     const Diagnostics before = diagnostics_;
     semantics::forget_values_of_atoms();
-    for (int run = 1;; ++run) {
-        if (const std::optional<int> result = run_once(stop, /*may_begin_again=*/run < kMaxRuns)) return *result;
+    for (;;) {
+        if (const std::optional<int> result = run_once(stop)) return *result;
         diagnostics_ = before;
+        if (const auto atom = semantics::atom_that_does_not_settle()) {
+            DiagnosticLocation loc;
+            loc.line = atom->line;
+            loc.column = atom->column;
+            loc.tu_index = atom->tu_index;
+            diagnostics_.error(loc, "the value of this constraint depends on what it chooses itself, and does not settle");
+            diagnostics_.emit_to(std::cerr);
+            return 1;
+        }
     }
 }
 
-std::optional<int> Compiler::run_once(Stage stop, bool may_begin_again) {
+std::optional<int> Compiler::run_once(Stage stop) {
     // #291 — a multi-input process runs one Compiler per input; the
     // instantiation module keeps process-lifetime mutable state that
     // would otherwise leak the previous compilation's counters and
@@ -950,7 +958,7 @@ std::optional<int> Compiler::run_once(Stage stop, bool may_begin_again) {
     reset_deduce_process_state();
     // n1-r2 — and for the enumerator fold's per-EnumDecl list memo.
     semantics::reset_fold_constants_process_state();
-    semantics::forget_noted_atoms(/*note=*/may_begin_again && stop >= Stage::TreeIr);
+    semantics::forget_noted_atoms(/*note=*/stop >= Stage::TreeIr);
     // #2723 — and for the unsatisfied-placeholder records drained after
     // the resolve fixpoint.
     reset_resolve_auto_process_state();
@@ -1421,6 +1429,21 @@ std::optional<int> Compiler::run_once(Stage stop, bool may_begin_again) {
         return 1;
     }
 
+    // Is this the program's error, or that of a guess? A tree with errors is not lowered. When it has asked for an atom of a
+    // constraint that only the backend computes, the functions of the atoms alone are: do they have the values assumed here?
+    const auto errors_are_final = [&] {
+        if (!semantics::has_noted_atoms()) return true;
+        const std::vector<const Node*> functions = semantics::functions_of_noted_atoms(st);
+        Diagnostics unheard;
+        const std::unique_ptr<ir::Module> decide = ir::lower_to_ir(*root, st, unheard, registry, *target_, input_path_, &functions);
+        decide->source_file_path = input_path_;
+        decide->tu_paths = tu_paths;
+        ir::CpsInterpBackend interpreter;
+        interpreter.set_symbol_table(&st);
+        interpreter.load(*decide);
+        return !semantics::compute_noted_atoms(st, *decide, interpreter, semantics::AtomModule::OfRejected);
+    };
+
     // ---- PRELUDE: ambiguity + dependent-name + reflection/splice folding ----
     STEP("resolve_ambiguous", resolve_ambiguous(st, *root));
     STEP("validate_resolved_call_arity", validate_resolved_call_arity(st, diagnostics_, *root));
@@ -1656,6 +1679,7 @@ std::optional<int> Compiler::run_once(Stage stop, bool may_begin_again) {
                 + std::to_string(max_overload_hops_)
                 + " hops (--max-overload-hops); refusing to continue with an"
                   " unresolved AST");
+            if (!errors_are_final()) return std::nullopt;
             diagnostics_.emit_to(std::cerr);
             return 1;
         }
@@ -1819,6 +1843,7 @@ std::optional<int> Compiler::run_once(Stage stop, bool may_begin_again) {
                 + std::to_string(chain_round)
                 + " rounds (--max-resolve-rounds); refusing to continue with an"
                   " unresolved AST");
+            if (!errors_are_final()) return std::nullopt;
             diagnostics_.emit_to(std::cerr);
             return 1;
         }
@@ -1891,7 +1916,8 @@ std::optional<int> Compiler::run_once(Stage stop, bool may_begin_again) {
     // dump stages that want to see a half-resolved tree have already returned
     // above, so only `--dump-tree-ir` and `--execute` reach here, and neither
     // has anything honest to say about an AST that failed semantic analysis.
-    if (diagnostics_.has_errors() && !semantics::has_noted_atoms()) {
+    if (diagnostics_.has_errors()) {
+        if (!errors_are_final()) return std::nullopt;
         diagnostics_.emit_to(std::cerr);
         return 1;
     }
@@ -1947,7 +1973,8 @@ std::optional<int> Compiler::run_once(Stage stop, bool may_begin_again) {
     STEP("validate_placeholders", validate_placeholders(st, registry, diagnostics_, *root));
     STEP("validate_deduced_const_mutations",
          validate_deduced_const_mutations(st, diagnostics_, *root));
-    if (diagnostics_.has_errors() && !semantics::has_noted_atoms()) {
+    if (diagnostics_.has_errors()) {
+        if (!errors_are_final()) return std::nullopt;
         diagnostics_.emit_to(std::cerr);
         return 1;
     }
@@ -1978,8 +2005,7 @@ std::optional<int> Compiler::run_once(Stage stop, bool may_begin_again) {
     timed("load_module", [&] { evaluator.load(*module); });
 
     bool any_folded = false;
-    if (semantics::compute_noted_atoms(st, *module, evaluator)) return std::nullopt;
-    if (semantics::request_functions_of_noted_atoms(st)) any_folded = true;   // the lowering has met them
+    if (semantics::compute_noted_atoms(st, *module, evaluator, semantics::AtomModule::First)) return std::nullopt;
 
     // Second wave: backend-aware NTTP fold (CallExpr in template args) AND
     // consteval enforcement (every consteval call must fold at compile time).
@@ -2047,13 +2073,18 @@ std::optional<int> Compiler::run_once(Stage stop, bool may_begin_again) {
         timed("load_module#2", [&] { evaluator.load(*module); });
     };
     // Again for what hangs on the values of the wave before: `char a[g(sizeof(S))]` where `S` has a member `char m[g(7)]`.
-    for (int wave = 0; any_folded && wave < max_resolve_rounds_; ++wave) {
+    // And for the atoms of a constraint that were asked since. The first time the function of one is lowered may be what asks
+    // for the instances that it needs: `requires { swap(a, b); }`.
+    int waited = 0;
+    for (int wave = 0; wave < max_resolve_rounds_
+                       && (semantics::request_functions_of_noted_atoms(st) || any_folded
+                           || (semantics::waits_for_a_noted_atom(st, *module) && waited++ < 2)); ++wave) {
         choose_and_lower_again();
         any_folded = semantics::fold_unread_constants_with_backend(*root, registry, *module, evaluator);
         if (semantics::compute_calls_left_to_the_backend(*module, evaluator)) any_folded = true;
-        if (semantics::compute_noted_atoms(st, *module, evaluator)) return std::nullopt;
-        if (semantics::request_functions_of_noted_atoms(st)) any_folded = true;
+        if (semantics::compute_noted_atoms(st, *module, evaluator, semantics::AtomModule::First)) return std::nullopt;
     }
+    if (semantics::compute_noted_atoms(st, *module, evaluator, semantics::AtomModule::Last)) return std::nullopt;
 
     semantics::record_immediate_calls_in_instances(*root, st, *module);
 

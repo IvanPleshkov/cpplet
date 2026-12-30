@@ -1,0 +1,7 @@
+// `f(T{})` in `g` is chosen by a constraint that asks for the value of `g`: [temp.constr.atomic]/3, ill-formed.
+constexpr int len(int n) { int* p = new int[n]; int s = 0; for (int i = 0; i < n; ++i) p[i] = 1, s += p[i]; delete[] p; return s; }
+template <class T> constexpr int g();
+template <class T> requires (len(g<T>()) == 0) constexpr int f(T) { return 1; }
+template <class T> constexpr int f(T) { return 0; }
+template <class T> constexpr int g() { return f(T{}); }
+int main() { return f(1); }

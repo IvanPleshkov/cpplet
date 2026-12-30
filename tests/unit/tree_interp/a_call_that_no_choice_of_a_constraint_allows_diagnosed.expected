@@ -1,0 +1,1 @@
+<unknown>:15:39: error: no matching function for call to 'take' with argument types (B); candidates: take(A) [argument 1: no implicit conversion from 'B' to 'A'], take(int*) [argument 1: no implicit conversion from 'B' to 'int*']

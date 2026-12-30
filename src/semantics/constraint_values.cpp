@@ -4,6 +4,7 @@
 #include "ir/constant_evaluator.h"
 #include "ir/ir.h"
 #include "parser/ast.h"
+#include "semantics/canonical_name.h"
 #include "semantics/constraint.h"
 #include "semantics/declaration.h"
 #include "semantics/instantiate.h"
@@ -18,6 +19,7 @@
 #include <exception>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -34,6 +36,7 @@ struct NotedAtom {
     Scope* scope = nullptr;
     bool of_closures = false;
     const Node* function_template = nullptr;   // once it is asked for
+    bool has_no_function = false;              // it was asked for, and none could be made
 
     SubstitutionMap single() const {
         SubstitutionMap out;
@@ -55,38 +58,70 @@ std::map<std::string, NotedAtom>& noted_atoms() {   // in one order in each run
     static std::map<std::string, NotedAtom> atoms;
     return atoms;
 }
-std::map<std::string, AtomValue>& values_of_atoms() {
-    static std::map<std::string, AtomValue> values;
+using AtomValues = std::map<std::string, AtomValue>;
+AtomValues& values_of_atoms() {   // what this run assumes
+    static AtomValues values;
     return values;
 }
+std::vector<AtomValues>& assumed_before() {   // by the runs so far
+    static std::vector<AtomValues> values;
+    return values;
+}
+UnsettledAtom g_unsettled;
 int g_functions_made = 0;
-int g_not_noting = 0;   // no run follows, or `request_functions_of_noted_atoms` asks itself
+bool g_noting = false;
+int g_not_noting = 0;   // `NotingNoAtoms`
+bool g_only_asking = false;   // `request_functions_of_noted_atoms` asks itself
 
 void append_place(const Node& n, std::string& out) {
     out += std::to_string(n.tu_index) + ':' + std::to_string(n.start_loc.line) + ':' + std::to_string(n.start_loc.column);
 }
 
-// The scopes around, by the names of their classes and namespaces: an instance has its arguments in its name.
+// The last part of the name of a function, `go<char>`: that of a member template is `Outer::go<char>` some time later.
+std::string_view last_part(std::string_view name) {
+    int depth = 0;
+    std::size_t from = 0;
+    for (std::size_t i = 0; i < name.size(); ++i) {
+        if (depth == 0 && name.substr(i, 8) == "operator") return name.substr(i);
+        if (name[i] == '<' || name[i] == '(') ++depth;
+        if (name[i] == '>' || name[i] == ')') --depth;
+        if (depth == 0 && name[i] == ':') from = i + 1;
+    }
+    return name.substr(from);
+}
+
+// A function by where it stands and by its name: the instances of a template, whose names have their arguments, stand
+// in one place, and a class in the one is not the class in the other.
+void append_function(const Scope& s, std::string& out) {
+    if (!s.ast_node) return;
+    append_place(*s.ast_node, out);
+    const Node* name = canonical::name_slot_of_definition(*s.ast_node);
+    if (name && name->kind == NodeKind::QualifiedName && !name->children.empty()) name = name->children.back().get();
+    if (name) out += last_part(name->text);
+}
+
+// The scopes around, by the names of their classes, namespaces and functions: an instance has its arguments in its name.
 void append_path(const Scope* scope, std::string& out) {
     for (const Scope* s = scope; s; s = s->parent) {
-        if (s->owning_decl) out += s->owning_decl->name;
+        if (s->kind == ScopeKind::Function) append_function(*s, out);
+        else if (s->owning_decl) out += s->owning_decl->name;
         else if (s->kind == ScopeKind::Namespace) out += s->name;
-        else if (s->ast_node && s->kind == ScopeKind::Function) append_place(*s->ast_node, out);
         else continue;
         out += '<';
     }
 }
 
-// `append_node_shape` (deduce.h) without an address: a type is named by where it stands. What a call was bound to is
-// left out, for it is bound at some time in the run.
-void append_lasting_shape(const Node& n, std::string& out) {
+// `append_node_shape` (deduce.h) without an address: a declaration is named by where it stands. `argument`: the shape
+// of a template argument. In the atom itself only the types are named, for a call in it is bound at some time in the run.
+void append_lasting_shape(const Node& n, std::string& out, bool argument = false) {
     out += std::to_string(static_cast<int>(n.kind)) + ',' + std::to_string(static_cast<int>(n.keyword_id)) + ','
         + std::to_string(static_cast<int>(n.punct_id)) + ',' + std::to_string(static_cast<unsigned long long>(n.type_modifiers))
         + ',' + std::to_string(static_cast<long long>(n.int_value)) + ',' + std::to_string(static_cast<int>(n.int_literal_form)) + ',';
     if (n.kind == NodeKind::FloatLit) out += std::to_string(n.float_value) + ',';
     out += n.text;
     if (!n.ud_suffix.empty()) (out += '_') += n.ud_suffix;
-    if (const Declaration* const d = n.resolved_decl; d && d->kind == DeclKind::Type && n.kind == NodeKind::NameRef) {
+    if (const Declaration* const d = n.resolved_decl;
+        d && (argument ? d->kind != DeclKind::TemplateParam : d->kind == DeclKind::Type && n.kind == NodeKind::NameRef)) {
         out += '@';
         out += d->name;
         out += ':';
@@ -96,10 +131,35 @@ void append_lasting_shape(const Node& n, std::string& out) {
     }
     out += '(';
     for (const NodePtr& c : n.children) {
-        if (c) append_lasting_shape(*c, out);
+        if (c) append_lasting_shape(*c, out, argument);
         out += ';';
     }
     out += ')';
+}
+
+// Where the function of an atom written in `scope` stands: in its class or its namespace.
+Scope* place_of_function(const Scope* scope) {
+    const Scope* const written = current_substitution_scope() ? current_substitution_scope() : scope;
+    const Scope* at = scope_in_instance(written, scope);
+    while (at && at->kind != ScopeKind::Namespace && at->kind != ScopeKind::Global
+           && !(at->kind == ScopeKind::Class && at->owning_decl && !at->owning_decl->is_template)) at = at->parent;
+    return const_cast<Scope*>(at);
+}
+
+// Does `n` name a parameter of a template that has no argument in this question? `F` in `requires (small<F>)` where the
+// function is only looked at; written into a function of its own the name would find a class `F` of the program.
+bool names_a_parameter_without_argument(const Node& n, const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
+                                        const Scope* scope) {
+    if (n.kind == NodeKind::NameRef && !mapping.count(n.text) && !packs.count(n.text)) {
+        const Scope* const written = current_substitution_scope() ? current_substitution_scope() : scope;
+        const Scope* const place = place_of_function(scope);
+        for (const Scope* at = scope_in_instance(written, scope); at && at != place; at = at->parent)
+            if (const auto* const found = at->kind == ScopeKind::TemplateParams ? at->find_direct(n.text) : nullptr)
+                if (std::any_of(found->begin(), found->end(), [](const Declaration* d) { return d && d->kind == DeclKind::TemplateParam; }))
+                    return true;
+    }
+    return std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) {
+        return c && names_a_parameter_without_argument(*c, mapping, packs, scope); });
 }
 
 std::string key_of(const Node& atom, const SubstitutionMap& mapping, const SubstitutionPackMap& packs, const Scope* scope) {
@@ -110,13 +170,13 @@ std::string key_of(const Node& atom, const SubstitutionMap& mapping, const Subst
     std::vector<std::string> arguments;
     for (const auto& [name, arg] : mapping) {
         std::string one = std::string(name) + '=';
-        if (arg) append_lasting_shape(*arg, one);
+        if (arg) append_lasting_shape(*arg, one, /*argument=*/true);
         arguments.push_back(std::move(one));
     }
     for (const auto& [name, args] : packs) {
         std::string one = std::string(name) + "...";
         for (const Node* const a : args) {
-            if (a) append_lasting_shape(*a, one);
+            if (a) append_lasting_shape(*a, one, /*argument=*/true);
             one += ',';
         }
         arguments.push_back(std::move(one));
@@ -124,14 +184,6 @@ std::string key_of(const Node& atom, const SubstitutionMap& mapping, const Subst
     std::sort(arguments.begin(), arguments.end());
     for (const std::string& a : arguments) key += '|' + a;
     return key;
-}
-
-// Where the function of an atom written in `scope` stands: in its class or its namespace.
-Scope* place_of_function(const Scope* scope) {
-    const Scope* at = scope_in_instance(scope, current_substitution_scope());
-    while (at && at->kind != ScopeKind::Namespace && at->kind != ScopeKind::Global
-           && !(at->kind == ScopeKind::Class && at->owning_decl && !at->owning_decl->is_template)) at = at->parent;
-    return const_cast<Scope*>(at);
 }
 
 NodePtr node_at(NodeKind kind, const Node& at) {
@@ -240,50 +292,10 @@ const Node* made_function(const NotedAtom& a, SymbolTable& st) {
     return made ? made->ast_node : nullptr;
 }
 
-}  // namespace
-
-void forget_noted_atoms(bool note) {
-    noted_atoms().clear();
-    g_not_noting = note ? 0 : 1;
-    g_functions_made = 0;
-}
-void forget_values_of_atoms() { values_of_atoms().clear(); }
-
-NotingNoAtoms::NotingNoAtoms() { ++g_not_noting; }
-NotingNoAtoms::~NotingNoAtoms() { --g_not_noting; }
-
-bool has_noted_atoms() {
-    return std::any_of(noted_atoms().begin(), noted_atoms().end(),
-                       [](const auto& a) { return a.second.function_template != nullptr; });
-}
-
-std::optional<bool> known_value_of_atom(const Node& atom, const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
-                                        const Scope* scope) {
-    if (values_of_atoms().empty()) return std::nullopt;
-    const Scope* const at = place_of_function(scope);
-    const auto known = at ? values_of_atoms().find(key_of(atom, mapping, packs, at)) : values_of_atoms().end();
-    if (known == values_of_atoms().end() || known->second == AtomValue::None) return std::nullopt;
-    return known->second == AtomValue::Satisfied;
-}
-
-bool is_atom_without_value(const Node& atom, const SubstitutionMap& mapping, const SubstitutionPackMap& packs, const Scope* scope) {
-    const Scope* const at = values_of_atoms().empty() ? nullptr : place_of_function(scope);
-    const auto known = at ? values_of_atoms().find(key_of(atom, mapping, packs, at)) : values_of_atoms().end();
-    return known != values_of_atoms().end() && known->second == AtomValue::None;
-}
-
-bool is_one_question(const AtomQuestion& a, const AtomQuestion& b) {
-    return key_of(a.atom, a.mapping, a.packs, place_of_function(a.scope)) == key_of(b.atom, b.mapping, b.packs, place_of_function(b.scope));
-}
-
-bool note_atom(const Node& atom, const SubstitutionMap& mapping, const SubstitutionPackMap& packs, SymbolTable& st,
-               const Scope* scope, bool of_closures) {
-    if (g_not_noting || request_key_is_dependent(mapping, packs)) return false;
-    Scope* const at = place_of_function(scope);
-    if (!at) return false;
-    std::string key = key_of(atom, mapping, packs, at);
-    if (values_of_atoms().count(key)) return false;
-    if (noted_atoms().count(key)) return true;
+// Writes down that `atom` was asked in this run.
+void write_down(std::string key, const Node& atom, const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
+                SymbolTable& st, Scope* at, bool of_closures) {
+    if (noted_atoms().count(key)) return;
     NotedAtom noted;
     noted.atom = deep_copy(atom);
     for (const auto& [name, arg] : mapping)
@@ -301,60 +313,173 @@ bool note_atom(const Node& atom, const SubstitutionMap& mapping, const Substitut
     noted.scope = at;
     noted.of_closures = of_closures;
     noted_atoms().emplace(std::move(key), std::move(noted));
-    return true;
+}
+
+AtomValue run_function_of(const NotedAtom& noted, SymbolTable& st, ir::Module& module, ir::ConstantEvaluator& backend) {
+    const Node* const made = noted.has_no_function ? nullptr : made_function(noted, st);
+    const auto function = std::find_if(module.functions.begin(), module.functions.end(),
+                                       [&](const auto& f) { return made && f && f->ast_back == made; });
+    if (function == module.functions.end() || (*function)->never_constant) return AtomValue::None;
+    ir::IrNode run;
+    run.kind = ir::IrKind::Call;
+    run.callee = function->get();
+    run.type = (*function)->return_type;
+    try {
+        return ir::value_truth(backend.evaluate_expr(run)) ? AtomValue::Satisfied : AtomValue::NotSatisfied;
+    } catch (const std::exception&) {   // no constant expression
+        return AtomValue::None;
+    }
+}
+
+}  // namespace
+
+void forget_noted_atoms(bool note) {
+    noted_atoms().clear();
+    g_noting = note;
+    g_not_noting = 0;
+    g_functions_made = 0;
+}
+void forget_values_of_atoms() {
+    values_of_atoms().clear();
+    assumed_before().clear();
+}
+
+NotingNoAtoms::NotingNoAtoms() { ++g_not_noting; }
+NotingNoAtoms::~NotingNoAtoms() { --g_not_noting; }
+
+bool has_noted_atoms() {
+    return std::any_of(noted_atoms().begin(), noted_atoms().end(),
+                       [](const auto& a) { return a.second.function_template != nullptr; });
+}
+
+std::optional<bool> known_value_of_atom(const Node& atom, const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
+                                        SymbolTable& st, const Scope* scope, bool of_closures) {
+    if (values_of_atoms().empty()) return std::nullopt;
+    Scope* const at = place_of_function(scope);
+    if (!at) return std::nullopt;
+    std::string key = key_of(atom, mapping, packs, at);
+    const auto known = values_of_atoms().find(key);
+    if (known == values_of_atoms().end() || known->second == AtomValue::None) return std::nullopt;
+    const bool value = known->second == AtomValue::Satisfied;
+    if (g_noting) write_down(std::move(key), atom, mapping, packs, st, at, of_closures);
+    return value;
+}
+
+bool is_atom_without_value(const Node& atom, const SubstitutionMap& mapping, const SubstitutionPackMap& packs, const Scope* scope) {
+    const Scope* const at = values_of_atoms().empty() ? nullptr : place_of_function(scope);
+    const auto known = at ? values_of_atoms().find(key_of(atom, mapping, packs, at)) : values_of_atoms().end();
+    return known != values_of_atoms().end() && known->second == AtomValue::None;
+}
+
+std::string key_of_question(const AtomQuestion& a) { return key_of(a.atom, a.mapping, a.packs, place_of_function(a.scope)); }
+
+bool is_one_question(const AtomQuestion& a, const AtomQuestion& b) { return key_of_question(a) == key_of_question(b); }
+
+bool note_atom(const Node& atom, const SubstitutionMap& mapping, const SubstitutionPackMap& packs, SymbolTable& st,
+               const Scope* scope, bool of_closures) {
+    if (!g_noting || g_not_noting || g_only_asking || request_key_is_dependent(mapping, packs)
+        || names_a_parameter_without_argument(atom, mapping, packs, scope)) return false;
+    Scope* const at = place_of_function(scope);
+    if (!at) return false;
+    std::string key = key_of(atom, mapping, packs, at);
+    const bool has_none = values_of_atoms().count(key) != 0;
+    write_down(std::move(key), atom, mapping, packs, st, at, of_closures);
+    return !has_none;
 }
 
 bool request_functions_of_noted_atoms(SymbolTable& st) {
-    if (g_not_noting) return false;
-    const NotingNoAtoms only_ask;
+    if (!g_noting) return false;
     bool any = false;
-    auto& atoms = noted_atoms();
-    for (auto a = atoms.begin(); a != atoms.end();) {
-        NotedAtom& noted = a->second;
-        if (noted.function_template) { ++a; continue; }
-        // Most of them had no value because an instance was not made yet, or some of the arguments were not known.
-        if (!can_be_computed(noted, st)
-            || !(noted.of_closures
-                 || evaluate_constraint(*noted.atom, noted.single(), noted.several(), st, noted.scope).undecided)) {
-            a = atoms.erase(a);
-            continue;
+    std::set<std::string> seen;
+    for (std::vector<std::string> asked;; asked.clear()) {   // to ask for one may show that another has been used
+        for (const auto& [key, noted] : noted_atoms())
+            if (!noted.function_template && seen.insert(key).second) asked.push_back(key);
+        if (asked.empty()) return any;
+        for (const std::string& key : asked) {
+            NotedAtom& noted = noted_atoms().at(key);
+            const auto assumed = values_of_atoms().find(key);
+            const bool has_value = assumed != values_of_atoms().end() && assumed->second != AtomValue::None;
+            // Most of them had no value because an instance was not made yet, or some of the arguments were not known.
+            g_only_asking = true;
+            const bool to_compute = can_be_computed(noted, st)
+                && (noted.of_closures || has_value
+                    || evaluate_constraint(*noted.atom, noted.single(), noted.several(), st, noted.scope).undecided);
+            g_only_asking = false;
+            if (!to_compute) {
+                if (!has_value) noted_atoms().erase(key);
+                continue;
+            }
+            const std::string_view name = st.intern("__constraint_" + std::to_string(++g_functions_made));
+            const Node* const made = st.adopt_synth_node(function_returning(noted, name));
+            register_declaration(st, *made, noted.scope);
+            noted.function_template = made;
+            any = true;
+            noted.has_no_function = !defer_object_call_request(st, *made, noted.single(), noted.several(), nullptr);
         }
-        const std::string_view name = st.intern("__constraint_" + std::to_string(++g_functions_made));
-        const Node* const made = st.adopt_synth_node(function_returning(noted, name));
-        register_declaration(st, *made, noted.scope);
-        noted.function_template = made;
-        any = true;
-        if (!defer_object_call_request(st, *made, noted.single(), noted.several(), nullptr))
-            values_of_atoms().emplace(a->first, AtomValue::None);
-        ++a;
     }
-    return any;
 }
 
-bool compute_noted_atoms(SymbolTable& st, ir::Module& module, ir::ConstantEvaluator& backend) {
-    bool any = false;
-    for (auto& [key, noted] : noted_atoms()) {
-        if (!noted.function_template) continue;
-        any = true;
-        const auto [at, is_new] = values_of_atoms().emplace(key, AtomValue::None);
-        const Node* const made = is_new ? made_function(noted, st) : nullptr;
-        const auto function = std::find_if(module.functions.begin(), module.functions.end(),
-                                           [&](const auto& f) { return made && f && f->ast_back == made; });
-        if (function == module.functions.end() || (*function)->never_constant) {
-            tell(noted, at->second);
-            continue;
+bool compute_noted_atoms(SymbolTable& st, ir::Module& module, ir::ConstantEvaluator& backend, AtomModule which) {
+    AtomValues& values = values_of_atoms();
+    AtomValues found;
+    bool other = false;
+    for (const auto& [key, noted] : noted_atoms()) {
+        const auto assumed = values.find(key);
+        if (assumed == values.end() ? !noted.function_template : which == AtomModule::First) continue;
+        const AtomValue value = run_function_of(noted, st, module, backend);
+        tell(noted, value);
+        if (which == AtomModule::OfRejected && value == AtomValue::None && assumed != values.end()) continue;
+        // Without a value it counts as satisfied, as it did in this run, but for what is no expression with its arguments.
+        if (assumed == values.end() && value == AtomValue::None) {
+            g_only_asking = true;
+            const bool refused = refused_as_a_requirement(*noted.atom, noted.single(), noted.several(), st, noted.scope);
+            g_only_asking = false;
+            if (!refused) continue;
         }
-        ir::IrNode run;
-        run.kind = ir::IrKind::Call;
-        run.callee = function->get();
-        run.type = (*function)->return_type;
-        try {
-            at->second = ir::value_truth(backend.evaluate_expr(run)) ? AtomValue::Satisfied : AtomValue::NotSatisfied;
-        } catch (const std::exception&) {   // no constant expression
+        if (assumed == values.end() ? which != AtomModule::First || value != AtomValue::None : value != assumed->second) {
+            other = true;
+            g_unsettled = {noted.atom->start_loc.line, noted.atom->start_loc.column, noted.atom->tu_index};
         }
-        tell(noted, at->second);
+        found[key] = value;
     }
-    return any;
+    if (!other) return false;
+    assumed_before().push_back(values);
+    for (const auto& [key, value] : found) values[key] = value;
+    return true;
+}
+
+std::vector<const Node*> functions_of_noted_atoms(SymbolTable& st) {
+    std::vector<const Node*> out;
+    for (const auto& [key, noted] : noted_atoms())
+        if (const Node* const made = noted.has_no_function ? nullptr : made_function(noted, st)) out.push_back(made);
+    return out;
+}
+
+bool is_function_of_an_atom(const Node& f) {
+    return f.kind == NodeKind::FuncDef && f.children.size() > 1 && f.children[1]
+        && f.children[1]->text.substr(0, 13) == "__constraint_";
+}
+
+static bool holds_a_placeholder(const ir::IrNode& n) {
+    const auto in = [](const ir::IrNodePtr& c) { return c && holds_a_placeholder(*c); };
+    return n.kind == ir::IrKind::Placeholder || std::any_of(n.children.begin(), n.children.end(), in);
+}
+
+bool waits_for_a_noted_atom(SymbolTable& st, const ir::Module& module) {
+    return std::any_of(noted_atoms().begin(), noted_atoms().end(), [&](const auto& a) {
+        const auto assumed = values_of_atoms().find(a.first);
+        if (assumed == values_of_atoms().end() || assumed->second == AtomValue::None) return false;
+        const Node* const made = a.second.has_no_function ? nullptr : made_function(a.second, st);
+        return made && std::any_of(module.functions.begin(), module.functions.end(), [&](const auto& f) {
+            return f && f->ast_back == made && f->body && holds_a_placeholder(*f->body); });
+    });
+}
+
+std::optional<UnsettledAtom> atom_that_does_not_settle() {
+    constexpr std::size_t kMaxRuns = 48;
+    const std::vector<AtomValues>& before = assumed_before();
+    if (before.size() < kMaxRuns && std::find(before.begin(), before.end(), values_of_atoms()) == before.end()) return std::nullopt;
+    return g_unsettled;
 }
 
 }  // namespace semantics

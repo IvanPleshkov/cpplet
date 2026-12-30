@@ -1377,7 +1377,7 @@ namespace overload_internal {
 
 bool converts_by_barred_functions_alone(const Node& type, SymbolTable& st, const Scope* scope, const Scope* access_from);
 bool type_reaches_no_builtin_operator(SymbolTable& st, const Node& type,
-                                      const Scope* scope, bool takes_null = true);
+                                      const Scope* scope, bool takes_null = true, bool implicitly = false);
 RefCvShape named_shape(const Node& t, SymbolTable& st, const Scope* scope);
 int merged_param_count_min(SymbolTable& st, const Declaration& d,
                            const std::vector<const Declaration*>& raw);

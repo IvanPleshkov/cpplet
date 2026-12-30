@@ -2261,8 +2261,9 @@ bool names_missing_member(const Node& n, SymbolTable& st, const Scope* scope) {
 bool names_missing_argument(const Node& atom, const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
                             SymbolTable& st, const Scope* scope) {
     const auto missing = [&](const Node* a) {
-        const auto qualified = [](auto&& self, const Node& n) -> bool {
+        const auto qualified = [](auto&& self, const Node& n) -> bool {   // or `common_type_t<A, B>`, which stands for one
             return n.kind == NodeKind::QualifiedName
+                || (n.kind == NodeKind::TemplateId && template_id_names_alias_template(n))
                 || std::any_of(n.children.begin(), n.children.end(),
                                [&](const NodePtr& c) { return c && self(self, *c); });
         };
@@ -6610,9 +6611,9 @@ static bool holds_closure_of_every_argument(const Node& n, const SubstitutionMap
         return c && holds_closure_of_every_argument(*c, mapping, packs, in_closure); });
 }
 
-// Would `requires { atom; }` be false for these arguments?
-static bool refused_as_a_requirement(const Node& atom, const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
-                                     SymbolTable& st, const Scope* scope) {
+// See constraint.h.
+bool refused_as_a_requirement(const Node& atom, const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
+                              SymbolTable& st, const Scope* scope) {
     std::string key = "atom|" + address(current_substitution_scope()) + '|' + address(&atom) + ':' + std::to_string(atom.serial) + '|';
     append_exact(atom, key);
     std::unique_ptr<Node>& question = satisfaction_cache(st).questions[std::move(key)];
@@ -6649,7 +6650,7 @@ ConstraintResult evaluate_constraint(const Node& expr,
             && expr.kind != NodeKind::TokenKw   // of `explicit constexpr S(int);`, no condition
             && !(expr.kind == NodeKind::TemplateId && is_concept_id_node(expr, scope)));
     if (atom)
-        if (const std::optional<bool> value = semantics::known_value_of_atom(expr, mapping, pack_mapping, scope))
+        if (const std::optional<bool> value = semantics::known_value_of_atom(expr, mapping, pack_mapping, st, scope, of_closures))
             return {*value, *value ? nullptr : &expr};
     // The function that the backend runs has closures of its own.
     if (of_closures && semantics::note_atom(expr, mapping, pack_mapping, st, scope, /*of_closures=*/true)) {
@@ -6677,16 +6678,31 @@ ConstraintResult evaluate_constraint(const Node& expr,
                 atom_asking_itself = a->atom.start_loc;
                 return {true, nullptr, true};
             }
+    // One that is asked within another and has no value has none until the outermost is answered. To find that out each
+    // time takes 2^n steps where each of n functions has two constraints that call the next. The value: did an atom in it
+    // wait for the backend?
+    static thread_local std::unordered_map<std::string, bool> undecided_within;
+    std::string key;
+    if (atom && question.outer) {
+        key = semantics::key_of_question({expr, mapping, pack_mapping, scope}) + '|'
+            + std::to_string(st.instance_registry() ? st.instance_registry()->entries().size() : 0);
+        if (const auto known = undecided_within.find(key); known != undecided_within.end()) {
+            if (known->second) ++left_to_the_backend;
+            return {true, nullptr, true};
+        }
+    }
     if (atom) asked = &question;
-    const long left = left_to_the_backend;
+    const long left = left_to_the_backend, cuts = g_cut_evaluations;
     const ConstraintResult r = evaluate_here(expr, mapping, pack_mapping, st, scope);
     asked = question.outer;
+    if (!asked) undecided_within.clear();
     if (atom && r.undecided && left == left_to_the_backend) {
         if (semantics::note_atom(expr, mapping, pack_mapping, st, scope)) ++left_to_the_backend;
         // What is no valid expression with these arguments is not satisfied ([temp.constr.atomic]/3).
         else if (semantics::is_atom_without_value(expr, mapping, pack_mapping, scope)
                  && refused_as_a_requirement(expr, mapping, pack_mapping, st, scope)) return {false, &expr, false, true};
     }
+    if (atom && asked && r.undecided && cuts == g_cut_evaluations) undecided_within.emplace(std::move(key), left != left_to_the_backend);
     return r;
 }
 

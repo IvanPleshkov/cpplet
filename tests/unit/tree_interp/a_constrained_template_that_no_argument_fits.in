@@ -1,0 +1,30 @@
+// A template with a requires-clause takes nothing that its deduction refuses: `get<0>(t)` for an `int` beside
+// `template <size_t N, class A, class B> requires (N < 2) A get(const Sub<A, B>&)` counted as a call, silently.
+template <class A, class B> struct Sub { A x; B y; };
+template <class A> struct One { A x; };
+template <class A, class B> requires (sizeof(A) > 0) int h(const Sub<A, B>&) { return 1; }
+template <class A> requires (sizeof(A) > 1) int h(const One<A>&) { return 2; }
+template <class T> constexpr bool can = requires(T& t) { h(t); };
+template <class T> requires requires(T& t) { h(t); } int first(T&) { return 1; }
+template <class T> int f(T t) { if constexpr (requires { first(t); }) return first(t); else return 42; }
+struct D : Sub<int, char> {};
+template <int N> struct Num { operator int() const { return N; } };
+template <int N> requires (N > 3) int k(Num<N>) { return N; }
+template <class T> constexpr bool cank = requires(T t) { k(t); };
+using size = decltype(sizeof 0);
+enum class K { a, b };
+template <class A, class B, K k> struct Range { A x; B y; };
+template <class... T> struct Tu { int v; };
+template <size N, class A, class B, K k> requires (N < 2) constexpr A get(const Range<A, B, k>& s) { return s.x; }
+template <size N, class A, class B, K k> requires ((N == 0 && sizeof(A) > 0) || N == 1) constexpr auto get(Range<A, B, k>&& s) { return s.y; }
+template <size N, class... T> int& get(Tu<T...>& t) { return t.v; }
+template <class T> requires requires(T& t) { get<0>(t); } int element(T&) { return 1; }
+template <class T> int e(T t) { if constexpr (requires { element(t); }) return element(t); else return 42; }
+int main() {
+    if (can<int> || !can<Sub<int, char>> || !can<One<int>> || can<One<char>> || !can<D>) return 50;
+    if (f(5) != 42) return 51;
+    D d; if (f(d) != 1) return 52;
+    if (!cank<Num<4>> || cank<Num<3>> || cank<int>) return 53;
+    if (e(5) != 42 || e(Tu<int>{}) != 1 || e(Range<int, char, K::a>{}) != 1 || e(D{}) != 42) return 54;
+    return 42;
+}

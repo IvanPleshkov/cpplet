@@ -820,6 +820,9 @@ public:
 bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
                               bool with_namespace = false);
 
+// The name of a function definition as its tree has it, `f<char>` in an instance.
+const Node* name_slot_of_definition(const Node& fn);
+
 // #1347 — the enclosing-NAMESPACE prefix of the key's OWN HEAD.
 //
 // #989 qualified a class-template ARGUMENT by its declaring

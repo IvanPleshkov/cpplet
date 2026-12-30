@@ -121,7 +121,7 @@ void spell_member_template_owner_prefix(const ::Declaration* primary,
 // one carries its number.
 //
 // The name of a function definition: the first child of a constructor and a destructor, which have no type before it.
-static const Node* name_slot_of_definition(const Node& fn) {
+const Node* name_slot_of_definition(const Node& fn) {
     const std::size_t at = fn.kind == NodeKind::CtorDef || fn.kind == NodeKind::DtorDef ? 0 : 1;
     return fn.children.size() > 1 ? fn.children[at].get() : nullptr;
 }

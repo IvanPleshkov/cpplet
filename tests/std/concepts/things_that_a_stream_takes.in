@@ -1,0 +1,49 @@
+// `{ o << t } -> same_as<ostream&>`: the operators of a stream are members, templates over the character and those of
+// the program. The one that takes the `t` is the best of them all: the `explicit operator bool` of a stream makes no
+// operand of the built-in `<<`.
+#include <concepts>
+#include <fstream>
+#include <sstream>
+#include <string>
+template <class T> concept Printable = requires(std::ostream& o, const T& t) { { o << t } -> std::same_as<std::ostream&>; };
+template <class T> concept ToFile = requires(std::ofstream& o, const T& t) { { o << t } -> std::same_as<std::ostream&>; };
+
+struct Point { int x; };
+std::ostream& operator<<(std::ostream& o, const Point& p) { return o << p.x; }
+struct Quiet {};
+void operator<<(std::ostream&, const Quiet&) {}
+struct No {};
+struct Number { operator int() const { return 3; } };
+struct Two { operator int() const { return 1; } operator double() const { return 2; } };
+enum Color { red };
+enum class Closed { a };
+
+static_assert(Printable<int> && Printable<double> && Printable<bool> && Printable<char> && Printable<unsigned long>);
+static_assert(Printable<const char*> && Printable<char[4]> && Printable<std::string> && Printable<void*> && Printable<int*>);
+static_assert(Printable<Point> && Printable<Number> && Printable<Color>);
+static_assert(!Printable<No> && !Printable<Quiet> && !Printable<Two> && !Printable<Closed>);
+static_assert(Printable<int[4]> && Printable<int[2][2]> && Printable<bool[2]> && Printable<Point[2]> && Printable<std::ostream*>);
+static_assert(Printable<int Point::*> && Printable<int (Point::*)()> && Printable<int (*)(int)> && Printable<void (*)()>);
+template <class T> concept Taken = requires(std::istream& i, T& t) { { i >> t } -> std::same_as<std::istream&>; };
+static_assert(Taken<int> && Taken<char> && Taken<char[4]> && Taken<std::string> && !Taken<No> && !Taken<const int> && !Taken<int[4]>);
+template <class T> concept Forwarded = requires(std::ostream& o, T&& t) { { o << static_cast<T&&>(t) } -> std::same_as<std::ostream&>; };
+static_assert(Forwarded<char (&)[4]> && Forwarded<int> && Forwarded<Point&> && !Forwarded<No>);
+static_assert(ToFile<int> && ToFile<char> && ToFile<std::string> && ToFile<Point> && !ToFile<No>);
+
+std::string str(const Printable auto&... t) {
+    std::ostringstream o;
+    ((o << t << ' '), ...);
+    return o.str();
+}
+template <Printable T> std::string show(const T& t) { std::ostringstream o; o << t; return o.str(); }
+template <class T> std::string show(const T&) { return "?"; }
+template <Printable T> int only(const T&) { return 1; }   // with nothing else to choose
+
+int main() {
+    if (str(1, "two", 'c', 4.5, std::string("five")) != "1 two c 4.5 five ") return 50;
+    if (show("text") != "text" || show(Point{4}) != "4" || show(Number{}) != "3") return 51;
+    if (show(No{}) != "?" || show(Quiet{}) != "?" || show(Closed::a) != "?") return 52;
+    int a[3]{};
+    if (only(a) != 1) return 53;
+    return 42;
+}

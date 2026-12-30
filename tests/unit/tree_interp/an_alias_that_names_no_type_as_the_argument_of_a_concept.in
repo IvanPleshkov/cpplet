@@ -1,0 +1,30 @@
+// [temp.constr.atomic]/3: an argument of a concept that names no type makes the atoms that use it not satisfied, also
+// where an alias template stands for `typename both<A, B>::type`. It was taken for satisfied until the backend had been
+// asked, and all was compiled a second time (`v | std::views::slide(2)`).
+template <class A, class B> struct both {};
+template <class A> struct both<A, A> { using type = A; };
+template <> struct both<int, long> { using type = long; };
+template <class A, class B> using both_t = typename both<A, B>::type;
+template <class A, class B> using pointer_to_both = both_t<A, B>*;
+
+template <class From, class To> constexpr bool converts = __is_convertible(From, To);
+template <class From, class To> concept convertible = converts<From, To>;
+template <class A, class B> concept with_both = convertible<A, both_t<A, B>>;
+
+struct S {};
+template <class A, class B> int f(A, B) { return 1; }
+template <class A, class B> requires convertible<A, both_t<A, B>> int f(A, B) { return 2; }
+template <class A, class B> int g(A, B) { return 1; }
+template <class A, class B> requires convertible<A*, pointer_to_both<A, B>> int g(A, B) { return 2; }
+
+int main() {
+    if (f(1, 2L) != 2) return 50;
+    if (f(S{}, S{}) != 2) return 51;
+    if (f(S{}, 1) != 1) return 52;
+    if (f(1L, 1) != 1) return 53;
+    if (g(S{}, S{}) != 2) return 54;
+    if (g(S{}, 1) != 1) return 55;
+    static_assert(with_both<int, long> && !with_both<long, int> && !with_both<S, int>);
+    static_assert(!(with_both<S, int> || with_both<int, S>));
+    return 42;
+}

@@ -3539,11 +3539,12 @@ private:
         alloc_fn_forms_[&fn] = f;
         return f;
     }
-    void global_allocation_function(const Function& fn, const std::vector<Value>& args,
+    // `which`: the one that `fn` is, or that it replaces.
+    void global_allocation_function(const Function& fn, Intrinsic which, const std::vector<Value>& args,
                                     Value& out) {
         const std::string_view nm = fn.name;
-        const bool array = fn.intrinsic == Intrinsic::OperatorNewArray
-                           || fn.intrinsic == Intrinsic::OperatorDeleteArray;
+        const bool array = which == Intrinsic::OperatorNewArray
+                           || which == Intrinsic::OperatorDeleteArray;
         const AllocFnForm form = alloc_fn_form(fn);
         const std::uint64_t def_align = tinfo().default_new_align;
         const auto u64 = [](const Value& v) {
@@ -3551,8 +3552,8 @@ private:
         };
         out = Value{};
         out.type = fn.return_type;
-        if (fn.intrinsic == Intrinsic::OperatorNew
-            || fn.intrinsic == Intrinsic::OperatorNewArray) {
+        if (which == Intrinsic::OperatorNew
+            || which == Intrinsic::OperatorNewArray) {
             if (args.empty()) boom("internal: `" + std::string(nm) + "` without a size");
             const std::uint64_t n = u64(args[0]);
             std::uint64_t al = def_align;
@@ -3699,7 +3700,7 @@ private:
         case Intrinsic::OperatorDeleteArray:
             // #2300 T7d-2b review r1 B2 — a call of a replaceable global
             // allocation function the program did not replace.
-            global_allocation_function(fn, args, out);
+            global_allocation_function(fn, fn.intrinsic, args, out);
             return true;
         case Intrinsic::Malloc:
         case Intrinsic::Realloc:
@@ -4775,6 +4776,13 @@ private:
             for (const Value& a : args)
                 if (a.is_indeterminate())
                     indeterminate_use("an argument of `" + std::string(fn.name) + "`");
+        // A constant expression allocates without a call of the program's replacement ([expr.new]/14, [expr.delete]/9).
+        if (const Intrinsic which = const_eval_ && fn.body ? replaced_by(fn) : Intrinsic::None; which != Intrinsic::None) {
+            Value out;
+            global_allocation_function(fn, which, args, out);
+            reg_ = out;
+            return;
+        }
         // #2419 — a replaceable form the program did not replace whose
         // default behaviour calls another form the program DID replace.
         if (is_allocation_intrinsic(fn.intrinsic) && replaced_alloc_fns().any) {
@@ -6487,10 +6495,26 @@ private:
     }
     // #2419 — the replaceable global (de)allocation functions the program
     // defines, found once per run.
-    const ReplacedAllocFns& replaced_alloc_fns() {
+    const ReplacedAllocFns& alloc_fns_of_the_program() {
         if (!shared_->replaced_alloc)
             shared_->replaced_alloc = find_replaced_global_alloc_fns(*module_);
         return *shared_->replaced_alloc;
+    }
+    // Those that a new-expression calls here: none in a constant expression.
+    const ReplacedAllocFns& replaced_alloc_fns() {
+        static const ReplacedAllocFns none;
+        return const_eval_ ? none : alloc_fns_of_the_program();
+    }
+    // The function of the library that `fn` replaces.
+    Intrinsic replaced_by(const Function& fn) {
+        const ReplacedAllocFns& r = alloc_fns_of_the_program();
+        for (int array = 0; r.any && array < 2; ++array)
+            for (int aligned = 0; aligned < 2; ++aligned) {
+                if (r.alloc[array][aligned] == &fn) return array ? Intrinsic::OperatorNewArray : Intrinsic::OperatorNew;
+                for (const Function* const d : r.dealloc[array][aligned])
+                    if (d == &fn) return array ? Intrinsic::OperatorDeleteArray : Intrinsic::OperatorDelete;
+            }
+        return Intrinsic::None;
     }
     AllocationRules alloc_rules() {
         return AllocationRules(module_->target, replaced_alloc_fns());

@@ -1512,8 +1512,10 @@ bool no_deduction_takes(const Declaration& d, const std::vector<const Node*>& ar
     if (!d.is_template || !d.template_decl_node || !params) return false;
     const bool out_of_deduction = names_a_parameter_out_of_deduction(d, *params);
     if (out_of_deduction && written) return false;
+    // A requires-clause takes nothing that no deduction takes, and one without a value is asked for below.
+    const auto may_be_constrained = [](const Declaration&) { return true; };
     if (!out_of_deduction && !ranker_models_the_call({&d}, args, arg_types, st, scope, [](const Declaration*) { return false; },
-                                                     members, {}, false, /*packs=*/true)) return false;
+                                                     members, may_be_constrained, false, /*packs=*/true)) return false;
     SubstitutionMap mapping;
     SubstitutionPackMap packs;
     std::vector<NodePtr> storage;
@@ -2644,6 +2646,9 @@ NodePtr behind_alias_templates(const Node& t, int depth = 0) {
 // parameter of the function template `d` spells: `R()` for `int`, `T*` for a class.
 bool argument_form_differs(const Declaration& d, const Node& p, const Node& a, SymbolTable& st, const Scope* scope) {
     if (const NodePtr aliased = behind_alias_templates(p)) return argument_form_differs(d, *aliased, a, st, scope);
+    // `Mat<T, 3, K>` and a `Mat<T, 2, 2>`.
+    if (p.kind == NodeKind::IntegerLit && a.kind == NodeKind::IntegerLit) return p.int_value != a.int_value;
+    if (p.kind == NodeKind::BoolLit && a.kind == NodeKind::BoolLit) return p.keyword_id != a.keyword_id;
     const Node* const given = ast_helpers::peel_cv(peel_type_alias_chain(&a, st, scope, st.instance_registry()));
     if (!given || tree_has_dependent_name_ref(*given)) return false;
     if (p.kind == NodeKind::QualifiedType) {
@@ -2939,6 +2944,17 @@ bool deduction_provably_fails(SymbolTable& st, const Declaration& d,
         deduced.push_back(now);
         return false;
     };
+    // `view_deduced_type` reads no array, no function and no pointer to a member: each is another type than those in `deduced`.
+    const auto is_unread = [&](const Node& t) {
+        const Node* const named = peel_type_alias_chain(&t, st, scope, st.instance_registry());
+        const Node* const core = named ? peel_ref_cv(*named).core : nullptr;
+        return core && (core->kind == NodeKind::ArrayType || core->kind == NodeKind::FunctionType
+                        || core->kind == NodeKind::MemberPointerType);
+    };
+    const auto is_deduced = [&](std::string_view name, bool but_for_a_pointer = false) {
+        return std::any_of(deduced.begin(), deduced.end(), [&](const Deduced& other) {
+            return other.name == name && !(but_for_a_pointer && other.type.core->kind == NodeKind::PointerType); });
+    };
     for (std::size_t i = 0; i < args.size() && i < arg_types.size(); ++i) {
         const Node* pt = param_type_at(d, static_cast<int>(i));
         if (!pt || !args[i]) return false;
@@ -2975,12 +2991,26 @@ bool deduction_provably_fails(SymbolTable& st, const Declaration& d,
             if (cls && cls->kind == DeclKind::Type && cls->ast_node
                 && (cls->ast_node->kind == NodeKind::EnumDecl
                     || class_provably_no_specialization_of(*cls, primary->name, st))) return true;
+            const auto& written = p.core->children[1]->children;
+            // `operator<<(Os<C>&, C)`: the `C` of an `Os<char>` is `char`.
+            const auto deduces_others = [&](const Node& arguments) {
+                const auto& own = arguments.children;
+                for (std::size_t k = 0; k < written.size() && k < own.size(); ++k) {
+                    if (!written[k] || !own[k] || written[k]->kind == NodeKind::PackExpansion) break;
+                    if (written[k]->kind != NodeKind::NameRef || !is_type_parameter(written[k]->text)
+                        || tree_has_dependent_name_ref(*own[k])) continue;
+                    const DeducedTypeView type = view_deduced_type(*own[k], st, scope);
+                    if (type.core && deduces_another({written[k]->text, type, true, type.is_lvalue_ref || type.is_rvalue_ref})) return true;
+                }
+                return false;
+            };
             const auto is_primary = [&](const Node& head) { return head.resolved_decl == primary; };
             const Node* arguments = nullptr;   // of the one specialization that the class is or derives from
             if (given->kind == NodeKind::TemplateId && given->children.size() == 2 && given->children[0]
                 && given->children[1] && is_primary(*given->children[0])) {
                 // `Box<T>&` drops no `const` ([temp.deduct.call]/4).
                 if (to_non_const_lvalue && view.is_const) return true;
+                if (deduces_others(*given->children[1])) return true;
                 // A base of the class may still have the form.
                 if (cls && cls->introduced_scope && semantics::class_body_of(cls)) {
                     if (only_specialization_of(*cls, primary->name, st) == cls) arguments = given->children[1].get();
@@ -2992,17 +3022,11 @@ bool deduction_provably_fails(SymbolTable& st, const Declaration& d,
                     arguments = instance_argument_list(*base, st.instance_registry());
             }
             if (!arguments) continue;
-            const auto& written = p.core->children[1]->children;
+            if (deduces_others(*arguments)) return true;
             const auto& own = arguments->children;
             for (std::size_t k = 0; k < written.size() && k < own.size(); ++k) {
                 if (!written[k] || !own[k] || written[k]->kind == NodeKind::PackExpansion) break;
                 if (argument_form_differs(d, *written[k], *own[k], st, scope)) return true;
-                // `f(Box<T>&, T)`: the class gives `T` its own argument.
-                if (written[k]->kind != NodeKind::NameRef || !is_type_parameter(written[k]->text)
-                    || tree_has_dependent_name_ref(*own[k])) continue;
-                const DeducedTypeView type = view_deduced_type(*own[k], st, scope);
-                if (type.core && !type.is_lvalue_ref && !type.is_rvalue_ref
-                    && deduces_another({written[k]->text, type, true, false})) return true;
             }
             continue;
         }
@@ -3029,11 +3053,12 @@ bool deduction_provably_fails(SymbolTable& st, const Declaration& d,
                 ? peel_ref_cv(*p.core->children[0]) : RefCvShape{};
             if (to.core && to.core->kind == NodeKind::NameRef && !to.other_wrapper && !to.is_ref
                 && (top_cv_quals(*p.core->children[0]) & kCvVolatile) == 0
-                && is_type_parameter(to.core->text) && given->kind == NodeKind::PointerType
+                && is_type_parameter(to.core->text) && (given->kind == NodeKind::PointerType || (array && !p.is_ref))
                 && !given->children.empty() && given->children[0]) {
                 DeducedTypeView type = view_deduced_type(*given->children[0], st, scope);
                 if (to.is_const) type.is_const = false;
-                if (type.core && deduces_another({to.core->text, type, true, false})) return true;
+                if (type.core ? deduces_another({to.core->text, type, true, false})
+                              : is_unread(*given->children[0]) && is_deduced(to.core->text)) return true;
             }
             continue;
         }
@@ -3053,6 +3078,9 @@ bool deduction_provably_fails(SymbolTable& st, const Declaration& d,
             if (to_non_const_lvalue && !type.is_const && core && typed_as_written && !type.is_lvalue_ref
                 && (is_rvalue(category) || (category == refbind::Category::Unknown && e->kind == NodeKind::CallExpr))
                 && (core->kind == NodeKind::MemberPointerType || names_nullptr_type(*core, st, scope))) return true;
+            // An array becomes a pointer, a function too ([temp.deduct.call]/2), but for a `C&`.
+            if (core && is_unread(*core)
+                && is_deduced(p.core->text, !p.is_ref && core->kind != NodeKind::MemberPointerType)) return true;
             if (!core || !names_nullptr_type(*core, st, scope)) continue;
             type.core = nullptr_t_builtin_node();
         }
@@ -3847,9 +3875,10 @@ bool candidate_refused_by_proof(SymbolTable& st, const Declaration* d,
 // any base: no built-in operator candidate ([over.built] — every one
 // takes only fundamental, enumeration and pointer parameters) can take
 // an operand of this type ([over.best.ics]/6, [over.ics.user]). Nor, unless the
-// operator `takes_null`, for one that converts to `std::nullptr_t` alone.
+// operator `takes_null`, for one that converts to `std::nullptr_t` alone. `implicitly`: an `explicit operator bool` does
+// not count either, which converts no operand of an operator that does not `takes_null` ([over.match.oper]/3).
 bool type_reaches_no_builtin_operator(SymbolTable& st, const Node& type,
-                                      const Scope* scope, bool takes_null) {
+                                      const Scope* scope, bool takes_null, bool implicitly) {
     const RefCvShape s = peel_ref_cv(type);
     if (!s.core || (s.core->kind != NodeKind::NameRef
                     && s.core->kind != NodeKind::QualifiedName
@@ -3860,6 +3889,7 @@ bool type_reaches_no_builtin_operator(SymbolTable& st, const Node& type,
     const Declaration* cls = class_decl_for_type(*s.core, st, scope, registry);
     ConversionTarget number{type, st, scope};
     number.no_null = true;
+    number.argument = implicitly;
     return cls && cls->kind == DeclKind::Type && !cls->is_template
         && !cls->template_decl_node && cls->ast_node
         && cls->ast_node->kind == NodeKind::ClassDecl

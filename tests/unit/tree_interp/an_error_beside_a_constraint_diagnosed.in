@@ -1,0 +1,7 @@
+// The base of `Itself<int>` is wrong whatever the constraint of `pick` says, whose value the backend computes. The
+// functions that it needs are lowered for that, the rest of a program with an error is not.
+constexpr int len(int n) { int* p = new int[n]; int s = 0; for (int i = 0; i < n; ++i) p[i] = 1, s += p[i]; delete[] p; return s; }
+template <class T> requires (len(sizeof(T)) > 3) int pick(T) { return 1; }
+template <class T> int pick(T) { return 2; }
+template <class T> struct Itself : Itself<T> {};
+int main() { Itself<int> a; return pick(1); }

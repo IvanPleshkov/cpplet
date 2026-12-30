@@ -1,0 +1,33 @@
+// `s << t` where `s` has an `explicit operator bool`: that converts no operand of a built-in `<<`, so the functions alone
+// are compared, and one that promotes or converts `t`, or takes a base of `s`, is the best of them.
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <class A, class B> concept Same = same<A, B>;
+template <class C> struct Os {
+    int last = 0;
+    explicit operator bool() const { return true; }
+    Os& operator<<(int) { last = 1; return *this; }
+    Os& operator<<(long) { last = 2; return *this; }
+    Os& operator<<(double) { last = 3; return *this; }
+    Os& operator<<(const void*) { last = 4; return *this; }
+};
+template <class C> Os<C>& operator<<(Os<C>& o, C) { o.last = 5; return o; }
+template <class C> Os<C>& operator<<(Os<C>& o, const C*) { o.last = 6; return o; }
+struct File : Os<char> { int f = 0; };
+struct Pair : Os<char>, Os<int> {};
+struct Closed { }; struct Number { operator int() const { return 7; } }; struct Two { operator int() const; operator double() const; };
+enum Color { red }; enum class Shape { round };
+template <class S, class T> concept Gives = requires(S& s, const T& t) { { s << t } -> Same<Os<char>&>; };
+template <class S, class T> requires Gives<S, T> int put(S& s, const T& t) { s << t; return s.last; }
+template <class S, class T> int put(S&, const T&) { return 0; }
+
+int main() {
+    Os<char> o; File f;
+    if (put(o, 1) != 1 || put(o, 2L) != 2 || put(o, 1.5f) != 3 || put(o, 'c') != 5 || put(o, "text") != 6) return 50;
+    if (put(o, red) != 1 || put(o, Number{}) != 1 || put(o, true) != 1) return 51;
+    int a[3]{}; if (put(o, a) != 4 || put(o, &o) != 4 || put(o, nullptr) != 4) return 52;
+    if (put(o, Closed{}) != 0 || put(o, Two{}) != 0 || put(o, Shape::round) != 0) return 53;
+    if (put(f, 1) != 1 || put(f, 'c') != 5 || put(f, "text") != 6 || put(f, red) != 1 || put(f, Closed{}) != 0) return 54;
+    Pair p; if (put(p, 1) != 0) return 55;   // the operators of two bases
+    return 42;
+}

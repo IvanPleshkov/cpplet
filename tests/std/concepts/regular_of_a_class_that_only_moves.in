@@ -1,0 +1,17 @@
+// `std::regular<std::unique_ptr<int>>`: the function that computes `!__has_adl_swap<T&, T&>` was lowered in the second run
+// before the instances that it needs were asked for, and that counted as another value: "does not settle".
+#include <concepts>
+#include <memory>
+#include <string>
+template <class T> requires std::regular<T> constexpr int kind(const T&) { return 3; }
+template <class T> requires (std::movable<T> && !std::copyable<T>) constexpr int kind(const T&) { return 2; }
+template <class T> constexpr int kind(const T&) { return 1; }
+struct Fixed { Fixed() = default; Fixed(const Fixed&) = delete; };
+int main() {
+    if (kind(std::make_unique<int>(1)) != 2) return 50;
+    if (kind(std::make_unique<int[]>(2)) != 2) return 51;
+    if (kind(std::make_shared<int>(1)) != 3) return 52;
+    if (kind(std::string("a")) != 3 || kind(5) != 3) return 53;
+    if (kind(Fixed()) != 1) return 54;
+    return 42;
+}
