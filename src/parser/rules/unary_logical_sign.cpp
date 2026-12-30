@@ -122,6 +122,16 @@ public:
             const Node* third = peek(p, i, 2);
             if (third && third->kind == NodeKind::ParenGroup) return {};
         }
+        if (!op->text.empty()) {   // `__real__ x` (parser/ast.cpp)
+            auto call = fresh(NodeKind::CallExpr, *op, *operand);
+            auto name = fresh(NodeKind::NameRef, *op, *op);
+            name->text = op->text;
+            auto args = fresh(NodeKind::ArgList, *operand, *operand);
+            args->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
+            call->children.push_back(std::move(name));
+            call->children.push_back(std::move(args));
+            return {index_alive_offset(p, i, 1) + 1 - i, std::move(call)};
+        }
         auto rep = fresh(NodeKind::UnaryOp, *op, *operand);
         rep->punct_id = op->punct_id;
         rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));

@@ -761,7 +761,8 @@ int Compiler::dump_ast() {
     const std::vector<PreprocessedToken> concatenated = concatenator.run(resolved);
 
     TokenLexer token_lexer(diagnostics_, input_path_);
-    const std::vector<Token> tokens = token_lexer.run(concatenated);
+    std::vector<Token> tokens = token_lexer.run(concatenated);
+    write_type_builtins_as_templates(tokens);
 
     StepTraceFile step_trace(input_path_);
     NodePtr root = parse_tokens_spike(tokens, parser_options(step_trace.get(), diagnostics_, input_path_, max_parse_passes_));
@@ -1173,7 +1174,9 @@ int Compiler::run_pipeline(Stage stop) {
         std::vector<PreprocessedToken>().swap(resolved);
         if (anon_ids) *anon_ids = anon_tag_identities(concatenated);
         TokenLexer token_lexer(diagnostics, path);
-        return token_lexer.run(concatenated);
+        std::vector<Token> tokens = token_lexer.run(concatenated);
+        write_type_builtins_as_templates(tokens);
+        return tokens;
     };
     semantics::ProgramMerger merger(diagnostics_);
     std::vector<std::unique_ptr<TuFrontEnd>> tus;

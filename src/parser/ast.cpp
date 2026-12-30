@@ -309,6 +309,12 @@ NodePtr wrap_token_as_node(const Token& token) {
                 node->keyword_id = KeywordId::Alignof;
                 node->text = "__alignof__";
             }
+            // GNU's `__real__ x` stands where `~x` can: that operator with the function to call for a text.
+            if (node->text == "__real__" || node->text == "__real" || node->text == "__imag__" || node->text == "__imag") {
+                node->kind = NodeKind::TokenPunct;
+                node->punct_id = PunctuatorId::Tilde;
+                node->text = node->text[2] == 'r' ? "__cpplet_real" : "__cpplet_imag";
+            }
             break;
         case TokenKind::IntegerLiteral: {
             node->kind = NodeKind::TokenIntLit;

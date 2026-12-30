@@ -3,6 +3,7 @@
 #include "semantics/builtin_kinds.h"
 #include "target/target.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <iterator>
 #include <optional>
@@ -62,6 +63,21 @@ bool has_float128(const target::TargetInfo& ti) { return ti.has_float(target::Fl
     "constexpr {F} __builtin_" NAME "{s}({F} __x, " INT " __n) noexcept { return {M}(6, __x, 0, 0, __n); }\n", Family::Format}
 #define MATH_INT(NAME, INT, OP) {"__builtin_" NAME "{s}", \
     "constexpr " INT " __builtin_" NAME "{s}({F} __x) noexcept { return " INT "({M}_i(" #OP ", __x, 0, 8 * (long long)sizeof(" INT "))); }\n", Family::Format}
+// `make_signed` and `make_unsigned` ([meta.trans.sign]) with `T`, the member of `__cpplet_int_of_size`; `KIND` is `signed`
+// or `unsigned`.
+#define MAKE_SIGN(NAME, T, KIND) {NAME, \
+    "template <class _T> requires ((__is_integral(_T) && !__is_same(_T, bool)) || __is_enum(_T))\n" \
+    "struct __cpplet_" #KIND "_of { using type = typename __cpplet_int_of_size<sizeof(_T)>::" T "; };\n" \
+    "template <class _T> struct __cpplet_" #KIND "_of<const _T> { using type = const typename __cpplet_" #KIND "_of<_T>::type; };\n" \
+    "template <class _T> struct __cpplet_" #KIND "_of<volatile _T>" \
+    " { using type = volatile typename __cpplet_" #KIND "_of<_T>::type; };\n" \
+    "template <class _T> struct __cpplet_" #KIND "_of<const volatile _T>" \
+    " { using type = const volatile typename __cpplet_" #KIND "_of<_T>::type; };\n" \
+    "template <> struct __cpplet_" #KIND "_of<long> { using type = " #KIND " long; };\n" \
+    "template <> struct __cpplet_" #KIND "_of<unsigned long> { using type = " #KIND " long; };\n" \
+    "template <> struct __cpplet_" #KIND "_of<long long> { using type = " #KIND " long long; };\n" \
+    "template <> struct __cpplet_" #KIND "_of<unsigned long long> { using type = " #KIND " long long; };\n" \
+    "template <class _T> using " NAME " = typename __cpplet_" #KIND "_of<_T>::type;\n"}
 // `BODY` of the values `__x` and `__y`, of any two floating types.
 #define COMPARE(NAME, BODY) {"__builtin_" NAME, \
     "template <class _A, class _B> constexpr int __builtin_" NAME "(_A __x, _B __y) noexcept { return " BODY "; }\n"}
@@ -200,6 +216,98 @@ constexpr Row kRows[] = {
     {"__builtin_is_constant_evaluated",
      "constexpr bool __builtin_is_constant_evaluated() noexcept"
      " { if consteval { return true; } else { return false; } }\n"},
+    // --- a type from a type, `__remove_cvref(T)`: read as `__remove_cvref<T>` (`write_type_builtins_as_templates`).
+    // (`__restrict` is no part of a type here.)
+    {"__cpplet_type", "template <class _T> struct __cpplet_type { using type = _T; };\n"},
+    {"__remove_const",
+     "template <class _T> struct __cpplet_no_const : __cpplet_type<_T> {};\n"
+     "template <class _T> struct __cpplet_no_const<const _T> : __cpplet_type<_T> {};\n"
+     "template <class _T> using __remove_const = typename __cpplet_no_const<_T>::type;\n"},
+    {"__remove_volatile",
+     "template <class _T> struct __cpplet_no_volatile : __cpplet_type<_T> {};\n"
+     "template <class _T> struct __cpplet_no_volatile<volatile _T> : __cpplet_type<_T> {};\n"
+     "template <class _T> using __remove_volatile = typename __cpplet_no_volatile<_T>::type;\n"},
+    {"__remove_restrict", "template <class _T> using __remove_restrict = typename __cpplet_type<_T>::type;\n"},
+    {"__remove_cv", "template <class _T> using __remove_cv = __remove_const<__remove_volatile<_T>>;\n"},
+    {"__remove_reference",
+     "template <class _T> struct __cpplet_no_reference : __cpplet_type<_T> {};\n"
+     "template <class _T> struct __cpplet_no_reference<_T&> : __cpplet_type<_T> {};\n"
+     "template <class _T> struct __cpplet_no_reference<_T&&> : __cpplet_type<_T> {};\n"
+     "template <class _T> using __remove_reference = typename __cpplet_no_reference<_T>::type;\n"},
+    {"__remove_reference_t", "template <class _T> using __remove_reference_t = __remove_reference<_T>;\n"},
+    {"__remove_cvref", "template <class _T> using __remove_cvref = __remove_cv<__remove_reference<_T>>;\n"},
+    {"__remove_pointer",
+     "template <class _T> struct __cpplet_no_pointer : __cpplet_type<_T> {};\n"
+     "template <class _T> struct __cpplet_no_pointer<_T*> : __cpplet_type<_T> {};\n"
+     "template <class _T> struct __cpplet_no_pointer<_T* const> : __cpplet_type<_T> {};\n"
+     "template <class _T> struct __cpplet_no_pointer<_T* volatile> : __cpplet_type<_T> {};\n"
+     "template <class _T> struct __cpplet_no_pointer<_T* const volatile> : __cpplet_type<_T> {};\n"
+     "template <class _T> using __remove_pointer = typename __cpplet_no_pointer<_T>::type;\n"},
+    // `void() const` has no pointer and no reference.
+    {"__add_pointer",
+     "template <class _T> struct __cpplet_to_pointer : __cpplet_type<_T> {};\n"
+     "template <class _T> requires requires { typename __cpplet_type<__remove_reference<_T>*>; }\n"
+     "struct __cpplet_to_pointer<_T> : __cpplet_type<__remove_reference<_T>*> {};\n"
+     "template <class _T> using __add_pointer = typename __cpplet_to_pointer<_T>::type;\n"},
+    {"__add_lvalue_reference",
+     "template <class _T> struct __cpplet_to_lvalue_reference : __cpplet_type<_T> {};\n"
+     "template <class _T> requires requires { typename __cpplet_type<_T&>; }\n"
+     "struct __cpplet_to_lvalue_reference<_T> : __cpplet_type<_T&> {};\n"
+     "template <class _T> using __add_lvalue_reference = typename __cpplet_to_lvalue_reference<_T>::type;\n"},
+    {"__add_rvalue_reference",
+     "template <class _T> struct __cpplet_to_rvalue_reference : __cpplet_type<_T> {};\n"
+     "template <class _T> requires requires { typename __cpplet_type<_T&&>; }\n"
+     "struct __cpplet_to_rvalue_reference<_T> : __cpplet_type<_T&&> {};\n"
+     "template <class _T> using __add_rvalue_reference = typename __cpplet_to_rvalue_reference<_T>::type;\n"},
+    {"__remove_extent",
+     "template <class _T> struct __cpplet_no_extent : __cpplet_type<_T> {};\n"
+     "template <class _T> struct __cpplet_no_extent<_T[]> : __cpplet_type<_T> {};\n"
+     "template <class _T, decltype(sizeof 0) _N> struct __cpplet_no_extent<_T[_N]> : __cpplet_type<_T> {};\n"
+     "template <class _T> using __remove_extent = typename __cpplet_no_extent<_T>::type;\n"},
+    {"__remove_all_extents",
+     "template <class _T> struct __cpplet_no_extents : __cpplet_type<_T> {};\n"
+     "template <class _T> struct __cpplet_no_extents<_T[]> : __cpplet_no_extents<_T> {};\n"
+     "template <class _T, decltype(sizeof 0) _N> struct __cpplet_no_extents<_T[_N]> : __cpplet_no_extents<_T> {};\n"
+     "template <class _T> using __remove_all_extents = typename __cpplet_no_extents<_T>::type;\n"},
+    {"__decay",
+     "template <class _T, bool = __is_array(_T), bool = __is_function(_T)> struct __cpplet_decayed"
+     " : __cpplet_type<__remove_cv<_T>> {};\n"
+     "template <class _T> struct __cpplet_decayed<_T, true, false> : __cpplet_type<__remove_extent<_T>*> {};\n"
+     "template <class _T> struct __cpplet_decayed<_T, false, true> : __cpplet_type<__add_pointer<_T>> {};\n"
+     "template <class _T> using __decay = typename __cpplet_decayed<__remove_reference<_T>>::type;\n"},
+    {"__cpplet_int_of_size",
+     "template <decltype(sizeof 0) _N, int = _N == 1 ? 0 : _N == sizeof(short) ? 1 : _N == sizeof(int) ? 2 :"
+     " _N == sizeof(long) ? 3 : _N == sizeof(long long) ? 4 : 5> struct __cpplet_int_of_size;\n"
+     "template <decltype(sizeof 0) _N> struct __cpplet_int_of_size<_N, 0>"
+     " { using is_signed = signed char; using is_unsigned = unsigned char; };\n"
+     "template <decltype(sizeof 0) _N> struct __cpplet_int_of_size<_N, 1>"
+     " { using is_signed = short; using is_unsigned = unsigned short; };\n"
+     "template <decltype(sizeof 0) _N> struct __cpplet_int_of_size<_N, 2>"
+     " { using is_signed = int; using is_unsigned = unsigned int; };\n"
+     "template <decltype(sizeof 0) _N> struct __cpplet_int_of_size<_N, 3>"
+     " { using is_signed = long; using is_unsigned = unsigned long; };\n"
+     "template <decltype(sizeof 0) _N> struct __cpplet_int_of_size<_N, 4>"
+     " { using is_signed = long long; using is_unsigned = unsigned long long; };\n"
+     "#ifdef __SIZEOF_INT128__\n"
+     "template <decltype(sizeof 0) _N> struct __cpplet_int_of_size<_N, 5>"
+     " { using is_signed = __int128; using is_unsigned = unsigned __int128; };\n"
+     "#endif\n"},
+    MAKE_SIGN("__make_signed", "is_signed", signed),
+    MAKE_SIGN("__make_unsigned", "is_unsigned", unsigned),
+    // `__real__ x` and `__imag__ x` of what is no complex number (there is none here): `x` itself, and 0. The parser makes
+    // a call of them.
+    {"__cpplet_real",
+     "template <class _T> requires (__is_arithmetic(_T) || (__is_enum(_T) && !__is_scoped_enum(_T)))\n"
+     "constexpr _T& __cpplet_real(_T& __x) noexcept { return __x; }\n"
+     "template <class _T> requires (__is_arithmetic(_T) || (__is_enum(_T) && !__is_scoped_enum(_T)))\n"
+     "constexpr _T __cpplet_real(_T&& __x) noexcept { return __x; }\n"},
+    {"__cpplet_imag",
+     "template <class _T> requires (__is_arithmetic(_T) || (__is_enum(_T) && !__is_scoped_enum(_T)))\n"
+     "constexpr _T __cpplet_imag(const _T&) noexcept { return _T(); }\n"},
+    {"__real__", "using __cpplet_real_type = decltype(__cpplet_real(0));\n"},
+    {"__real", "using __cpplet_real_type = decltype(__cpplet_real(0));\n"},
+    {"__imag__", "using __cpplet_imag_type = decltype(__cpplet_imag(0));\n"},
+    {"__imag", "using __cpplet_imag_type = decltype(__cpplet_imag(0));\n"},
     {"__builtin_launder", "template <class _T> constexpr _T* __builtin_launder(_T* __p) noexcept { return __p; }\n"},
     // The size of a named array; of anything else it is not known.
     {"__builtin_object_size",
@@ -594,6 +702,7 @@ constexpr Row kRows[] = {
      "template <class _T> inline void __sync_lock_release(volatile _T* __p) noexcept { __atomic_store_n(__p, 0, 3); }\n"},
 };
 
+#undef MAKE_SIGN
 #undef MATH1
 #undef MATH2
 #undef MATH_SCALE
@@ -676,9 +785,23 @@ std::string definition_of(const Found& f) {
     return out;
 }
 
+// `__real__ x`, `__imag__ x`: operators, no functions.
+bool is_part_of_complex(std::string_view name) {
+    return name == "__real__" || name == "__real" || name == "__imag__" || name == "__imag";
+}
+
+// The builtins that make a type from a type.
+bool is_type_builtin(std::string_view name) {
+    constexpr std::string_view kTypes[] = {
+        "__remove_cv", "__remove_const", "__remove_volatile", "__remove_restrict", "__remove_reference",
+        "__remove_reference_t", "__remove_cvref", "__remove_pointer", "__remove_extent", "__remove_all_extents",
+        "__add_pointer", "__add_lvalue_reference", "__add_rvalue_reference", "__decay", "__make_signed", "__make_unsigned"};
+    return name.size() > 6 && name.substr(0, 2) == "__" && std::find(std::begin(kTypes), std::end(kTypes), name) != std::end(kTypes);
+}
+
 bool may_have_row(std::string_view name) {
     return name.substr(0, 10) == "__builtin_" || name.substr(0, 9) == "__atomic_" || name.substr(0, 7) == "__sync_"
-        || name.substr(0, 9) == "__cpplet_";
+        || name.substr(0, 9) == "__cpplet_" || is_type_builtin(name) || is_part_of_complex(name);
 }
 
 class Prelude {
@@ -733,6 +856,26 @@ constexpr const char* kImplicitAllocationFunctions =
 
 }  // namespace
 
+void write_type_builtins_as_templates(std::vector<Token>& tokens) {
+    const auto is = [&](std::size_t k, PunctuatorId id) {
+        const auto* const p = k < tokens.size() ? std::get_if<PunctuatorId>(&tokens[k].payload) : nullptr;
+        return p && *p == id;
+    };
+    for (std::size_t k = 0; k + 2 < tokens.size(); ++k) {
+        const auto* const name = tokens[k].kind == TokenKind::Identifier
+            ? std::get_if<std::string_view>(&tokens[k].payload) : nullptr;
+        if (!name || !is(k + 1, PunctuatorId::LeftParen) || !is_type_builtin(*name)) continue;
+        std::size_t depth = 0, end = k + 1;
+        for (; end < tokens.size(); ++end) {
+            if (is(end, PunctuatorId::LeftParen)) ++depth;
+            else if (is(end, PunctuatorId::RightParen) && --depth == 0) break;
+        }
+        if (end == tokens.size()) return;
+        tokens[k + 1].payload = PunctuatorId::Less;
+        tokens[end].payload = PunctuatorId::Greater;
+    }
+}
+
 std::string library_builtin_prelude(const std::vector<Token>& tokens, const target::TargetInfo& ti) {
     Prelude prelude(ti);
     bool names_alloc_fn = false, has_std_new = false;
@@ -767,7 +910,7 @@ bool has_builtin(std::string_view name, const target::TargetInfo& ti) {
     for (const std::string_view own : kOwn)
         if (own == name) return true;
     if (const auto special = semantics::builtin_float_special(name)) return ti.has_float(special->kind);
-    if (!may_have_row(name) || name.substr(0, 9) == "__cpplet_") return false;
+    if (!may_have_row(name) || name.substr(0, 9) == "__cpplet_" || is_part_of_complex(name)) return false;
     const Found f = find_row(name);
     return f.row && (!f.row->present || f.row->present(ti));
 }

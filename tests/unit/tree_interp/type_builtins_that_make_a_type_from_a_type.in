@@ -1,0 +1,76 @@
+// The builtins of clang++ (three of them g++'s too) that make a type from a type (#3485).
+template <class A, class B> constexpr bool same = __is_same(A, B);
+struct S {};
+enum E : unsigned short { zero };
+enum class W : long long { zero };
+using plain = int(char);
+using bound = int(char) const;
+
+static_assert(same<__remove_cv(const volatile int), int> && same<__remove_cv(const int*), const int*>);
+static_assert(same<__remove_cv(const int[3]), int[3]> && same<__remove_cv(const int&), const int&>);
+static_assert(same<__remove_const(const volatile int), volatile int> && same<__remove_volatile(const volatile int), const int>);
+static_assert(same<__remove_reference_t(int&), int> && same<__remove_reference_t(const S&&), const S> && same<__remove_reference_t(void), void>);
+static_assert(same<__remove_cvref(const int&), int> && same<__remove_cvref(volatile S&&), S> && same<__remove_cvref(int* const&), int*>);
+static_assert(same<__remove_cvref(const int (&)[2]), int[2]> && same<__remove_cvref(plain&), plain>);
+static_assert(same<__remove_pointer(int*), int> && same<__remove_pointer(const char* const), const char> && same<__remove_pointer(int), int>);
+static_assert(same<__remove_pointer(plain*), plain> && same<__remove_pointer(int**), int*>);
+static_assert(same<__add_pointer(int), int*> && same<__add_pointer(int&), int*> && same<__add_pointer(void), void*>);
+static_assert(same<__add_pointer(plain), plain*>);
+static_assert(same<__add_lvalue_reference(int), int&> && same<__add_lvalue_reference(int&&), int&> && same<__add_lvalue_reference(void), void>);
+static_assert(same<__add_rvalue_reference(int), int&&> && same<__add_rvalue_reference(int&), int&> && same<__add_rvalue_reference(const void), const void>);
+static_assert(same<__add_rvalue_reference(plain), plain&&>);
+static_assert(same<__decay(const int), int> && same<__decay(int (&)[3]), int*> && same<__decay(const char[4]), const char*>);
+static_assert(same<__decay(plain), plain*> && same<__decay(plain&), plain*> && same<__decay(int[2][3]), int (*)[3]> && same<__decay(void), void>);
+static_assert(same<__remove_extent(int[2][3]), int[3]> && same<__remove_extent(int[]), int> && same<__remove_extent(int), int>);
+static_assert(same<__remove_all_extents(const int[2][3]), const int> && same<__remove_all_extents(int[][3]), int> && same<__remove_all_extents(S), S>);
+static_assert(same<__make_signed(unsigned), int> && same<__make_unsigned(long), unsigned long> && same<__make_unsigned(const char), const unsigned char>);
+static_assert(same<__make_signed(char), signed char> && same<__make_unsigned(E), unsigned short> && same<__make_signed(volatile E), volatile short>);
+static_assert(same<__make_signed(unsigned long long), long long> && sizeof(__make_unsigned(W)) == 8 && same<__make_unsigned(char16_t), unsigned short>);
+static_assert(same<__make_signed(char8_t), signed char> && __is_signed(__make_signed(wchar_t)) && sizeof(__make_signed(wchar_t)) == sizeof(wchar_t));
+#ifdef __SIZEOF_INT128__
+static_assert(same<__make_unsigned(__int128), unsigned __int128> && same<__make_signed(unsigned __int128), __int128>);
+#endif
+#if !__has_builtin(__remove_cvref) || !__has_builtin(__remove_cv) || !__has_builtin(__decay) || !__has_builtin(__make_signed)
+#error "they are there"
+#endif
+
+template <class T> using pointer_to = __add_pointer(T);
+template <class T> using reference_to = __add_lvalue_reference(T);
+static_assert(same<pointer_to<bound>, bound> && same<reference_to<bound>, bound> && same<pointer_to<S&&>, S*>);
+
+// In guards, as an argument, a base, a parameter, a type of an object.
+template <class T> struct O {
+    template <class U> static constexpr bool is_other(U&&) { return !__is_same(__remove_cvref(U), O); }
+    template <class U> requires (!__is_same(__remove_cvref(U), O)) static constexpr int chosen(U&&) { return 1; }
+    static constexpr int chosen(...) { return 2; }
+};
+template <class T, class U> struct which { static constexpr int value = 1; };
+template <class T> struct which<T, int> { static constexpr int value = 2; };
+template <class T> struct by_type { static constexpr int value = which<T, __remove_cv(const int)>::value; };
+template <class T> struct holds : which<char, __remove_cvref(T)> { __remove_cvref(T) member{}; using type = __decay(T); };
+template <class T> __remove_cvref(T) copy(T&& t) { return t; }
+template <class T> auto pointer(T& t) -> __add_pointer(T) { return &t; }
+template <class T> int element(const T& t) { __remove_extent(T) first = t[0]; return first; }
+template <class... T> constexpr int ints() { return (0 + ... + __is_same(__remove_cvref(T), int)); }
+template <class T> using bare = __remove_cvref(T);
+template <class T> int deduced(bare<T>, T) { return sizeof(T); }
+
+int main() {
+    O<S> o;
+    if (O<S>::is_other(o) || !O<S>::is_other(1) || O<S>::chosen(o) != 2 || O<S>::chosen(3) != 1) return 50;
+    if (which<S, __remove_cv(int)>::value != 2 || by_type<S>::value != 2) return 51;
+    holds<const int&> h;
+    if (h.value != 2 || h.member != 0 || !same<holds<int(&)[2]>::type, int*>) return 52;
+    h.member = 7;
+    int n = copy(h.member);
+    if (n != 7 || *pointer(n) != 7) return 53;
+    int several[2] = {4, 5};
+    if (element(several) != 4) return 54;
+    if (ints<int, const int&, long, int&&>() != 3) return 55;
+    const __remove_cvref(int&) k = 6;
+    __make_unsigned(int) u = -1;
+    if (k != 6 || !(u > 0) || sizeof(__remove_cvref(short&)) != 2) return 56;
+    __remove_reference_t(int&) i = 8, *p = &i;
+    if (*p != 8 || static_cast<__remove_cvref(const long&)>(p != nullptr) != 1 || deduced<char>('a', 'b') != 1) return 57;
+    return 42;
+}

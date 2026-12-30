@@ -1048,7 +1048,7 @@ bool array_bound_not_positive(const Node& array, const SubstitutionMap& mapping,
 // The compound type `t` cannot be formed from the types its parts are substituted by
 // ([temp.deduct.general]/11): a reference to `void`, a pointer to a reference, an array of
 // `void`, references, functions or arrays without a bound, a pointer to a member of no class, a function that
-// returns an array or a function or has a `void` parameter.
+// returns an array or a function or has a `void` parameter; a pointer or a reference to `int() const` ([dcl.fct]/8).
 bool compound_type_cannot_be_formed(const Node& t, const SubstitutionMap& mapping,
                                     const SubstitutionPackMap& pack_mapping, SymbolTable& st,
                                     const Scope* scope) {
@@ -1085,13 +1085,20 @@ bool compound_type_cannot_be_formed(const Node& t, const SubstitutionMap& mappin
     const auto is_void = [](const Node* n) {
         return n && n->kind == NodeKind::BuiltinType && n->keyword_id == KeywordId::Void;
     };
+    const auto is_function_of_an_object = [](const Node* n) {
+        return n && n->kind == NodeKind::FunctionType
+            && (n->keyword_id == KeywordId::Const || n->keyword_id == KeywordId::Volatile || n->punct_id == PunctuatorId::Amp
+                || n->punct_id == PunctuatorId::LogicalAnd);
+    };
     if (t.children.empty()) return false;
     switch (t.kind) {
-    case NodeKind::ReferenceType:
-        return is_void(part(t.children[0].get()));
+    case NodeKind::ReferenceType: {
+        const Node* const p = part(t.children[0].get());
+        return is_void(p) || is_function_of_an_object(p);
+    }
     case NodeKind::PointerType: {
         const Node* const p = part(t.children[0].get());
-        return p && p->kind == NodeKind::ReferenceType;
+        return p && (p->kind == NodeKind::ReferenceType || is_function_of_an_object(p));
     }
     case NodeKind::ArrayType: {
         const Node* const p = part(t.children[0].get());

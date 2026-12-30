@@ -24,5 +24,9 @@ struct TargetInfo;
 // the allocation functions (#2469) when the translation unit needs them.
 std::string library_builtin_prelude(const std::vector<Token>& tokens, const target::TargetInfo& ti);
 
+// `__remove_cvref(T)`, a type from a type, is `__remove_cvref<T>` from here on: an alias template of the table, which may
+// stand wherever a type may.
+void write_type_builtins_as_templates(std::vector<Token>& tokens);
+
 // `__has_builtin(name)`.
 bool has_builtin(std::string_view name, const target::TargetInfo& ti);
