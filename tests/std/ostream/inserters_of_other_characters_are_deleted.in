@@ -1,0 +1,60 @@
+// [ostream.syn]: the inserters of `basic_ostream<char>` for wchar_t, char8_t, char16_t and char32_t, those of
+// `basic_ostream<wchar_t>` for char8_t, char16_t and char32_t, and those for pointers to them, are deleted: `std::cout << L'a'`
+// printed 97. What each stream took before goes where it went.
+#include <ostream>
+#include <sstream>
+#include <string>
+#include <string_view>
+
+struct ToInt { operator int() const { return 7; } };
+struct ToDouble { operator double() const { return 1.5; } };
+struct Own {};
+template <class C, class T> std::basic_ostream<C, T>& operator<<(std::basic_ostream<C, T>& o, const Own&) { return o << "own"; }
+enum Plain { three = 3 };
+enum OfShort : short { five = 5 };
+enum OfChar : char { letter = 'f' };
+
+template <class T> bool prints(const T& v, std::string_view text) {
+    std::ostringstream o;
+    o << v;
+    return o.str() == text;
+}
+template <class T> bool prints_wide(const T& v, std::wstring_view text) {
+    std::wostringstream o;
+    o << v;
+    return o.str() == text;
+}
+
+template <class O, class T> concept insertable = requires(O& o, const T& t) { o << t; };
+template <class O> constexpr bool takes_its_characters_alone = insertable<O, typename O::char_type> && insertable<O, char>
+    && insertable<O, int> && insertable<O, bool> && insertable<O, const void*> && insertable<O, const char*> && insertable<O, Own>
+    && insertable<O, ToInt> && insertable<O, Plain> && !insertable<O, char8_t> && !insertable<O, char16_t>
+    && !insertable<O, char32_t> && !insertable<O, const char8_t*> && !insertable<O, const char16_t*> && !insertable<O, const char32_t*>;
+static_assert(takes_its_characters_alone<std::ostream> && takes_its_characters_alone<std::ostringstream>);
+static_assert(takes_its_characters_alone<std::wostream> && takes_its_characters_alone<std::wostringstream>);
+static_assert(!insertable<std::ostream, wchar_t> && !insertable<std::ostringstream, wchar_t> && !insertable<std::ostream, const wchar_t*>);
+
+int main() {
+    const char text[] = "ab";
+    const wchar_t wide[] = L"ab";
+    int n = 0;
+    if (!prints('a', "a") || !prints(static_cast<signed char>('b'), "b") || !prints(static_cast<unsigned char>('c'), "c")) return 50;
+    if (!prints(true, "1") || !prints(short(-1), "-1") || !prints(static_cast<unsigned short>(2), "2") || !prints(3, "3")) return 51;
+    if (!prints(4u, "4") || !prints(5l, "5") || !prints(6ul, "6") || !prints(7ll, "7") || !prints(8ull, "8")) return 52;
+    if (!prints(1.5f, "1.5") || !prints(2.5, "2.5") || !prints(3.5l, "3.5")) return 53;
+    if (!prints(text, "ab") || !prints(static_cast<const char*>(text), "ab") || !prints(std::string("s"), "s") || !prints(std::string_view("v"), "v")) return 54;
+    if (!prints(reinterpret_cast<const signed char*>(text), "ab") || !prints(reinterpret_cast<const unsigned char*>(text), "ab")) return 55;
+    if (!prints(nullptr, "nullptr") || prints(static_cast<const void*>(&n), "") || prints(&n, "") || prints(&n, "0")) return 56;
+    if (!prints(three, "3") || !prints(five, "5") || !prints(letter, "f")) return 57;
+    if (!prints(ToInt{}, "7") || !prints(ToDouble{}, "1.5") || !prints(Own{}, "own")) return 58;
+    if (!prints_wide(L'a', L"a") || !prints_wide('a', L"a") || !prints_wide(wide, L"ab") || !prints_wide("ab", L"ab")) return 59;
+    if (!prints_wide(static_cast<const wchar_t*>(wide), L"ab") || !prints_wide(std::wstring(L"s"), L"s") || !prints_wide(three, L"3")) return 60;
+    if (!prints_wide(7, L"7") || !prints_wide(true, L"1") || !prints_wide(1.5, L"1.5") || !prints_wide(ToInt{}, L"7") || !prints_wide(Own{}, L"own")) return 61;
+    std::ostringstream o;
+    o << 'a' + 1 << +'a' << static_cast<int>(L'a') << static_cast<char>(u'x');
+    if (o.str() != "989797x") return 62;
+    std::ostringstream() << 'r' << 1;
+    // The deleted inserters take no rvalue: the member for `int` prints this one.
+    if (static_cast<std::ostringstream&>(std::ostringstream() << L'a').str() != "97") return 63;
+    return 42;
+}

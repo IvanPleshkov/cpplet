@@ -1,0 +1,21 @@
+// [ostream.syn]: these inserters are deleted. Each line printed a number or an address.
+#include <iostream>
+
+int main() {
+    const char16_t* const p = u"p";
+    std::cout << L'a';
+    std::cout << u8'a';
+    std::cout << u'a' << 1;
+    std::cout << U'a';
+    std::cout << L"text";
+    std::cout << u8"text";
+    std::cout << p;
+    std::cout << U"text";
+    std::wcout << u8'a';
+    std::wcout << u'a';
+    std::wcout << U'a';
+    std::wcout << u8"text";
+    std::wcout << p;
+    std::wcout << U"text";
+    return 0;
+}
