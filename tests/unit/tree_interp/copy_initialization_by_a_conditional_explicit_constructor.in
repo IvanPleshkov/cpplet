@@ -1,0 +1,61 @@
+// Copy-initialization leaves out the constructor templates that are explicit for the argument at hand, and those alone:
+// one with `explicit(c)` whose `c` is false takes the argument beside a better one that is explicit. The better one was
+// taken, and the program refused.
+template <class T> struct W { T t{}; };
+
+struct Wide {
+    int by;
+    template <class U> explicit Wide(U&) : by(1) {}
+    template <class U> explicit(sizeof(U) > 8) Wide(const U&) : by(2) {}
+};
+struct Wrapped {
+    int by;
+    template <class U> explicit(sizeof(U) > 2) Wrapped(U&) : by(1) {}
+    template <class U> explicit(sizeof(U) > 8) Wrapped(const W<U>&) : by(2) {}
+};
+struct Deleted {
+    int by;
+    template <class U> explicit Deleted(const U&) = delete;
+    template <class U> explicit(sizeof(U) > 8) Deleted(U) : by(2) {}
+};
+template <class T> struct Of {
+    int by;
+    template <class U> requires(sizeof(U) < 100) explicit(sizeof(U) != sizeof(T)) Of(U&&) : by(1) {}
+    template <class U> explicit(sizeof(U) == sizeof(T)) Of(const W<U>&, int = 0) : by(2) {}
+};
+// The best of all is explicit for a small lvalue: of the others the one with the pack binds it better than `const U&`.
+struct Packed {
+    int by;
+    template <class U> explicit(sizeof(U) > 8) Packed(const U&) : by(1) {}
+    template <class U> explicit(sizeof(U) < 8) Packed(U&&) : by(2) {}
+    template <class U, class... As> explicit(sizeof(U) > 8) Packed(U&&, As&&...) : by(3) {}
+};
+struct Made { int by; Made(Wrapped w) : by(w.by) {} };
+
+int wide(Wide w) { return w.by; }
+int wrapped(const Wrapped& w) { return w.by; }
+int deleted(Deleted d) { return d.by; }
+int of(Of<int> o) { return o.by; }
+int packed(Packed p) { return p.by; }
+Wrapped give(W<int>& w) { return w; }
+
+int main() {
+    long l = 1;
+    W<int> w;
+    W<char> c;
+    if (wide(l) != 2) return 50;
+    if (wrapped(w) != 2 || wrapped(c) != 1) return 51;
+    if (deleted(w) != 2) return 52;
+    if (of(1) != 1 || of(w) != 1 || of(c) != 2) return 53;
+    Wrapped q = w, d(w), e{w};
+    if (q.by != 2 || d.by != 1 || e.by != 1) return 54;
+    if (give(w).by != 2 || Made(w).by != 2) return 55;
+    Wrapped two[] = {w, c};
+    if (two[0].by != 2 || two[1].by != 1) return 56;
+    q = w;
+    if (q.by != 2) return 57;
+    const W<int> k;
+    Packed p = c, r(c);
+    if (packed(w) != 3 || packed(k) != 1 || packed(W<char>{}) != 3 || p.by != 3 || r.by != 2) return 58;
+    return 42;
+}

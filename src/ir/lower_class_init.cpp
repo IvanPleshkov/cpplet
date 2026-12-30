@@ -5439,7 +5439,7 @@ Function* Lowerer::try_converting_ctor_template(Class* cls, const Node& args_hol
     std::size_t explicit_n = 0, plain_n = 0;
     callable_select::count_ctor_templates_by_explicitness(cls, explicit_n, plain_n,
                                                           module_->target.info);
-    if (explicit_n == 0 || plain_n == 0) return nullptr;
+    if (explicit_n == 0 || explicit_n + plain_n < 2) return nullptr;
     ctor_templates_asked_ = CtorTemplates::Converting;
     Function* f = try_instantiate_own_ctor_template(
         cls, args_holder, loc_src, constraints, first_arg_cat);
@@ -5712,8 +5712,9 @@ Function* Lowerer::try_instantiate_own_ctor_template(
     }
     if (!class_body) return nullptr;
     const auto is_asked = [&](const Node& member) {
+        bool conditional = false;   // the value is asked with the arguments of the template, below
         return asked == CtorTemplates::Converting
-            ? !callable_select::ctor_template_is_explicit(member, module_->target.info)
+            ? !callable_select::ctor_template_is_explicit(member, module_->target.info, &conditional) || conditional
             : asked == CtorTemplates::All || template_takes_initializer_list(member, st_);
     };
     // Synthesise an ArgList from args_holder's children — the
@@ -5831,18 +5832,23 @@ Function* Lowerer::try_instantiate_own_ctor_template(
         if (!declared && constraints == CtorTemplateConstraints::RequireGuards) return false;
         const AssociatedConstraints all = declared ? declared->associated_constraints()
                                                    : AssociatedConstraints{template_head_constraint(member), nullptr};
-        if (!all) return true;
+        const Scope* const written = st_.scope_for(&member);
+        const auto converts = [&] {
+            return asked != CtorTemplates::Converting
+                || !template_specialization_is_explicit(member, callable_select::ctor_template_is_explicit(member, module_->target.info),
+                                                        mapping, packs, st_, written ? written : enclosing_scope);
+        };
+        if (!all) return converts();
         if (constraints == CtorTemplateConstraints::RequireProven
             && ((all.head && constraint_reaches_requires_expr(*all.head, enclosing_scope))
                 || (all.trailing && constraint_reaches_requires_expr(*all.trailing, enclosing_scope)))) {
             return false;   // see the enum: no proof available
         }
         // `requires (number<T>())` calls the static member of the class that the constructor is in.
-        const Scope* const written = st_.scope_for(&member);
         const SubstitutionContext written_in(written ? written : enclosing_scope);
         const auto result = evaluate_associated_constraints(all, mapping, packs, st_, enclosing_scope);
         return result.satisfied
-            && (constraints == CtorTemplateConstraints::Decide || !result.undecided);
+            && (constraints == CtorTemplateConstraints::Decide || !result.undecided) && converts();
     };
 
     // Deduce + instantiate the ctor wrapped by template-decl `member`,
@@ -5933,6 +5939,16 @@ Function* Lowerer::try_instantiate_own_ctor_template(
         storage.clear();
         return deduce_template_args(member, synth_args, st_, enclosing_scope, mapping, packs, storage,
                                     /*ignore_non_deduced_params=*/true);
+    };
+    // One that is explicit for these arguments is no candidate of a conversion: it must not win the ranking.
+    const auto is_candidate = [&](const Node& member) {
+        if (!is_asked(member)) return false;
+        if (asked != CtorTemplates::Converting) return true;
+        mark_dependent_names(st_, const_cast<Node&>(member));
+        SubstitutionMap mapping;
+        SubstitutionPackMap packs;
+        std::vector<NodePtr> storage;
+        return !deduce(member, mapping, packs, storage) || constraint_satisfied(member, mapping, packs);
     };
     auto instantiate_member = [&](const Node& member) -> Function* {
         if (rvalue_ref_param_refuses_lvalue_arg(member)) return nullptr;
@@ -6231,7 +6247,7 @@ Function* Lowerer::try_instantiate_own_ctor_template(
             }
         }
         if (!wrapped) continue;
-        if (!is_asked(*member)) continue;
+        if (!is_candidate(*member)) continue;
         pass1.push_back({member.get(), rvalue_bind_score(wrapped),
                          pass1.size()});
     }
@@ -6277,7 +6293,7 @@ Function* Lowerer::try_instantiate_own_ctor_template(
     // `template<class U> explicit B(U*, int)` out, which is better than `B(U, int)`.
     std::vector<const Node*> callable;
     for (const Node* member : ctor_templates_callable_with(cls, call_arity)) {
-        if (!is_asked(*member)) continue;
+        if (!is_candidate(*member)) continue;
         mark_dependent_names(st_, const_cast<Node&>(*member));
         callable.push_back(member);
     }

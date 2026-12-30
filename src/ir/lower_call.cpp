@@ -6815,7 +6815,10 @@ bool Lowerer::expr_type_is_nullptr_t(const Node& ast) {
             ty = aliased;
             continue;
         }
-        break;
+        // …or through a template, `std::remove_cvref_t<std::nullptr_t>`.
+        const Node* const behind = peel_type_alias_chain(ty, st_, current_scope_, &reg_);
+        if (!behind || behind == ty) break;
+        ty = behind;
     }
     return ty && ty->kind == NodeKind::BuiltinType
         && ty->keyword_id == KeywordId::Nullptr;

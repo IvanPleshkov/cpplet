@@ -711,11 +711,12 @@ bool takes_one_pack(const Declaration& d) {
 // `reads_it`: is the constraint of a function, not one of sizes alone, known to hold and to order nothing?
 // `zeros`: a `0` is ranked as what it is, a number and a null pointer constant.
 // `packs`: templates with packs are read, which the ranker does not order for certain.
+// `defaults`: `reads_it` answers for a template with default arguments, too, `enable_if_t<c<T>, int> = 0`.
 bool ranker_models_the_call(const std::vector<const Declaration*>& functions, const std::vector<const Node*>& args,
                             const std::vector<NodePtr>& arg_types, SymbolTable& st, const Scope* scope,
                             const std::function<bool(const Declaration*)>& refused, bool members,
                             const std::function<bool(const Declaration&)>& reads_it, bool zeros,
-                            bool packs) {
+                            bool packs, bool defaults) {
     for (std::size_t i = 0; i < args.size(); ++i) {
         const Node* a = args[i];
         while (a->kind == NodeKind::ParenExpr && !a->children.empty() && a->children[0]) a = a->children[0].get();
@@ -766,7 +767,7 @@ bool ranker_models_the_call(const std::vector<const Declaration*>& functions, co
     const auto modelled = [&](const Declaration& d) {
         if (!plain_signature(d, /*bounds=*/true, members)
             && !(packs && !d.associated_constraints() && plain_but_for_constraints(d, /*bounds=*/true, members, packs))
-            && !(reads_it && plain_but_for_constraints(d, /*bounds=*/true, members) && reads_it(d))
+            && !(reads_it && plain_but_for_constraints(d, /*bounds=*/true, members, false, defaults) && reads_it(d))
             && !(takes_one_pack(d) && !d.associated_constraints() && d.owning_scope
                  && (d.owning_scope->kind == ScopeKind::Namespace || d.owning_scope->kind == ScopeKind::Global))) return false;
         const bool pack = param_list_has_pack(d);
@@ -867,6 +868,25 @@ ConvertedObject converted_object(const Node& target, const Declaration& cls, con
         out.way = Way::Refused;
     }
     return out;
+}
+
+// Does the constructor template `c` take `arg` in a copy-initialization: is it viable, and `explicit(…)` false for it?
+// Null while that is not known.
+static std::optional<bool> template_converts(const Declaration& c, const Node& arg, SymbolTable& st, const Scope* scope) {
+    if (!c.template_decl_node) return std::nullopt;
+    if (is_always_explicit(c)) return false;
+    SubstitutionMap mapping;
+    SubstitutionPackMap packs;
+    std::vector<NodePtr> storage;
+    bool undecided = false;
+    const int rank = rank_template_candidate(c, {&arg}, st, scope, nullptr, mapping, packs, storage, nullptr,
+                                             st.instance_registry(), &undecided, nullptr, &undecided);
+    if (undecided) return std::nullopt;
+    if (rank == kRankIncompat) return false;
+    const bool is_explicit = template_specialization_is_explicit(*c.template_decl_node, c.is_explicit, mapping, packs, st,
+                                                                 c.owning_scope, &undecided);
+    if (undecided) return std::nullopt;
+    return !is_explicit;
 }
 
 ConstructorChoice choose_constructor(const Node& target, const Declaration& cls,
@@ -976,7 +996,7 @@ ConstructorChoice choose_constructor(const Node& target, const Declaration& cls,
     std::vector<const Declaration*> candidates;
     bool declares_copy = false;
     for (const Declaration* c : declared) {
-        if (!c || !c->ast_node || !semantics::is_ctor_node(*c->ast_node) || c->associated_constraints()) return {};
+        if (!c || !c->ast_node || !semantics::is_ctor_node(*c->ast_node) || (!c->is_template && c->associated_constraints())) return {};
         if (c->is_compiler_builtin) continue;
         const Node* const first = c->is_template || ctor_param_count(*c) == 0 ? nullptr : ctor_param_type_at(*c, 0);
         const RefCvShape shape = first ? named_shape(*first, st, c->owning_scope) : RefCvShape{};
@@ -989,8 +1009,10 @@ ConstructorChoice choose_constructor(const Node& target, const Declaration& cls,
             if (!move && facts.defaulted_copy_deleted && !c->is_deleted) return {};
         }
         if (copy_init && c->is_explicit) {
-            if (c->is_template) return {};
-            continue;
+            const std::optional<bool> converts = !c->is_template ? false
+                : arguments.size() == 1 ? template_converts(*c, *arguments[0], st, scope) : std::nullopt;
+            if (!converts) return {};
+            if (!*converts) continue;
         }
         // [over.best.ics.general]/4: no user-defined conversion to the class itself, and none at all in
         // the first step of a copy-initialisation from something else.
@@ -1087,8 +1109,29 @@ ConstructorChoice choose_constructor(const Node& target, const Declaration& cls,
         out.result = Result::Refused;
         return out;
     }
+    // Does the constructor template take these arguments? Null while that is not known.
+    const auto takes_them = [&](const Declaration& d) -> std::optional<bool> {
+        if (!d.template_decl_node) return std::nullopt;
+        SubstitutionMap mapping;
+        SubstitutionPackMap packs;
+        std::vector<NodePtr> storage;
+        bool unknown = false;
+        const int rank = rank_template_candidate(d, arguments, st, scope, nullptr, mapping, packs, storage, nullptr, registry,
+                                                 &unknown, nullptr, &unknown);
+        return unknown ? std::nullopt : std::optional<bool>(rank != kRankIncompat);
+    };
+    // Its constraint and the default arguments of its head are read, when the constraint orders it with no other one.
+    const auto constraint_read = [&](const Declaration& d) {
+        const std::optional<bool> takes = d.is_template ? takes_them(d) : std::nullopt;
+        if (!takes || !*takes) return takes.has_value();
+        return std::none_of(candidates.begin(), candidates.end(), [&](const Declaration* x) {
+            return x != &d && x->is_template && x->template_decl_node && x->associated_constraints()
+                && constraints_may_order(*d.template_decl_node, *x->template_decl_node)
+                && !templates_have_other_parameters(d, *x, st.target_info()) && takes_them(*x) != false;
+        });
+    };
     if (!ranker_models_the_call(candidates, arguments, types, st, scope, takes_nothing, /*members=*/true,
-                                /*reads_it=*/{}, /*zeros=*/zero != nullptr)) return {};
+                                constraint_read, /*zeros=*/zero != nullptr, /*packs=*/false, /*defaults=*/true)) return {};
     PickProbe probe;
     out.pick = pick_best(candidates, arguments, st, scope, nullptr, registry, &probe);
     // The ranker is generous with a constructor that nothing competes with.
@@ -1258,14 +1301,17 @@ std::optional<bool> parameter_initialised(const Node& type, const Scope* type_sc
     if (ast_helpers::is_zero_literal(arg)) return constructs_of_zero(type, *cls, arg, st, scope, /*copy_init=*/true);
     const NodePtr source = probed_operand_type(arg, st, scope, &prvalue);
     if (!source) return std::nullopt;
-    // Of a number, or of an object of a class that is no such one and converts to nothing, an object is made that a
-    // reference to the class is bound to, too.
+    // Of a number, an enumerator, or an object of a class that is no such one and has no conversion function to one, an
+    // object is made that a reference to the class is bound to, too.
     if (shape.is_ref) {
         const Node* const from = peel_type_alias_chain(&strip_cv_ref(*source), st, scope, registry);
         const Declaration* const other = from ? class_decl_for_type(*from, st, scope, registry) : nullptr;
+        ConversionTarget target{*shape.core, st, type_scope};
+        target.argument = true;
         const bool made = from && (from->kind == NodeKind::BuiltinType || from->kind == NodeKind::PointerType
+            || (other && other->ast_node && other->ast_node->kind == NodeKind::EnumDecl)
             || (other && other != cls && semantics::class_body_of(other) && !derives_from(other, cls, st)
-                && class_has_no_conversion_function(*other, 0, &st, registry)));
+                && class_has_no_conversion_function(*other, 0, &st, registry, &target)));
         return made ? parameter_initialised(*shape.core, type_scope, arg, st, scope) : std::nullopt;
     }
     if (prvalue && class_decl_for_type(strip_cv_ref(*source), st, scope, registry) == cls) return true;
@@ -3629,7 +3675,20 @@ bool arg_reaches_no_class_param(SymbolTable& st, const Declaration& d, const Nod
     std::vector<NodePtr> types(1);
     for (const Declaration* c : ctors) {
         if (!c || !c->ast_node) return false;
-        if (c->is_explicit || instance_beside_its_template(c, ctors)) continue;
+        if ((c->is_template ? is_always_explicit(*c) : c->is_explicit) || instance_beside_its_template(c, ctors)) continue;
+        // A first parameter the argument cannot reach decides it, or a second one that no
+        // declaration gives a default argument ([dcl.fct.default]/4). The own declaration of a
+        // template has them all; behind the first one a pack may be empty.
+        const Node* const list = function_param_list_node(*c);
+        const Node* const first = list ? ast_helpers::child_at(*list, 0) : nullptr;
+        const Node* const p0 = first && first->kind == NodeKind::ParamDecl && !first->is_pack ? param_type_at(*c, 0) : nullptr;
+        if (p0 && unreachable(*p0, c->owning_scope)) continue;
+        if (c->is_template && list && std::count_if(list->children.begin(), list->children.end(), [](const NodePtr& p) {
+                return p && p->kind == NodeKind::ParamDecl && !p->is_pack && p->children.size() < 3; }) >= 2) continue;
+        // `X(T&)` takes no rvalue, `X(T&&)` no lvalue of the type.
+        if (p0 && !c->is_template
+            && (ctor_param_refuses(*p0, *c, ConversionSource{at, arg, st, scope}) || takes_no_lvalue(*p0, c->owning_scope))) continue;
+        if (c->is_template && template_converts(*c, arg, st, scope) == false) continue;
         if (decl_has_c_ellipsis(*c) || verdict_has_pack_param(*c)
             || param_list_has_pack(*c)) {
             return false;
@@ -3637,21 +3696,9 @@ bool arg_reaches_no_class_param(SymbolTable& st, const Declaration& d, const Nod
         const int n = param_count(*c);
         if (n < 0) return false;
         if (n == 0) continue;
-        // A first parameter the argument cannot reach decides it, or a second one that no
-        // declaration gives a default argument ([dcl.fct.default]/4).
-        const Node* p0 = param_type_at(*c, 0);
-        if (p0 && unreachable(*p0, c->owning_scope)) continue;
-        // `X(T&)` takes no rvalue, `X(T&&)` no lvalue of the type.
-        if (p0 && !c->is_template
-            && (ctor_param_refuses(*p0, *c, ConversionSource{at, arg, st, scope}) || takes_no_lvalue(*p0, c->owning_scope))) continue;
         if (!c->is_template && merged_param_count_min(st, *c, {}) >= 2) continue;
-        // A constructor TEMPLATE may deduce A for its first parameter;
-        // it takes one argument only when its own declaration — the one
-        // that holds all of a template's defaults ([dcl.fct.default]/4)
-        // — defaults every parameter after the first.
+        // A constructor TEMPLATE may deduce A for its first parameter.
         if (c->is_template) {
-            const int m = param_count_min(*c);
-            if (m >= 2) continue;
             // `template <class U> X(const X<U>&)` for what is no `X`.
             if (!types.back()) types.back() = deep_copy(at);
             if (types.back() && deduction_provably_fails(st, *c, {&arg}, types, scope)) continue;

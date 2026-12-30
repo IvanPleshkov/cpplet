@@ -334,7 +334,8 @@ bool adjust_array_parameter_type(NodePtr& ty, const Declaration& d,
 // deduction and the template-candidate ranking: `T a[3]` / `T a[]` is
 // `T*` and `R g(A)` is `R (*)(A)`. An owned `PointerType`, or null when
 // `written` is neither an ArrayType nor a FunctionType at its top (a
-// reference to an array keeps its array; an alias is not peeled).
+// reference to an array keeps its array). An alias template is looked
+// through, and names a reference, too.
 NodePtr adjusted_parameter_pattern(const Node& written);
 
 // The same of a type after the substitution, seen through its aliases: `R::fn` for `using fn = int(int);`

@@ -1,0 +1,49 @@
+// A parameter that is a reference by an alias template, `L<U>` with `template <class T> using L = T&;`, keeps the `const` of
+// its argument in `U`, and `RL<U>` is a forwarding reference: `f(c)` of a `const` object was refused.
+#include <type_traits>
+
+template <class T> using L = T&;
+template <class T> using RL = T&&;
+template <class T> using CL = const T&;
+template <class T> struct W { T t{}; };
+template <class T> using LW = W<T>&;
+struct Un { int v = 3; };
+
+template <class U> int f(L<U>) { return std::is_const_v<U>; }
+template <class U> int g(RL<U>) { return std::is_const_v<std::remove_reference_t<U>> * 2 + std::is_lvalue_reference_v<U>; }
+template <class U> int over(L<U>) { return 1; }
+template <class U> int over(CL<U>) { return 2; }
+template <class U> int part(U) { return 1; }
+template <class U> int part(LW<U>) { return 2; }
+struct Taker {
+    template <class U> int operator+(L<U>) { return 1 + std::is_const_v<U>; }
+};
+struct F {
+    int k;
+    template <class U> F(L<U>) : k(std::is_const_v<U>) {}
+};
+struct H {
+    int k;
+    template <class U> H(RL<U>) : k(std::is_const_v<std::remove_reference_t<U>> * 2 + std::is_lvalue_reference_v<U>) {}
+};
+int ff(F x) { return x.k; }
+int fh(H x) { return x.k; }
+template <class T> concept TakenF = requires(T t) { ff(t); };
+
+int main() {
+    const Un c;
+    Un u;
+    if (f(c) != 1 || f(u) != 0) return 50;
+    if (g(c) != 3 || g(u) != 1 || g(Un{}) != 0) return 51;
+    F a = c, b(c);
+    if (a.k != 1 || b.k != 1 || ff(c) != 1 || ff(u) != 0) return 52;
+    H d = c, e(c);
+    if (d.k != 3 || e.k != 3 || fh(c) != 3 || fh(u) != 1 || fh(Un{}) != 0) return 53;
+    if (over(u) != 1 || over(c) != 2 || over(Un{}) != 2) return 54;
+    W<int> w;
+    if (part(w) != 2 || part(W<int>{}) != 1 || part(u) != 1) return 55;
+    if (Taker{} + c != 2 || Taker{} + u != 1) return 56;
+    if (!std::is_convertible_v<const Un&, F> || !std::is_convertible_v<Un&, F> || std::is_convertible_v<Un, F>) return 57;
+    if (!TakenF<Un> || !TakenF<const Un>) return 58;
+    return 42;
+}

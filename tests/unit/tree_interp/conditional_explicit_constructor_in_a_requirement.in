@@ -1,0 +1,73 @@
+// `explicit(c)` of a constructor template is what `c` is for the argument at hand: a parameter of the class takes the argument
+// by the constructor where `c` is false. `requires { f(1); }` was false for such a parameter, `std::optional<int>` among them.
+#include <optional>
+#include <type_traits>
+
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+
+struct Whole {
+    int kind;
+    template <class U> explicit(!same<U, int>) Whole(U) : kind(1) {}
+};
+struct Small {
+    int kind;
+    template <class U> explicit(sizeof(U) > 4) Small(const U&) : kind(2) {}
+};
+template <class T> struct Box {
+    T value;
+    template <class U = T> requires(std::is_constructible_v<T, U>) explicit(!std::is_convertible_v<U, T>) Box(U&& u) : value(static_cast<U&&>(u)) {}
+};
+struct Never { template <class U> explicit Never(U) {} };
+
+struct Number { operator int() const { return 7; } };
+struct Asked { explicit Asked(int v) : value(v) {} int value; };
+
+int whole(Whole w) { return w.kind; }
+int small(const Small& s) { return s.kind; }
+template <class T> int boxed(Box<int> b, T) { return b.value; }
+int box(Box<int> b) { return b.value; }
+int asked(Box<Asked> b) { return b.value.value; }
+int never(Never) { return 0; }
+int maybe(std::optional<int> o) { return *o; }
+int maybe_asked(const std::optional<Asked>& o) { return o->value; }
+struct Taker { int take(Box<int> b) const { return b.value; } };
+
+int operator+(Whole a, Whole b) { return a.kind + b.kind; }
+struct Other {};
+int operator-(Other, Box<int> b) { return b.value; }
+
+template <class T> concept TakenWhole = requires(T t) { whole(t); };
+template <class T> concept TakenSmall = requires(T t) { small(t); };
+template <class T> concept TakenBox = requires(T t) { box(t); };
+template <class T> concept TakenBoxed = requires(T t) { boxed(t, 0); };
+template <class T> concept TakenAsked = requires(T t) { asked(t); };
+template <class T> concept TakenNever = requires(T t) { never(t); };
+template <class T> concept TakenMaybe = requires(T t) { maybe(t); };
+template <class T> concept TakenMaybeAsked = requires(T t) { maybe_asked(t); };
+template <class T> concept TakenMember = requires(const Taker& k, T t) { k.take(t); };
+template <class T> concept Added = requires(Whole w, T t) { w + t; };
+template <class T> concept Subtracted = requires(Other o, T t) { o - t; };
+
+template <class T> int pick(T t) {
+    if constexpr (TakenMaybe<T>) return maybe(t);
+    else return -1;
+}
+
+int main() {
+    if (!TakenWhole<int> || TakenWhole<double> || TakenWhole<Number>) return 50;
+    if (!TakenSmall<int> || !TakenSmall<char> || TakenSmall<long long>) return 51;
+    if (!TakenBox<int> || !TakenBox<double> || !TakenBox<Number> || TakenBox<int*>) return 52;
+    if (!TakenBoxed<int> || !TakenBoxed<Number> || TakenBoxed<int*>) return 53;
+    if (TakenAsked<int> || !TakenAsked<Asked>) return 54;
+    if (TakenNever<int>) return 55;
+    if (!TakenMaybe<int> || !TakenMaybe<Number> || TakenMaybe<int*>) return 56;
+    if (TakenMaybeAsked<int> || !TakenMaybeAsked<Asked>) return 57;
+    if (!TakenMember<int> || !TakenMember<Number> || TakenMember<int*>) return 58;
+    if (!Added<int> || Added<double>) return 59;
+    if (!Subtracted<int> || !Subtracted<Number> || Subtracted<int*>) return 60;
+    if (pick(5) != 5 || pick(Number{}) != 7 || pick(static_cast<int*>(nullptr)) != -1) return 61;
+    if (whole(1) != 1 || small('c') != 2 || boxed(Number{}, 0) != 7 || asked(Asked{3}) != 3) return 62;
+    if (Whole(1) + 1 != 2 || Other{} - 9 != 9) return 63;
+    return 42;
+}

@@ -538,8 +538,12 @@ static NodePtr adjust_arg_for_param(
 // written. An alias template is the type that it names (#3393). Declared in deduce.h.
 NodePtr adjusted_parameter_pattern(const Node& written) {
     if (const Declaration* const alias = alias_template_head_decl(written)) {
-        const NodePtr target = expand_alias_template_pattern(written, *alias);
-        return target ? adjusted_parameter_pattern(*target) : nullptr;
+        NodePtr target = expand_alias_template_pattern(written, *alias);
+        if (!target) return nullptr;
+        if (NodePtr adjusted = adjusted_parameter_pattern(*target)) return adjusted;
+        // `L<U>` with `template <class T> using L = T&;` binds a `const` object with `U` = `const X`.
+        const Node* const referent = target->kind == NodeKind::ReferenceType ? ast_helpers::child_at(*target, 0) : nullptr;
+        return referent && referent->kind != NodeKind::ReferenceType ? std::move(target) : nullptr;
     }
     NodePtr pointee;
     if (written.kind == NodeKind::ArrayType && !written.children.empty()

@@ -1,0 +1,105 @@
+// Constructor templates of a class whose constraints decide which one converts an argument: the more constrained of two
+// with the same parameter is the one, and one beside a deleted constructor is asked for its constraint. `is_convertible`
+// was false for the first, and `requires { f(gone); }` true for a deleted constructor that is the better one, and for an
+// lvalue of a class that is only moved when `enable_if_t<…, int> = 0` stands in the head. Two that are equally good take
+// nothing, for a parameter `const X&` either; and the `const` of the argument makes a parameter by value no worse.
+#include <cstddef>
+#include <type_traits>
+#include <utility>
+
+struct Gone { int v = 1; };
+
+struct Two {
+    int by;
+    template <class U> Two(U&&) : by(1) {}
+    template <class U> requires std::is_convertible_v<U, int> Two(U&&) : by(2) {}
+};
+struct TwoExplicit {
+    int by;
+    template <class U> explicit(sizeof(U) > 4) TwoExplicit(U&&) : by(1) {}
+    template <class U> requires std::is_convertible_v<U, int> TwoExplicit(U&&) : by(2) {}
+};
+struct Beside {
+    int by;
+    template <class U> requires(!std::is_pointer_v<U>) Beside(U) : by(1) {}
+    Beside(const Gone&) = delete;
+};
+struct BesideExplicit {
+    int by;
+    template <class U> explicit(sizeof(U) > 4) BesideExplicit(U) : by(1) {}
+    BesideExplicit(const Gone&) = delete;
+};
+struct Barred {
+    int by;
+    template <class U> requires(std::is_class_v<U>) Barred(U) = delete;
+    template <class U> requires(!std::is_class_v<U>) Barred(U) : by(3) {}
+};
+
+template <class T> struct W { T t{}; };
+struct Valued {
+    int by;
+    template <class U> Valued(U&&) = delete;
+    Valued(W<int>) : by(3) {}
+};
+int valued(Valued v) { return v.by; }
+struct Moved { Moved() = default; Moved(Moved&&) = default; };
+struct Headed {
+    int by;
+    template <class U, std::enable_if_t<std::is_class_v<U>, int> = 0> Headed(U) : by(1) {}
+    template <class U, class V = U, std::enable_if_t<std::is_arithmetic_v<V>, int> = 0> explicit(sizeof(U) > 4) Headed(U) : by(2) {}
+};
+struct Pointed {
+    int by;
+    template <class U> requires(sizeof(U) > 100) explicit Pointed(U) : by(1) {}
+    Pointed(int*) : by(2) {}
+};
+
+struct Tied {
+    template <class U> Tied(U&&, int = 0) {}
+    template <class U> Tied(U) {}
+};
+enum class Color { red };
+struct Seven { operator int() const { return 7; } };
+int tied(Tied) { return 1; }
+int tied_to(const Tied&) { return 2; }
+
+int two(Two t) { return t.by; }
+int two_explicit(TwoExplicit t) { return t.by; }
+int beside(Beside b) { return b.by; }
+int beside_explicit(BesideExplicit b) { return b.by; }
+int barred(Barred b) { return b.by; }
+int headed(Headed h) { return h.by; }
+int pointed(Pointed p) { return p.by; }
+template <class T> int point() { std::remove_cvref_t<T> null{}; return pointed(null); }
+
+template <class T> concept TakenTwo = requires(T t) { two(t); };
+template <class T> concept TakenTwoExplicit = requires(T t) { two_explicit(t); };
+template <class T> concept TakenBeside = requires(T t) { beside(t); };
+template <class T> concept TakenBesideExplicit = requires(T t) { beside_explicit(t); };
+template <class T> concept TakenBarred = requires(T t) { barred(t); };
+template <class T> concept TakenHeaded = requires { headed(std::declval<T>()); };
+template <class T> concept TakenTied = requires { tied(std::declval<T>()); } || requires { tied_to(std::declval<T>()); };
+template <class T> concept TakenValued = requires(T t) { valued(t); } && requires { valued(std::declval<T>()); };
+
+int main() {
+    if (!std::is_convertible_v<int, Two> || !std::is_convertible_v<int*, Two> || !std::is_convertible_v<int&, Two>) return 50;
+    if (!std::is_convertible_v<int, TwoExplicit> || !std::is_convertible_v<Gone, TwoExplicit>) return 51;
+    if (std::is_convertible_v<Gone[2], TwoExplicit> || !std::is_constructible_v<TwoExplicit, Gone[2]>) return 52;
+    if (!TakenTwo<int> || !TakenTwo<Gone> || !TakenTwoExplicit<int>) return 53;
+    if (!TakenBeside<int> || TakenBeside<int*> || TakenBeside<Gone>) return 54;
+    if (!TakenBesideExplicit<int> || TakenBesideExplicit<long long> || TakenBesideExplicit<Gone>) return 55;
+    if (!TakenBarred<int> || !TakenBarred<int*> || TakenBarred<Gone>) return 56;
+    if (std::is_convertible_v<Gone, Beside> || std::is_convertible_v<Gone, BesideExplicit> || std::is_convertible_v<Gone, Barred>) return 57;
+    if (two(1) != 2 || two(Gone{}) != 1 || two_explicit(1) != 2 || two_explicit(Gone{}) != 1) return 58;
+    if (beside(1) != 1 || beside_explicit(1) != 1 || barred(1) != 3) return 59;
+    if (!TakenHeaded<Moved> || TakenHeaded<Moved&> || TakenHeaded<const Moved&> || !TakenHeaded<Gone&>) return 60;
+    if (!TakenHeaded<int> || !TakenHeaded<char&> || TakenHeaded<long long> || TakenHeaded<int*>) return 61;
+    if (std::is_convertible_v<Moved&, Headed> || !std::is_convertible_v<Moved, Headed>) return 62;
+    if (headed(Moved{}) != 1 || headed('c') != 2) return 63;
+    if (point<std::nullptr_t>() != 2 || point<const std::nullptr_t&>() != 2) return 64;
+    if (TakenTied<int> || TakenTied<Color> || TakenTied<Seven> || TakenTied<const Seven&> || !TakenTied<Tied>) return 65;
+    const W<int> held;
+    if (!TakenValued<W<int>> || !TakenValued<const W<int>> || !TakenValued<const W<int>&> || TakenValued<W<long>>) return 66;
+    if (valued(held) != 3) return 67;
+    return 42;
+}

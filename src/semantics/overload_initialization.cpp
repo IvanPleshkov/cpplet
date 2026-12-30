@@ -415,7 +415,9 @@ bool converting_ctor_accepts(const Declaration& target_cls_ref,
                 : (source->is_ref && !source->is_rvalue_ref
                        ? refbind::Category::LValue
                        : refbind::Category::XValue);
-            int inner = conversion_rank(arg_type, ctor_param_type,
+            // [over.best.ics.general]/6: a parameter that is no reference is made of a `const` object as of any other.
+            const ProbeRefShape ps = probe_ref_shape(ctor_param_type);
+            int inner = conversion_rank(ps.is_ref ? arg_type : strip_cv_ref(arg_type), ctor_param_type,
                                           st, scope,
                                           ctor_param_scope,
                                           /*allow_udc=*/false, src_cat);
@@ -425,7 +427,6 @@ bool converting_ctor_accepts(const Declaration& target_cls_ref,
             if (inner == kRankIncompat || inner >= kRankUserConversion) continue;
             if (!source) return true;
             // The binding of the source EXPRESSION to the parameter.
-            const ProbeRefShape ps = probe_ref_shape(ctor_param_type);
             int bind = 0;
             if (ps.is_ref && !to_ellipsis) {
                 // Reference-related ([dcl.init.ref]/4): the same type up
@@ -466,13 +467,19 @@ bool converting_ctor_accepts(const Declaration& target_cls_ref,
     }
     if (!source) return false;
     // [over.match.best.general]/2: the conversion of the argument, then no template before a template, then
-    // the more specialized template.
+    // the more specialized template, then of two with the same parameters the more constrained one.
     const auto better = [&](const Taker& a, const Taker& b) {
         if (a.rank != b.rank) return a.rank < b.rank;
         if (a.by_reference && b.by_reference && a.bind != b.bind) return a.bind < b.bind;
         if (a.decl->is_template != b.decl->is_template) return b.decl->is_template;
-        return a.decl->is_template && a.decl->template_decl_node && b.decl->template_decl_node
-            && is_more_specialized(*a.decl->template_decl_node, *b.decl->template_decl_node, st.target_info(), 1);
+        const Node* const ta = a.decl->is_template ? a.decl->template_decl_node : nullptr;
+        const Node* const tb = ta ? b.decl->template_decl_node : nullptr;
+        if (!tb) return false;
+        if (is_more_specialized(*ta, *tb, st.target_info(), 1)) return true;
+        return a.decl->associated_constraints() && !is_more_specialized(*tb, *ta, st.target_info(), 1)
+            && constraints_may_order(*ta, *tb) && !templates_have_other_parameters(*a.decl, *b.decl, st.target_info())
+            && is_more_constrained(a.decl->associated_constraints(), {}, {}, b.decl->associated_constraints(), {}, {},
+                                   st, a.decl->owning_scope, ta->children[0].get(), tb->children[0].get());
     };
     const Declaration* winner = nullptr;
     for (const Taker& t : takers) {

@@ -3582,7 +3582,7 @@ bool class_has_converting_constructor_template(const Declaration& cls, SymbolTab
     const std::vector<const Declaration*> made = class_constructor_candidates(cls, &st);
     return std::any_of(made.begin(), made.end(),
                        [](const Declaration* d) {
-                           return d && d->is_template && !d->is_explicit && param_count_min(*d) < 2; });
+                           return d && d->is_template && !is_always_explicit(*d) && param_count_min(*d) < 2; });
 }
 
 bool class_provably_has_no_conversion_function(const Declaration& cls, SymbolTable& st) {

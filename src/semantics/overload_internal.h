@@ -1423,7 +1423,7 @@ bool ranker_models_the_call(const std::vector<const Declaration*>& functions, co
                             const std::vector<NodePtr>& arg_types, SymbolTable& st, const Scope* scope,
                             const std::function<bool(const Declaration*)>& refused, bool members = false,
                             const std::function<bool(const Declaration&)>& reads_it = {}, bool zeros = false,
-                            bool packs = false);
+                            bool packs = false, bool defaults = false);
 
 }  // namespace overload_internal
 
