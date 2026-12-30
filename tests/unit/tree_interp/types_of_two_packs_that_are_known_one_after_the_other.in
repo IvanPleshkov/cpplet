@@ -1,0 +1,31 @@
+// `list<both<A, B>...>` and `requires (same<A, B> && ...)` where `A` is known before `B` (#3460).
+template <class A, class B> struct both { using first = A; using second = B; };
+template <class... T> struct list { static constexpr int size = sizeof...(T); };
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <class... A> auto zip(A...) {
+    return []<class... B>(B...) { return list<both<A, B>...>(); };
+}
+template <class... A> auto guarded(A...) {
+    return []<class... B>(B...) requires (same<A, B> && ...) { return 1; };
+}
+template <class F, class... T> constexpr bool callable = requires (F f, T... t) { f(t...); };
+template <class... A> struct outer {
+    template <class... B> struct inner { using type = list<both<A, B>...>; };
+};
+// the element of the outer pack is a template argument and a call
+template <int... I> struct seq {};
+template <class T> int id(int x) { return x + int(sizeof(T)); }
+template <class... A, int... I> int both_packs(seq<I...>, A...) {
+    return [](auto... x) { return (0 + ... + (id<A>(x) * I)); }(1, 2);
+}
+int main() {
+    auto z = zip(1, 'c')(2.5, 3L);
+    if (!same<decltype(z), list<both<int, double>, both<char, long>>>) return 50;
+    auto g = guarded(1, 'c');
+    if (!callable<decltype(g), int, char>) return 51;
+    if (callable<decltype(g), int, int>) return 52;
+    if (!same<outer<int, char>::inner<long, short>::type, list<both<int, long>, both<char, short>>>) return 53;
+    if (both_packs(seq<2, 3>(), 1, 'c') != (1 + 4) * 2 + (2 + 1) * 3) return 54;
+    return 42;
+}

@@ -1,0 +1,47 @@
+// `sum(static_cast<A&&>(a)...)` in a generic lambda: `A` is the pack of the template, known when its function is made,
+// and `a` the pack of the lambda, known at the call. The elements of `A` stay with the expansion (#3460).
+template <class T> struct tag { static constexpr int size = sizeof(T); };
+template <class... T> constexpr int sum(T... t) { return (0 + ... + t); }
+template <class... T> constexpr int count(T...) { return int(sizeof...(T)); }
+template <class T, class U> constexpr int pair_of(U u) { return int(sizeof(T)) * int(u); }
+// a pack of types of the template and one of the lambda
+template <class... A> int f1(A... args) {
+    return [&](auto&&... a) { return sum(static_cast<A&&>(a)...); }(static_cast<A&&>(args)...);
+}
+// the parameters of the template and those of the lambda
+template <class... A> int f2(A... args) {
+    return [&](auto... a) { return sum((args * a)...); }(static_cast<A&&>(args)...);
+}
+// a fold
+template <class... A> int f3(A... args) {
+    return [&](auto... a) { return (0 + ... + pair_of<A>(a)); }(args...);
+}
+// constants
+template <int... I> int f4() {
+    return [](auto... a) { return sum((I * a)...); }(2, 3, 4);
+}
+// two deep
+template <class... A> int f5(A... args) {
+    return [&](auto... a) { return [&](auto... b) { return sum((static_cast<A>(a) * b)...); }(args...); }(args...);
+}
+// an empty one
+template <class... A> int f6(A... args) {
+    return [&](auto... a) { return count(static_cast<A>(a)...); }(args...);
+}
+// both known at once and an own one
+template <class... A> struct holder {
+    template <class... B> static int apply(B... b) { return sum(pair_of<A>(b)...); }
+    template <class... B> static int fold(B... b) { return (0 + ... + pair_of<A>(b)); }
+};
+int main() {
+    if (f1(40, 2) != 42) return 50;
+    if (f2(3, 4) != 25) return 51;
+    if (f3('a', 2) != 97 + 8) return 52;
+    if (f4<1, 2, 3>() != 2 + 6 + 12) return 53;
+    if (f5(2, 3) != 4 + 9) return 54;
+    if (f6() != 0) return 55;
+    if (f6(1, 2, 3) != 3) return 56;
+    if (holder<char, short, int>::apply(1, 2, 3) != 1 + 4 + 12) return 57;
+    if (holder<char, short, int>::fold(1, 2, 3) != 1 + 4 + 12) return 58;
+    return 42;
+}

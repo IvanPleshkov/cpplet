@@ -1,0 +1,7 @@
+// `A` has two elements and `a` three: [temp.variadic]/8 (#3460).
+template <class... T> constexpr int sum(T... t) { return (0 + ... + t); }
+// packs of different lengths
+template <class... A> int f(A... args) {
+    return [&](auto... a) { return sum(static_cast<A>(a)...); }(args..., 1);
+}
+int main() { return f(40, 2); }

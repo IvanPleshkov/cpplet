@@ -155,6 +155,51 @@ bool names_unbound_pack(const Node& n, const SubstitutionMap& mapping, const Sub
                        [&](const NodePtr& c) { return c && names_unbound_pack(*c, mapping, packs); });
 }
 
+// `A` of `f(static_cast<A&&>(a)...)` in a generic lambda with a pack `a`, in a function template with a pack `A`:
+// the expansion stays until `a` has elements, and nobody binds `A` then. So the name in the kept pattern has the
+// elements of the pack in a list as its child. A name within an argument, `class A`, is not the pack.
+void keep_elements_of_known_packs(Node& pattern, const SubstitutionPackMap& packs) {
+    if (pattern.kind == NodeKind::NameRef) {
+        const auto pack = packs.find(pattern.text);
+        if (pack == packs.end() || !pattern.children.empty() || pattern.replaces_template_param) return;
+        auto elements = std::make_unique<Node>();
+        elements->kind = NodeKind::TemplateArgList;
+        elements->start_loc = pattern.start_loc;
+        elements->end_loc = pattern.end_loc;
+        for (const Node* element : pack->second)
+            if (element) elements->children.push_back(deep_copy(*element));
+        pattern.children.push_back(std::move(elements));
+        pattern.is_parameter_pack_ref = true;
+        return;
+    }
+    if (pattern.kind == NodeKind::PackExpansion || pattern.kind == NodeKind::FoldExpr
+        || pattern.kind == NodeKind::SizeofPack || pattern.kind == NodeKind::LambdaExpr) return;
+    for (std::size_t i = 0; i < pattern.children.size(); ++i)
+        if (pattern.children[i] && !member_named_as_a_pack(pattern, i, packs))
+            keep_elements_of_known_packs(*pattern.children[i], packs);
+}
+
+bool keeps_elements(const Node& pattern) {
+    if (pattern.kind == NodeKind::NameRef)
+        return pattern.is_parameter_pack_ref && pattern.children.size() == 1 && pattern.children[0];
+    if (pattern.kind == NodeKind::PackExpansion || pattern.kind == NodeKind::FoldExpr) return false;
+    return std::any_of(pattern.children.begin(), pattern.children.end(),
+                       [](const NodePtr& c) { return c && keeps_elements(*c); });
+}
+
+// Adds to `packs` what `keep_elements_of_known_packs` has left in the pattern.
+void collect_kept_elements(const Node& pattern, SubstitutionPackMap& packs) {
+    if (pattern.kind == NodeKind::NameRef) {
+        if (!keeps_elements(pattern) || packs.count(pattern.text)) return;
+        std::vector<const Node*>& elements = packs[pattern.text];
+        for (const NodePtr& element : pattern.children[0]->children) elements.push_back(element.get());
+        return;
+    }
+    if (pattern.kind == NodeKind::PackExpansion || pattern.kind == NodeKind::FoldExpr) return;
+    for (const NodePtr& c : pattern.children)
+        if (c) collect_kept_elements(*c, packs);
+}
+
 // #3043 — [basic.type.qualifier]/3, [dcl.array]/6: a cv-qualifier
 // applied to an ARRAY type applies to its element type. `q` is a
 // QualifiedType (const / volatile) over an ArrayType; the result is that
@@ -242,6 +287,12 @@ std::vector<NodePtr> expand_pack(
     std::vector<NodePtr> out;
     if (expansion.children.empty()) return out;
     const Node& pattern = *expansion.children[0];
+    if (keeps_elements(pattern)) {
+        SubstitutionPackMap with_kept = pack_mapping;
+        collect_kept_elements(pattern, with_kept);
+        if (with_kept.size() != pack_mapping.size())
+            return expand_pack(expansion, mapping, with_kept, injected, ti, ok);
+    }
 
     // Patterns may reference more than one pack at once
     // (`static_cast<Args&&>(args)...`). They must all expand in
@@ -263,6 +314,8 @@ std::vector<NodePtr> expand_pack(
         kept->children.push_back(walk(pattern, mapping, pack_mapping,
                                        injected, ti, /*in_template_id_head=*/false,
                                        /*parent_is_type_shape=*/false, ok));
+        if (!pack_names.empty() && kept->children[0])
+            keep_elements_of_known_packs(*kept->children[0], pack_mapping);
         out.push_back(std::move(kept));
         return out;
     }
@@ -658,6 +711,15 @@ NodePtr walk(const Node& subtree,
     // [temp.variadic]/5: the fold in `f((v + ...) * v...)` takes the whole of
     // `v`, not the element that the expansion around it is at.
     if (subtree.kind == NodeKind::FoldExpr) {
+        const auto keeps = [](const NodePtr& c) { return c && keeps_elements(*c); };
+        if (std::any_of(subtree.children.begin(), subtree.children.end(), keeps)) {
+            SubstitutionPackMap with_kept = pack_mapping;
+            for (const auto& c : subtree.children)
+                if (c) collect_kept_elements(*c, with_kept);
+            if (with_kept.size() != pack_mapping.size())
+                return walk(subtree, mapping, with_kept, injected, ti, in_template_id_head, parent_is_type_shape, ok,
+                            argument_params);
+        }
         std::vector<std::string_view> own;
         for (const auto& c : subtree.children)
             if (c) collect_pack_names_in_pattern(*c, pack_mapping, own);
@@ -1323,8 +1385,12 @@ NodePtr walk(const Node& subtree,
     //   2 = binary right `(pack op ... op init)` children = [pack, init]
     //   3 = binary left  `(init op ... op pack)` children = [init, pack]
     if (out->kind == NodeKind::FoldExpr && !out->children.empty()) {
-        for (const auto& c : subtree.children)
-            if (c && has_unbound_pack(*c, mapping, pack_mapping, true)) return out;
+        for (const auto& c : subtree.children) {
+            if (!c || !has_unbound_pack(*c, mapping, pack_mapping, true)) continue;
+            for (const auto& kept : out->children)
+                if (kept) keep_elements_of_known_packs(*kept, pack_mapping);
+            return out;
+        }
         const int form = static_cast<int>(out->int_value);
         bool is_left = (form == 1 || form == 3);
         // The pattern as it is written, each parameter is replaced once: in

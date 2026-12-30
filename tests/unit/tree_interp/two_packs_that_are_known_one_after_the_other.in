@@ -1,0 +1,47 @@
+// An expansion with a pack of a function or class template and one of its lambda or member template: names that hide
+// another, return types, empty packs, templates and members as elements (#3460).
+template <class... T> constexpr int sum(T... t) { return (0 + ... + t); }
+template <class T> struct wrap { T v; };
+template <class A, class B> struct both { A a; B b; };
+template <class T, class U> int cost(const U& u) { return int(sizeof(T)) * 10 + int(u); }
+// the pack of the lambda hides the one of the function
+template <class... A> int hides(A... args) {
+    return [&](auto... args) { return sum((static_cast<A>(args) + 1)...); }(args * 2 ...);
+}
+// the return type
+template <class... A> auto returned(A...) {
+    return [](auto... b) -> decltype(sum(static_cast<A>(b)...)) { return sum(static_cast<A>(b)...); };
+}
+// an empty pack of the class
+template <class... A> struct box {
+    template <class... B> static int count(B... b) { return sum(cost<A>(b)...) + 5; }
+    template <class... B> static auto make(B... b) { return wrap<both<int, int>>{{sum(cost<A>(b)...), int(sizeof...(A))}}; }
+    template <class... B> int member(B... b) const { return [&](auto... c) { return sum((cost<A>(b) * c)...); }(b...); }
+};
+// members of a class
+struct Q { int x = 4, y = 5; };
+template <class... M> int members(M... m) {
+    return [&](auto... p) { return sum((p.*m)...); }(Q(), Q());
+}
+// names of a local type as elements
+template <class... A> int local_types(A... a) {
+    struct A1 { int v; operator int() const { return v; } };
+    return [&](auto... b) { return sum(cost<A1>(b)..., cost<A>(b)...); }(a...);
+}
+template <template <class> class... W> int templates() {
+    return [](auto... b) { return sum(int(W<decltype(b)>{b}.v)...); }(3, 4);
+}
+template <class T> struct twice { int v; twice(T t) : v(t * 2) {} };
+int main() {
+    if (hides(1, 2) != 8) return 50;
+    if (returned(1, 'c')(2, 3) != 5) return 51;
+    if (box<>::count() != 5) return 52;
+    if (box<char, int>::count(1, 2) != 11 + 42 + 5) return 53;
+    auto m = box<char, int>::make(1, 2);
+    if (m.v.a != 53 || m.v.b != 2) return 54;
+    if (box<char, int>().member(1, 2) != 11 + 84) return 55;
+    if (members(&Q::x, &Q::y) != 9) return 56;
+    if (local_types('a', 2) != 40 + 97 + 40 + 2 + 10 + 97 + 40 + 2) return 57;
+    if (templates<wrap, twice>() != 3 + 8) return 58;
+    return 42;
+}
