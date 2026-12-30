@@ -1317,12 +1317,17 @@ bool expression_provably_selects_deleted(const Node& e, SymbolTable& st, const S
     // converts to nothing. (`,` and unary `&` have no built-in candidates
     // at all, [over.match.oper]/3.3, but fall back to the built-in
     // meaning when no function is viable — handled below.)
+    bool any_deleted = false;
     if (!builtin_fallback) {
         const bool takes_null = name == "operator==" || name == "operator!=" || name == "operator!"
             || name == "operator&&" || name == "operator||" || name == "operator=" || name == "operator()";
         bool blocked = false;
-        for (const NodePtr& t : types)
-            if (type_reaches_no_builtin_operator(st, *t, scope, takes_null)) { blocked = true; break; }
+        for (const NodePtr& t : types) {
+            // One that calls a deleted or inaccessible conversion function is no better than none.
+            any_deleted = !throwing && name != "operator=" && name != "operator()"
+                && converts_by_barred_functions_alone(*t, st, scope, access_from);
+            if (any_deleted || type_reaches_no_builtin_operator(st, *t, scope, takes_null)) { blocked = true; break; }
+        }
         const auto user_type = [&](const NodePtr& t) {
             return !names_scalar_type(&strip_cv_ref(*t), st, scope, /*enums=*/false); };
         if (!blocked && std::any_of(types.begin(), types.end(), user_type)) {
@@ -1335,7 +1340,6 @@ bool expression_provably_selects_deleted(const Node& e, SymbolTable& st, const S
         }
         if (!blocked) return false;
     }
-    bool any_deleted = false;
     std::vector<const Declaration*> deleted_non_members;
     // True when every candidate that is neither deleted nor inaccessible is refused.
     const auto refused = [&](const std::string& op, const std::vector<const Node*>& operands,
@@ -1348,12 +1352,20 @@ bool expression_provably_selects_deleted(const Node& e, SymbolTable& st, const S
         if (!typed(explicit_args, explicit_types)) return false;
         const bool args_read = operator_args_fully_read(st, operands, scope);
         const Declaration* const object_class = class_instance_for_type(*types[0], st, scope, registry);
+        // One that converts an operand by such a function is as good as deleted.
+        const auto converts_by_barred = [&](const Declaration* d, const std::vector<const Node*>& args) {
+            const bool found = !throwing && d && !d->is_template && d->ast_node
+                && !ast_helpers::has_explicit_object_parameter(*d->ast_node) && uses_a_barred_conversion(*d, args, st, scope);
+            any_deleted |= found;
+            return found;
+        };
         for (const Declaration* d : cands.members) {
             if (barred(d, true, object_class)) { any_deleted = true; continue; }
             if (!candidate_provably_not_viable(st, d, explicit_args, explicit_types,
                                                cands.members, scope)
                 && operator_candidate_may_be_viable(st, d, true, operands, args_read,
-                                                    scope))
+                                                    scope)
+                && !converts_by_barred(d, explicit_args))
                 return false;
         }
         for (const Declaration* d : cands.non_members) {
@@ -1366,7 +1378,8 @@ bool expression_provably_selects_deleted(const Node& e, SymbolTable& st, const S
                                                cands.non_members, scope)
                 && operator_candidate_may_be_viable(st, d, false, operands, args_read,
                                                     scope)
-                && !operator_template_refuses(st, *d, false, operands, scope))
+                && !operator_template_refuses(st, *d, false, operands, scope)
+                && !converts_by_barred(d, operands))
                 return false;
         }
         return true;

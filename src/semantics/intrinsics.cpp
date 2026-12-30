@@ -7598,12 +7598,16 @@ static NodePtr fold_intrinsic_call(const Node& call, SymbolTable& st, std::strin
             return make_bool_lit(!ref_peeled || ref_direct_ok, call);
         }
         // A base that is NOT accessible and unambiguous: the base's
-        // own copy constructor would take the source only through
-        // that same conversion, so there is none (one-sided: a
-        // converting constructor from the derived class itself is not
-        // looked for).
+        // own copy constructor takes the source only through that same
+        // conversion. By value another constructor may be the better one,
+        // `template <class T> Any(const T&)` (#3450); a reference is bound
+        // to the base or to nothing ([dcl.init.ref]/5).
         if (is_derived_from(fd, td)
             || concrete_base_relation(fd, td, st) != BaseRelation::None) {
+            if (by_value_class_init && constructor_may_take_derived(*td, *fd, st)) {
+                const std::optional<bool> value = same_class_by_value();
+                return value ? make_bool_lit(*value, call) : nullptr;
+            }
             return make_bool_lit(false, call);
         }
         // #1939 — two DIFFERENT classes: a converting constructor of To

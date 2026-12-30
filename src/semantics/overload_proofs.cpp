@@ -1896,7 +1896,10 @@ static bool no_function_is_called(SymbolTable& st, const Node& call, const Node&
         if (candidate_substitution_fails(st, d, args_v, scope,
                                         explicit_template_args_of(callee))) continue;
         // An explicit object parameter shifts every position.
-        if (!object_given && ast_helpers::has_explicit_object_parameter(*d->ast_node)) return false;
+        const bool takes_the_object = ast_helpers::has_explicit_object_parameter(*d->ast_node);
+        if (!object_given && takes_the_object) return false;
+        // Viable or not: it converts an argument by a deleted or inaccessible function.
+        if (!throwing && !takes_the_object && !d->is_template && uses_a_barred_conversion(*d, args_v, st, scope)) continue;
         // Worse than a pair neither of which can be the best.
         if (std::any_of(cc.functions.begin(), cc.functions.end(), [&](const Declaration* b) {
                 return b != d && has_rival(b) && deduces_one_class(st, *b, args_v, arg_types, scope)
@@ -3726,6 +3729,36 @@ bool type_reaches_no_builtin_operator(SymbolTable& st, const Node& type,
         && !verdict_is_closure_class(cls)
         && !class_has_unfolded_operator_member(cls)
         && class_has_no_conversion_function(*cls, 0, &st, registry, takes_null ? nullptr : &number);
+}
+
+// Does a class have conversion functions, each one deleted or inaccessible from `access_from`?
+bool converts_by_barred_functions_alone(const Node& type, SymbolTable& st, const Scope* scope, const Scope* access_from) {
+    const RefCvShape s = peel_ref_cv(type);
+    if (!s.core || (s.core->kind != NodeKind::NameRef && s.core->kind != NodeKind::QualifiedName
+                    && s.core->kind != NodeKind::TemplateId)) return false;
+    const InstanceRegistry* const registry = st.instance_registry();
+    const Declaration* const cls = class_decl_for_type(*s.core, st, scope, registry);
+    if (!cls || cls->kind != DeclKind::Type || !cls->ast_node || cls->ast_node->kind != NodeKind::ClassDecl
+        || cls->is_template || cls->template_decl_node || verdict_is_closure_class(cls)) return false;
+    bool any = false;
+    std::vector<const Declaration*> classes{cls};
+    std::vector<std::string_view> named;   // hidden in a base ([class.conv.fct]/6)
+    for (std::size_t i = 0; i < classes.size(); ++i) {
+        const Scope* const body = class_scope_of(*classes[i]);
+        const auto bases = concrete_member_bases(classes[i], st, registry);
+        if (!body || class_has_unfolded_operator_member(classes[i]) || !verdict_bases_known(*classes[i], &bases)) return false;
+        for (const auto& [name, functions] : body->by_name) {
+            if (name.rfind("operator ", 0) != 0 || std::find(named.begin(), named.end(), name) != named.end()) continue;
+            for (const Declaration* d : functions) {
+                if (!d || d->is_template || !deleted_or_inaccessible(d, access_from, nullptr, st)) return false;
+                any = true;
+            }
+            named.push_back(name);
+        }
+        for (const Declaration* b : bases)
+            if (b && std::find(classes.begin(), classes.end(), b) == classes.end()) classes.push_back(b);
+    }
+    return any;
 }
 
 // An arithmetic or pointer type, behind a reference and cv; an enumeration with `enums`.

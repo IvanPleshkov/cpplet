@@ -1,0 +1,44 @@
+// A requirement whose operator or call converts an operand by a deleted or a private function is not met
+// ([over.match.best]/4), whichever of the functions of a set takes the number.
+struct Del { operator int() const noexcept = delete; };
+struct Priv { private: operator int() const { return 1; } };
+struct Base : Del {};
+struct Good { operator int() const { return 1; } };
+struct Hides : Del { operator int() const { return 1; } };
+struct Own { operator int() const = delete; int operator+(int) const { return 3; } bool operator==(const Own&) const = default; };
+struct Sum { int operator+(int) const { return 3; } };
+int operator-(Sum, int); int operator-(Sum, bool);
+int f(int); int f(bool);
+int g(int); int g(const char*);
+struct M { int m(int); int m(bool); };
+template <class T> concept Call = requires(T t) { f(t); };
+template <class T> concept Pick = requires(T t) { g(t); };
+template <class T> concept Member = requires(T t, M m) { m.m(t); };
+template <class T> concept Plus = requires(T t) { t + 1; };
+template <class T> concept Both = requires(T t) { t + t; };
+template <class T> concept Minus = requires(T t) { -t; };
+template <class T> concept Equal = requires(T t) { t == t; };
+template <class T> concept Less = requires(T t) { t < 2; };
+template <class T> concept Index = requires(T t, int* p) { p[t]; };
+template <class T> concept Shift = requires(T t) { t << 1; };
+template <class T> concept Add = requires(T t, int x) { x += t; };
+template <class T> concept Sums = requires(T t, Sum s) { s + t; };
+template <class T> concept Takes = requires(T t, Sum s) { s - t; };
+template <class T> concept Copy = requires(T t) { t = t; };
+template <class T> auto how(T&& t) -> decltype(f((t))) { return 2; }
+template <class T> int how(T) { return 1; }
+template <class T> constexpr bool none = !Call<T> && !Member<T> && !Plus<T> && !Both<T> && !Minus<T> && !Equal<T> && !Less<T>
+    && !Index<T> && !Shift<T> && !Add<T> && Copy<T>;
+template <class T> constexpr bool all = Call<T> && Member<T> && Plus<T> && Both<T> && Minus<T> && Equal<T> && Less<T>
+    && Index<T> && Shift<T> && Add<T> && Copy<T>;
+int main() {
+    if (!none<Del>) return 50;
+    if (!none<Priv>) return 51;
+    if (!none<Base>) return 52;
+    if (!all<Good> || !all<Hides> || !all<int>) return 53;
+    if (!Plus<Own> || Both<Own> || !Equal<Own> || Less<Own> || Minus<Own>) return 54;
+    if (Pick<Del> || !Pick<Good> || Sums<Del> || !Sums<Good> || Takes<Del> || !Takes<Good>) return 55;
+    Del d; Base b;
+    if (how(d) != 1 || how(b) != 1) return 56;
+    return 42;
+}

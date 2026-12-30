@@ -1,0 +1,37 @@
+// A source whose private base is the target: a constructor template (or one for the derived class) takes the
+// source as it is, so the conversion exists; without such a constructor it does not (#3450).
+#include <type_traits>
+struct Any { int k = 0; Any() {} Any(const Any&) = default; template <class T> Any(const T&) : k(5) {} };
+struct Of : private Any {};
+struct Pub : Any {};
+struct Any2 { int k = 0; Any2() {} Any2(const Any2&) = default; template <class T> Any2(T&&) : k(5) {} };
+struct Of2 : private Any2 {};
+struct Any3 { int k = 0; Any3() {} Any3(const Any3&) = default; template <class T> requires (sizeof(T) > 100) Any3(const T&) : k(5) {} };
+struct Of3 : private Any3 {};
+struct Any4 { int k = 0; Any4() {} Any4(const Any4&) = default; template <class T> explicit Any4(const T&) : k(5) {} };
+struct Of4 : private Any4 {};
+struct Of5; struct Any5 { int k = 0; Any5() {} Any5(const Any5&) = default; Any5(const Of5&) : k(5) {} };
+struct Of5 : private Any5 {};
+int take(Any a) { return a.k; }
+template <class T, class U> constexpr bool conv = requires(T t, void (*f)(U)) { f(t); };
+int main() {
+  if (!std::is_convertible_v<Of, Any>) return 50;
+  if (!std::is_constructible_v<Any, Of>) return 51;
+  if (!std::is_convertible_v<Pub, Any>) return 52;
+  if (!std::is_convertible_v<Of2, Any2>) return 53;
+  if (!std::is_constructible_v<Any2, Of2>) return 54;
+  if (std::is_convertible_v<Of3, Any3>) return 55;
+  if (std::is_constructible_v<Any3, Of3>) return 56;
+  if (std::is_convertible_v<Of4, Any4>) return 57;
+  if (!std::is_constructible_v<Any4, Of4>) return 58;
+  if (!std::is_convertible_v<Of5, Any5>) return 59;
+  if (!std::is_constructible_v<Any5, Of5>) return 60;
+  if (!conv<Of, Any>) return 61;
+  if (conv<Of3, Any3>) return 62;
+  if (conv<Of4, Any4>) return 63;
+  if (!conv<Of5, Any5>) return 64;
+  if (!std::is_convertible_v<Of&, Any>) return 65;
+  if (!std::is_convertible_v<const Of&, Any>) return 66;
+  Of o; if (take(o) != 5) return 67;
+  return 42;
+}

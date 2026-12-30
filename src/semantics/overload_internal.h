@@ -1372,6 +1372,7 @@ std::optional<bool> declared_nothrow(const Declaration& d, SymbolTable& st, cons
 
 namespace overload_internal {
 
+bool converts_by_barred_functions_alone(const Node& type, SymbolTable& st, const Scope* scope, const Scope* access_from);
 bool type_reaches_no_builtin_operator(SymbolTable& st, const Node& type,
                                       const Scope* scope, bool takes_null = true);
 RefCvShape named_shape(const Node& t, SymbolTable& st, const Scope* scope);
