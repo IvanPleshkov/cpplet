@@ -2638,6 +2638,7 @@ namespace {
 // anything from it: the tuple-like rewrite turns it into ordinary
 // VarDecls the same walk then types (desugar_tuple_like_bindings.h).
 int walk_tree(Node& tree, SymbolTable& st, const InstanceRegistry* reg) {
+    name_functions_of_objects(tree, st);
     int changed = desugar_tuple_like_bindings_late(st, tree, reg);
     return changed + walk(tree, st, &st.root(), reg);
 }

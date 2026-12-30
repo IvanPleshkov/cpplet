@@ -4,6 +4,7 @@
 
 #include "semantics/overload_internal.h"
 #include "semantics/deferred_members.h"
+#include "semantics/scope_builder.h"
 
 namespace overload_internal {
 namespace {
@@ -3314,6 +3315,36 @@ static bool best_member_takes_the_object(const Node& call, SymbolTable& st, cons
     return ranked.best != SIZE_MAX && !ranked.viable[ranked.best].of_object;
 }
 
+// `X::m`, `X::m<A>` for the member `method` of the class `core`, in the place of `access`.
+static NodePtr named_member(const Node& access, const Node& core, const ast_helpers::MemberFunctionName& method) {
+    const auto node = [&](NodeKind kind) {
+        auto n = std::make_unique<Node>();
+        n->kind = kind;
+        n->start_loc = access.start_loc;
+        n->end_loc = access.end_loc;
+        n->tu_index = access.tu_index;
+        n->tu_order = access.tu_order;
+        return n;
+    };
+    NodePtr name = node(NodeKind::QualifiedName);
+    if (core.kind == NodeKind::QualifiedName) {
+        for (const NodePtr& c : core.children) name->children.push_back(c ? deep_copy(*c) : nullptr);
+        name->is_global_qualified = core.is_global_qualified;
+        // The parts of `ns::X` are looked up again; the class is the one that was found.
+        if (name->children.back() && !name->children.back()->resolved_decl)
+            name->children.back()->resolved_decl = core.resolved_decl;
+    } else {
+        name->children.push_back(deep_copy(core));
+    }
+    name->children.push_back(deep_copy(*method.leaf));
+    name->children.back()->resolved_decl = nullptr;
+    if (!method.template_id) return name;
+    NodePtr id = node(NodeKind::TemplateId);
+    id->children.push_back(std::move(name));
+    id->children.push_back(deep_copy(*ast_helpers::child_at(*method.template_id, 1)));
+    return id;
+}
+
 NodePtr explicit_object_call(const Node& call, SymbolTable& st, const Scope* scope) {
     const bool subscript = call.kind == NodeKind::SubscriptExpr;
     if (!st.has_explicit_object_functions() || (call.kind != NodeKind::CallExpr && !subscript)
@@ -3418,24 +3449,7 @@ NodePtr explicit_object_call(const Node& call, SymbolTable& st, const Scope* sco
         star->children.push_back(std::move(object));
         object = std::move(star);
     }
-    NodePtr name = node(NodeKind::QualifiedName);
-    if (core->kind == NodeKind::QualifiedName) {
-        for (const NodePtr& c : core->children) name->children.push_back(c ? deep_copy(*c) : nullptr);
-        name->is_global_qualified = core->is_global_qualified;
-        // The parts of `ns::X` are looked up again; the class is the one that was found.
-        if (name->children.back() && !name->children.back()->resolved_decl)
-            name->children.back()->resolved_decl = core->resolved_decl;
-    } else {
-        name->children.push_back(deep_copy(*core));
-    }
-    name->children.push_back(deep_copy(*method.leaf));
-    name->children.back()->resolved_decl = nullptr;
-    if (method.template_id) {
-        NodePtr id = node(NodeKind::TemplateId);
-        id->children.push_back(std::move(name));
-        id->children.push_back(deep_copy(*ast_helpers::child_at(*method.template_id, 1)));
-        name = std::move(id);
-    }
+    NodePtr name = named_member(access, *core, method);
     NodePtr args = node(NodeKind::ArgList);
     args->children.push_back(std::move(object));
     for (const NodePtr& a : call.children[1]->children) args->children.push_back(a ? deep_copy(*a) : nullptr);
@@ -3445,6 +3459,105 @@ NodePtr explicit_object_call(const Node& call, SymbolTable& st, const Scope* sco
     out->children.push_back(std::move(name));
     out->children.push_back(std::move(args));
     return out;
+}
+
+NodePtr static_function_of_object(const Node& access, SymbolTable& st, const Scope* scope, bool evaluated) {
+    if (access.children.size() != 2 || !access.children[1]) return nullptr;
+    const Node* const leaf = ast_helpers::member_function_name(*access.children[1]).leaf;
+    if (!leaf || !st.functions_of_objects.count(leaf->text)) return nullptr;
+    const CalledMember member = called_member(access, st, scope);
+    if (!member.core || !member.members.found || member.members.unknown) return nullptr;
+    const std::vector<Declaration*>& found = *member.members.found;
+    if (std::none_of(found.begin(), found.end(), [](const Declaration* d) { return d && d->is_static_member; })
+        || !std::all_of(found.begin(), found.end(), [](const Declaration* d) {
+               return d && d->kind == DeclKind::Function && d->ast_node && !ast_helpers::has_explicit_object_parameter(*d->ast_node);
+           })) return nullptr;
+    const auto node = [&](NodeKind kind) {
+        auto n = std::make_unique<Node>();
+        n->kind = kind;
+        n->start_loc = access.start_loc;
+        n->end_loc = access.end_loc;
+        n->tu_index = access.tu_index;
+        n->tu_order = access.tu_order;
+        return n;
+    };
+    NodePtr name = named_member(access, *member.core, member.method);
+    if (found.size() == 1 && !member.method.template_id && !found[0]->is_template) name->resolved_decl = found[0];
+    const Node* object = access.children[0].get();
+    while ((object->kind == NodeKind::ParenExpr || (object->kind == NodeKind::MemberAccess && object->punct_id == PunctuatorId::Dot))
+           && !object->children.empty() && object->children[0]) object = object->children[0].get();
+    if (!evaluated || (!member.overloaded_arrow && (object->kind == NodeKind::NameRef || object->kind == NodeKind::QualifiedName
+                                                    || object->kind == NodeKind::ThisExpr))) return name;
+    NodePtr type = node(NodeKind::BuiltinType);
+    type->keyword_id = KeywordId::Void;
+    type->text = "void";
+    NodePtr discarded = node(NodeKind::CastExpr);
+    discarded->children.push_back(std::move(type));
+    discarded->children.push_back(member.overloaded_arrow ? class_arrow_call(access, deep_copy(*access.children[0])) : deep_copy(*access.children[0]));
+    NodePtr both = node(NodeKind::CommaExpr);
+    both->children.push_back(std::move(discarded));
+    both->children.push_back(std::move(name));
+    NodePtr parens = node(NodeKind::ParenExpr);
+    parens->children.push_back(std::move(both));
+    return parens;
+}
+
+// Is child `i` of `n` the callee of a call, in parentheses or not?
+static bool is_callee(const Node& n, std::size_t i, bool n_is_callee) {
+    return i == 0 && (n.kind == NodeKind::CallExpr || (n.kind == NodeKind::ParenExpr && n_is_callee));
+}
+
+static void collect_functions_of_objects(const Node& n, bool callee, bool in_class, SymbolTable& st,
+                                         std::unordered_set<std::string_view>& declared, std::unordered_set<std::string_view>& read) {
+    if (in_class && n.kind == NodeKind::DeclModifierList && !n.children.empty() && n.children.back()
+        && std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return c && c->kind == NodeKind::TokenKw && c->keyword_id == KeywordId::Static; })) {
+        const Node& f = *n.children.back();
+        if ((f.kind == NodeKind::FuncDef || f.kind == NodeKind::FuncDecl) && f.children.size() > 1 && f.children[1]) declared.insert(declared_name_of(*f.children[1], st));
+    }
+    if (n.kind == NodeKind::LambdaExpr && n.keyword_id == KeywordId::Static) declared.insert("operator()");
+    if (n.kind == NodeKind::MemberAccess && !callee && n.children.size() == 2 && n.children[1])
+        read.insert(ast_helpers::member_function_name(*n.children[1]).leaf->text);
+    for (std::size_t i = 0; i < n.children.size(); ++i)
+        if (n.children[i] && !n.children[i]->children.empty())
+            collect_functions_of_objects(*n.children[i], is_callee(n, i, callee),
+                                         n.kind == NodeKind::ClassBody || (in_class && n.kind == NodeKind::TemplateDecl), st, declared, read);
+}
+
+void note_functions_of_objects(const Node& root, SymbolTable& st) {
+    std::unordered_set<std::string_view> declared, read;
+    collect_functions_of_objects(root, false, false, st, declared, read);
+    for (const std::string_view name : read)
+        if (declared.count(name)) st.functions_of_objects.insert(name);
+}
+
+// A node and those around it; the scope of the innermost with one is asked for the few accesses that need it.
+struct NodeChain {
+    const Node* node;
+    const NodeChain* outer;
+};
+
+static const Scope* scope_of(const NodeChain* at, SymbolTable& st) {
+    for (; at; at = at->outer)
+        if (const Scope* const s = st.scope_for(at->node)) return s;
+    return &st.root();
+}
+
+static void name_functions_of_objects(Node& n, SymbolTable& st, const NodeChain* outer, bool callee) {
+    if (n.kind == NodeKind::TemplateDecl) return;   // its instances are asked
+    const NodeChain here{&n, outer};
+    for (std::size_t i = 0; i < n.children.size(); ++i) {
+        NodePtr& c = n.children[i];
+        if (!c || c->children.empty()) continue;
+        const bool called = is_callee(n, i, callee);
+        name_functions_of_objects(*c, st, &here, called);
+        if (c->kind == NodeKind::MemberAccess && !called && c->children.size() == 2 && c->children[1]
+            && st.functions_of_objects.count(ast_helpers::member_function_name(*c->children[1]).leaf->text))
+            if (NodePtr f = static_function_of_object(*c, st, scope_of(&here, st), n.kind != NodeKind::DecltypeExpr)) c = std::move(f);
+    }
+}
+
+void name_functions_of_objects(Node& tree, SymbolTable& st) {
+    if (!st.functions_of_objects.empty()) name_functions_of_objects(tree, st, nullptr, false);
 }
 
 NodePtr arrow_pointer_type(const Node& object, SymbolTable& st, const Scope* scope) {

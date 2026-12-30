@@ -597,6 +597,13 @@ NodePtr class_arrow_call(const Node& at, NodePtr object);
 // known.
 NodePtr explicit_object_call(const Node& call, SymbolTable& st, const Scope* scope);
 
+// `x.f` that is no callee, where `f` is a static member function: `X::f` ([expr.ref]/6.3.1), a function and not
+// what a call of it returns. Notes the names in `root` that may be one; the second function replaces them in `tree`.
+void note_functions_of_objects(const Node& root, SymbolTable& st);
+void name_functions_of_objects(Node& tree, SymbolTable& st);
+// Null when `f` is no static member function, or the class of `x` is not known. `evaluated`: `x` is, too.
+NodePtr static_function_of_object(const Node& access, SymbolTable& st, const Scope* scope, bool evaluated);
+
 // The type of the pointer that `object->` goes through, no reference, cv-qualifier or alias
 // around it: that of `object`, or what the `operator->` of its class gives, asked again while
 // that is a class ([over.ref]/1). Null when it is not read.

@@ -165,8 +165,14 @@ public:
                     || obj->kind == NodeKind::ThisExpr
                     || obj->kind == NodeKind::MemberAccess
                     || member->names_variable_template);
-            const bool ends_statement = member->kind == NodeKind::OperatorName
-                && (!after_member || is_punct(after_member, PunctuatorId::Semicolon));
+            // `x.operator() == p`: behind the name of an operator that is a symbol no other token belongs to it.
+            const bool ends_operand = !after_member || is_punct(after_member, PunctuatorId::Semicolon)
+                || (!spell_member_operator(*member).empty()
+                    && (is_punct(after_member, PunctuatorId::Comma) || is_punct(after_member, PunctuatorId::Question)
+                        || is_punct(after_member, PunctuatorId::Colon) || is_punct(after_member, PunctuatorId::Equal)
+                        || is_punct(after_member, PunctuatorId::NotEqual) || is_punct(after_member, PunctuatorId::LogicalAnd)
+                        || is_punct(after_member, PunctuatorId::LogicalOr)));
+            const bool ends_statement = member->kind == NodeKind::OperatorName && ends_operand;
             if (!whole_paren_group && !dot_template_id && !ends_statement
                 && (!after_member
                     || (after_member->kind != NodeKind::ParenGroup

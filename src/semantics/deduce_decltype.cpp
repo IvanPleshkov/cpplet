@@ -541,6 +541,14 @@ DecltypeAnswersKept::~DecltypeAnswersKept() {
 NodePtr infer_decltype_type(const Node& decltype_expr, SymbolTable& st, const Scope* scope,
                             const InstanceRegistry* registry) {
     if (decltype_expr.kind != NodeKind::DecltypeExpr) return nullptr;
+    if (!st.functions_of_objects.empty() && decltype_expr.children.size() == 1 && decltype_expr.children[0]
+        && decltype_expr.children[0]->kind == NodeKind::MemberAccess) {
+        if (NodePtr f = static_function_of_object(*decltype_expr.children[0], st, scope, false)) {
+            const NodePtr named = deep_copy(decltype_expr);
+            named->children[0] = std::move(f);
+            return infer_decltype_type(*named, st, scope, registry);
+        }
+    }
     DecltypeAnswers& kept = t_decltype_answers;
     // The operands inside this one ask the same few questions many times over.
     const DecltypeAnswersKept one_question;

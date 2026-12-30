@@ -1,0 +1,51 @@
+// `x.f` without a call, where `f` is a static member function, is the function ([expr.ref]/6.3.1); `x` is evaluated (#3425).
+struct S {
+  static int operator()(int x) { return x; }
+  static int g(int x) { return x + 1; }
+  template <class T> static int t(T x) { return x + 2; }
+  int own() { int (*p)(int) = this->g; return p(1); }
+};
+struct D : S { int g; };
+struct I { static int operator[](int i) { return i; } };
+template <class T> struct U { static int operator()(T x) { return x; } static T h(T x) { return x; } };
+template <class T> struct Arrow { T t; int uses = 0; T* operator->() { ++uses; return &t; } };
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+int made = 0;
+S make() { ++made; return {}; }
+int two(int (*a)(int), int (*b)(int)) { return a(1) * 10 + b(2); }
+auto returned() { S x; return x.g; }
+template <class T> int in_template(T x) { auto p = x.operator(); static_assert(same<decltype(x.g), int(int)>); return p(4) + two(x.g, x.operator()); }
+template <class F> int call(F f) { return f(5); }
+template <class T> int by_type(U<T>& u) { auto p = u.h; return p(3); }
+int main() {
+  S x; S* q = &x; U<int> u; I b; D d{{}, 3};
+  auto p = x.operator();
+  if (p(42) != 42) return 50;
+  auto& r = q->g;
+  if (r(1) != 2 || &r != &S::g) return 51;
+  int (*t)(int) = x.t<int>;
+  if (t(3) != 5) return 53;
+  if ((*x.operator())(6) != 6 || (&x.g)(6) != 7) return 54;
+  auto m = make().g;
+  if (m(1) != 2 || made != 1) return 55;
+  auto sub = b.operator[];
+  if (sub(7) != 7) return 56;
+  auto l = [](int v) static { return v * 2; };
+  auto c = l.operator();
+  if (c(4) != 8) return 57;
+  if (two(x.operator(), x.g) != 13) return 58;
+  if (x.operator() != S::operator() || !(x.g == &S::g)) return 59;
+  if ((made ? x.operator() : x.g)(1) != 1) return 60;
+  if (!same<decltype(x.g), int(int)> || !same<decltype(p), int (*)(int)>) return 61;
+  if (returned()(1) != 2 || x.own() != 2) return 62;
+  if (in_template(x) != 4 + 22) return 63;
+  if (call(x.g) != 6 || by_type(u) != 3 || call(u.operator()) != 5) return 64;
+  if (d.g != 3 || d.S::g(3) != 4) return 65;
+  int (*base)(int) = d.S::g;
+  if (base(3) != 4) return 66;
+  Arrow<S> a;
+  int (*through)(int) = a->g;
+  if (through(1) != 2 || a.uses != 1) return 67;
+  return 42;
+}

@@ -91,6 +91,9 @@ public:
     // (`int f(this X& self)`)? Asked before each call is read for one.
     bool has_explicit_object_functions() const { return has_explicit_object_functions_; }
     void note_explicit_object_function() { has_explicit_object_functions_ = true; }
+    // The names of static member functions that the program reads through an object without a call
+    // (`name_functions_of_objects`, overload.h); hardly ever one.
+    std::unordered_set<std::string_view> functions_of_objects;
     // #2300 T4 — the target's C++ ABI: the ONE record layout engine and
     // the member-pointer representation (target/cxx_abi.h).
     const target::CXXABI& cxx_abi() const { return target_.cxx_abi(); }
