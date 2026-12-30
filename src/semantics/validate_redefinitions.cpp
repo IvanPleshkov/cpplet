@@ -964,8 +964,19 @@ struct Checker {
         };
         std::unordered_set<std::string> vars;
         std::unordered_set<std::string> funcs;
+        // A variable and a template of variables cannot share a name ([temp.pre]).
+        std::unordered_set<std::string> variable_templates;
         for (auto& raw : region.children) {
             if (!raw) continue;
+            if (raw->kind == NodeKind::TemplateDecl) {
+                const Node* const inner = template_wrapped_decl(*raw);
+                const Node* const name = inner && inner->kind == NodeKind::VarDecl ? child_at(*inner, 1) : nullptr;
+                if (!name || name->kind != NodeKind::NameRef || name->text.empty()) continue;
+                std::string key = tu_key(std::string(name->text), *inner);
+                if (vars.count(key)) diag.error(loc_of(*inner), "redefinition of '" + std::string(name->text) + "'");
+                variable_templates.insert(std::move(key));
+                continue;
+            }
             Peeled p = peel_modifiers(*raw);
             if (!p.decl || p.disqualified) continue;
             Node& d = *p.decl;
@@ -978,8 +989,8 @@ struct Checker {
                 // the same region is explicitly allowed, the earlier name
                 // just becomes unnameable.
                 if (name->text == "_") continue;
-                if (!vars.insert(tu_key(std::string(name->text), d))
-                         .second) {
+                const std::string key = tu_key(std::string(name->text), d);
+                if (!vars.insert(key).second || variable_templates.count(key)) {
                     diag.error(loc_of(d), "redefinition of '"
                                               + std::string(name->text)
                                               + "'");
@@ -1234,6 +1245,12 @@ void validate_redefinitions(SymbolTable& st, Diagnostics& diag, Node& root) {
         loc.line = static_cast<std::uint32_t>(source.line);
         loc.column = static_cast<std::uint32_t>(source.column);
         diag.error(loc, "redefinition of default template argument");
+    }
+    for (const auto& [source, what] : st.ill_formed_templates()) {
+        DiagnosticLocation loc;
+        loc.line = static_cast<std::uint32_t>(source.line);
+        loc.column = static_cast<std::uint32_t>(source.column);
+        diag.error(loc, what);
     }
     Checker ck{{}, st, diag, {}};
     ck.collect_language_linkage(root);

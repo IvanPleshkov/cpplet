@@ -1,0 +1,21 @@
+// #3484: each line has an error: a template or a specialization has one definition, and its name one
+// meaning; a specialization stands after its template. All of it was accepted, and the last one won.
+template <class T> constexpr bool v = false; template <class T> constexpr bool v = true;
+template <class T> constexpr bool p = false; template <class T> constexpr bool p<T*> = true; template <class U> constexpr bool p<U*> = false;
+template <class T> constexpr bool e = false; template <> constexpr bool e<int> = true; template <> constexpr bool e<int> = false;
+template <class T> struct A { }; template <class T> struct A { int a; };
+template <class T> struct B { }; template <class T> struct B<T*> { }; template <class U> struct B<U*> { int a; };
+template <class T> struct C { }; template <> struct C<int> { }; template <> struct C<int> { int a; };
+template <class T> constexpr bool h<T*> = true; template <class T> constexpr bool h = false;
+template <> struct D<int> { }; template <class T> struct D { };
+template <> struct never<int> { };
+struct S { template <class T> static constexpr bool m = false; template <class T> static constexpr bool m = true; };
+template <class T> constexpr bool n = false; template <int N> constexpr bool n = true;
+template <class T> concept c = true; template <class T> concept c = false;
+template <class T> constexpr bool k = false; template <class T> struct k { };
+template <class T> constexpr bool o = false; constexpr bool o = true;
+constexpr bool q = true; template <class T> constexpr bool q = false;
+namespace a { template <class T> constexpr bool w = false; }
+template <class T> constexpr bool a::w<T*> = true; template <class T> constexpr bool a::w<T*> = false;
+using I = int; template <class T> struct F { }; template <> struct F<int> { }; template <> struct F<I> { };
+int main() { return 42; }

@@ -4789,6 +4789,8 @@ bool spec_trees_equivalent(const Node* a, const Node* b,
     if (a->kind != b->kind || a->keyword_id != b->keyword_id
         || a->punct_id != b->punct_id || a->is_pack != b->is_pack
         || a->int_value != b->int_value
+        || a->is_noexcept != b->is_noexcept
+        || a->is_volatile_method != b->is_volatile_method
         || a->type_modifiers != b->type_modifiers
         || a->float_spelling() != b->float_spelling()
         || a->ud_suffix != b->ud_suffix
@@ -4826,6 +4828,60 @@ bool spec_trees_equivalent(const Node* a, const Node* b,
 
 void normalize_template_signature_type(NodePtr& type, SymbolTable& st,
                                        const Scope* scope);
+
+// Do two trees with the same spelling name different entities: the `A` of one namespace and the `A` of another,
+// `::A` beside `A`? Each name is looked up where it stands, and an alias is read through, so `n::B` and `m::B` differ
+// if they are aliases of different classes, and not if both are `int`. What lookup does not find is no difference.
+bool names_differ(const Node* a, const Scope* a_scope, const Node* b, const Scope* b_scope, SymbolTable& st,
+                  const std::vector<std::string_view>& parameters, int depth = 0) {
+    struct Named {
+        SmallVec<const Declaration*, 4> found;
+        const Node* type = nullptr;
+        const Scope* scope = nullptr;
+    };
+    const auto read = [&](const Node* n, const Scope* scope) {
+        Named out{{}, n, scope};
+        for (int hop = 0; hop < 32 && n && scope; ++hop) {
+            if (n->kind != NodeKind::NameRef && n->kind != NodeKind::QualifiedName) return out;
+            LookupRequest req;
+            req.from_scope = const_cast<Scope*>(scope);
+            req.tu = n->tu_index;
+            if (n->kind == NodeKind::NameRef) req.path.push_back(n->text);
+            else for (const auto& c : n->children) {
+                if (!c || c->kind != NodeKind::NameRef) return out;
+                req.path.push_back(c->text);
+            }
+            apply_global_qualifier(st, *n, req);
+            const LookupResult hit = lookup_visible_at(st, req, n->tu_order);
+            out.found.clear();
+            for (const Declaration* const d : hit.candidates) out.found.push_back(d);
+            const Declaration* const d = hit.candidates.size() == 1 ? hit.candidates[0] : nullptr;
+            const Node* const made = d && d->kind == DeclKind::Type && !d->is_template ? d->ast_node : nullptr;
+            const std::size_t slot = made && made->kind == NodeKind::UsingAliasDecl ? 1 : 0;
+            if (!made || (slot == 0 && made->kind != NodeKind::TypedefDecl) || made->children.size() <= slot
+                || !d->owning_scope) return out;
+            n = made->children[slot].get();
+            scope = d->owning_scope;
+            out = Named{{}, n, scope};
+        }
+        return out;
+    };
+    if (!a || !b || depth > 32) return false;
+    if (a->kind == NodeKind::NameRef
+        && std::find(parameters.begin(), parameters.end(), a->text) != parameters.end()) return false;
+    const Named x = read(a, a_scope);
+    const Named y = read(b, b_scope);
+    if (!x.type || !y.type) return false;
+    if (!x.found.empty() && !y.found.empty())
+        return x.found.size() != y.found.size() || !std::equal(x.found.begin(), x.found.end(), y.found.begin());
+    if (x.type->kind != y.type->kind) return !x.found.empty() || !y.found.empty();
+    // `X<T>::type`: the names after the first are looked up in it.
+    const std::size_t n = std::min(x.type->children.size(), y.type->children.size());
+    for (std::size_t i = 0; i < (x.type->kind == NodeKind::QualifiedName ? std::min<std::size_t>(n, 1) : n); ++i)
+        if (names_differ(x.type->children[i].get(), x.scope, y.type->children[i].get(), y.scope, st, parameters,
+                         depth + 1)) return true;
+    return false;
+}
 
 // The parts of a specialisation's TemplateDecl that make up its
 // identity: the parameter list, the head's requires-clause (type-
@@ -4879,18 +4935,19 @@ bool class_specializations_declare_same_entity(SymbolTable& st,
                                a_names, b_names)) {
         return false;
     }
-    if (spec_trees_equivalent(a_args, b_args, a_names, b_names)) return true;
+    const Scope* a_scope = st.scope_for(&a_td);
+    const Scope* b_scope = st.scope_for(&b_td);
+    if (spec_trees_equivalent(a_args, b_args, a_names, b_names))
+        return !names_differ(a_args, a_scope, b_args, b_scope, st, a_names);
     if (!a_args || !b_args
         || a_args->children.size() != b_args->children.size()) {
         return false;
     }
-    const Scope* a_scope = st.scope_for(&a_td);
-    const Scope* b_scope = st.scope_for(&b_td);
     if (!a_scope || !b_scope) return false;
     for (std::size_t i = 0; i < a_args->children.size(); ++i) {
         const Node* a = a_args->children[i].get();
         const Node* b = b_args->children[i].get();
-        if (!a || !b) return false;
+        if (!a || !b || names_differ(a, a_scope, b, b_scope, st, a_names)) return false;
         if (spec_trees_equivalent(a, b, a_names, b_names)) continue;
         NodePtr an = deep_copy(*a);
         NodePtr bn = deep_copy(*b);
@@ -4909,6 +4966,42 @@ bool class_decl_has_body(const Node& cls) {
     }
     return false;
 }
+
+// Is the declaration of the template `td`, `inner` without its specifiers, a definition? That of a function is
+// not asked for here.
+bool defines_a_template(const Node& td, const Node& inner, const Scope& owner) {
+    if (inner.kind == NodeKind::ClassDecl) return class_decl_has_body(inner);
+    if (inner.kind == NodeKind::ConceptDecl) return true;
+    if (inner.kind != NodeKind::VarDecl) return false;
+    // In a class a member is declared once.
+    const Node* const wrapped = td.children.empty() ? nullptr : td.children.back().get();
+    return owner.kind == ScopeKind::Class || !wrapped || wrapped->kind != NodeKind::DeclModifierList
+        || std::none_of(wrapped->children.begin(), wrapped->children.end(), [](const NodePtr& c) {
+               return c && c->kind == NodeKind::TokenKw && c->keyword_id == KeywordId::Extern; });
+}
+
+// Is `prior` another definition, in one translation unit, of what `td` with the declaration `inner` defines?
+bool defined_before(const Node* prior, const Node& td, const Node& inner, const Scope& owner) {
+    if (!prior || prior == &td) return false;
+    const Node* const other = template_wrapped_decl(*prior);
+    return other && other->kind == inner.kind && other->tu_index == inner.tu_index
+        && defines_a_template(td, inner, owner) && defines_a_template(*prior, *other, owner);
+}
+
+// Says that `td` defines again what a declaration `prior` defines.
+void note_second_definition(SymbolTable& st, const Node* prior, const Node& td, const Node& inner,
+                            const Scope& owner, std::string_view name) {
+    if (defined_before(prior, td, inner, owner))
+        st.note_ill_formed_template(inner.start_loc, "redefinition of '" + std::string(name) + "'");
+}
+
+// The specializations of class and variable templates, `name` with arguments in `scope`, whose template was not
+// declared above them. Non-null while `build_scopes` walks the tree; its end tells what is wrong with each.
+struct SpecializationAhead {
+    const Node* name = nullptr;
+    Scope* scope = nullptr;
+};
+std::vector<SpecializationAhead>* g_specializations_ahead = nullptr;
 
 // Register the wrapped decl of a specialisation. Skips the
 // scope-by-name registration that `register_func_def` /
@@ -5044,6 +5137,13 @@ std::vector<Declaration*> declarations_specialised_as(const Scope& owner, const 
         }
     }
     return out;
+}
+
+// Is a template declared that a specialization `name<…>` in `owner` can be one of?
+bool template_declared_for(const Scope& owner, const Node& name, SymbolTable& st) {
+    const std::vector<Declaration*> found = declarations_specialised_as(owner, name, st);
+    return std::any_of(found.begin(), found.end(), [&](const Declaration* d) {
+        return d && d->is_template && decl_visible_in_tu(d, name.tu_index); });
 }
 
 bool function_specialization_matches(const Node& td, const Node& spec,
@@ -5711,6 +5811,11 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                     break;
                 }
             }
+            if (!primary && !qualified_head && g_specializations_ahead && !of_friend
+                && spec_name->kind == NodeKind::NameRef
+                && (inner_decl.kind == NodeKind::ClassDecl || inner_decl.kind == NodeKind::VarDecl)
+                && !template_declared_for(*parent, *spec_name, st))
+                g_specializations_ahead->push_back({spec_name, parent});
             if (primary && !declares_a_function(inner_decl))
                 rename_parameters_named_in_defaults(td, *primary->template_decl_node, *tparam_scope);
             // #3165 — a qualified class head placed in its owner but
@@ -5764,7 +5869,10 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                     const bool prior_defines =
                         class_decl_has_body(*prior->ast_node);
                     if (!defines) return;
-                    if (prior_defines) continue;
+                    if (prior_defines) {
+                        note_second_definition(st, prior->template_decl_node, td, inner_decl, *parent, nm);
+                        continue;
+                    }
                     spec = prior;
                     spec->ast_node = &wrapped;
                     spec->introduced_scope = nullptr;
@@ -5788,11 +5896,22 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                                st, *prior->template_decl_node, prior->specialization_args, td,
                                spec_args)) continue;
                     if (!defines(&wrapped)) return;
-                    if (defines(prior->ast_node)) continue;
+                    if (defines(prior->ast_node)) {
+                        note_second_definition(st, prior->template_decl_node, td, inner_decl, *parent, nm);
+                        continue;
+                    }
                     spec = prior;
                     spec->ast_node = &wrapped;
                     break;
                 }
+            }
+            // In a namespace each is a definition.
+            else if (dk == DeclKind::Variable && primary) {
+                for (const Declaration* const prior : st.specializations_of(primary))
+                    if (prior && prior->kind == DeclKind::Variable && prior->template_decl_node
+                        && class_specializations_declare_same_entity(
+                               st, *prior->template_decl_node, prior->specialization_args, td, spec_args))
+                        note_second_definition(st, prior->template_decl_node, td, inner_decl, *parent, nm);
             }
             // Retain deduction's omitted tail in the source-owned list,
             // so later specialization matching sees f<int>, not f<>.
@@ -6056,6 +6175,20 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
             return decl_visible_in_tu(c, inner_decl.tu_index);
         });
         if (it != hit->rend()) d = *it;
+    }
+    if (!d) return;
+    // A template of a class, a variable or a concept has one definition, and its name one meaning.
+    if (hit && !qualified_owner && !of_friend && inner_decl.kind != NodeKind::TypedefDecl
+        && !declares_a_function(inner_decl)) {
+        for (const Declaration* const prior : *hit) {
+            const Node* const other = prior && prior->template_decl_node && prior->template_decl_node != &td
+                ? template_wrapped_decl(*prior->template_decl_node) : nullptr;
+            if (!other || other->tu_index != inner_decl.tu_index || declares_a_function(*other)) continue;
+            if (other->kind != inner_decl.kind)
+                st.note_ill_formed_template(inner_decl.start_loc,
+                    "redefinition of '" + std::string(nm) + "' as different kind of template");
+            else note_second_definition(st, prior->template_decl_node, td, inner_decl, *parent, nm);
+        }
     }
     if (!d) return;
     // #1229 — a qualified definition only completes a TEMPLATE its owner
@@ -8243,6 +8376,8 @@ void build_scopes(SymbolTable& st, const Node& root) {
     st.bind_node_scope(&root, &st.root());
     std::vector<PendingUsing> pending;
     g_pending_using = &pending;
+    std::vector<SpecializationAhead> specializations_ahead;
+    g_specializations_ahead = &specializations_ahead;
     CallRereads rereads;
     CallRereads* const saved_rereads = g_call_rereads;
     g_call_rereads = &rereads;
@@ -8251,6 +8386,22 @@ void build_scopes(SymbolTable& st, const Node& root) {
     visit_children(st, root, &st.root());
     g_classes_of_closures = nullptr;
     g_pending_using = nullptr;
+    g_specializations_ahead = nullptr;
+    for (const SpecializationAhead& ahead : specializations_ahead) {
+        const std::string name(ahead.name->text);
+        if (template_declared_for(*ahead.scope, *ahead.name, st))
+            st.note_ill_formed_template(ahead.name->start_loc,
+                                        "template '" + name + "' is specialized before it is declared");
+        else {
+            LookupRequest req;
+            req.path = {ahead.name->text};
+            req.from_scope = ahead.scope;
+            req.tu = ahead.name->tu_index;
+            if (!lookup(st, req).found_any())
+                st.note_ill_formed_template(ahead.name->start_loc,
+                                            "specialization of undeclared template '" + name + "'");
+        }
+    }
     // #848 — second chance for the using-directives / namespace
     // aliases whose target had not been walked yet. Every declaration
     // in the tree is registered by now, so a directive that was ahead

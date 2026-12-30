@@ -454,6 +454,13 @@ public:
         return incompatible_template_parameters_;
     }
 
+    // What the scope builder finds wrong with the declaration of a template: a second definition, a
+    // specialization in front of the template. validate_redefinitions says it.
+    void note_ill_formed_template(SourceLocation location, std::string what) {
+        ill_formed_templates_.emplace_back(location, std::move(what));
+    }
+    const std::vector<std::pair<SourceLocation, std::string>>& ill_formed_templates() const { return ill_formed_templates_; }
+
     // Bind / look up the primary template Declaration that owns a
     // given TemplateDecl AST node. Used by the instantiator to
     // locate the primary Declaration when given only the AST (e.g.
@@ -662,6 +669,7 @@ private:
     NodeKeyMap<Declaration*> template_ast_to_primary_;
     std::vector<SourceLocation> redefined_template_defaults_;
     std::vector<SourceLocation> incompatible_template_parameters_;
+    std::vector<std::pair<SourceLocation, std::string>> ill_formed_templates_;
     std::vector<ConstraintLayoutRefusal> constraint_layout_refusals_;
 
     // C++26 reflection registry. id 0 is reserved for the "null"

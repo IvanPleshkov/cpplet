@@ -237,10 +237,10 @@ constexpr bool is_corresponding_member(M1 S1::* m1, M2 S2::* m2) noexcept { thro
 
 // https://en.cppreference.com/w/cpp/types/reference_constructs_from_temporary
 template<class T, class U> struct reference_constructs_from_temporary : bool_constant<__reference_constructs_from_temporary(T, U)> {};
-template<class T, class U> constexpr bool reference_constructs_from_temporary_v = reference_constructs_from_temporary<T, U>::value;
+template<class T, class U> constexpr bool reference_constructs_from_temporary_v = __reference_constructs_from_temporary(T, U);
 // https://en.cppreference.com/w/cpp/types/reference_converts_from_temporary
 template<class T, class U> struct reference_converts_from_temporary : bool_constant<__reference_converts_from_temporary(T, U)> {};
-template<class T, class U> constexpr bool reference_converts_from_temporary_v = reference_converts_from_temporary<T, U>::value;
+template<class T, class U> constexpr bool reference_converts_from_temporary_v = __reference_converts_from_temporary(T, U);
 
 // https://en.cppreference.com/w/cpp/types/is_implicit_lifetime
 template<class T> struct is_implicit_lifetime : bool_constant<__is_trivially_copyable(T)> {};
@@ -839,12 +839,6 @@ template<class T> consteval bool is_within_lifetime(const T*) noexcept { throw 0
 // https://en.cppreference.com/w/cpp/types/is_virtual_base_of
 template<class Base, class Derived> struct is_virtual_base_of : bool_constant<__is_virtual_base_of(Base, Derived)> {};
 template<class Base, class Derived> constexpr bool is_virtual_base_of_v = __is_virtual_base_of(Base, Derived);
-
-// https://en.cppreference.com/w/cpp/types/reference_constructs_from_temporary
-template<class T, class U> struct reference_constructs_from_temporary : bool_constant<__reference_constructs_from_temporary(T, U)> {};
-template<class T, class U> constexpr bool reference_constructs_from_temporary_v = __reference_constructs_from_temporary(T, U);
-template<class T, class U> struct reference_converts_from_temporary : bool_constant<__reference_converts_from_temporary(T, U)> {};
-template<class T, class U> constexpr bool reference_converts_from_temporary_v = __reference_converts_from_temporary(T, U);
 
 // https://en.cppreference.com/w/cpp/types/is_trivially_relocatable
 template<class T> struct is_trivially_relocatable : bool_constant<__is_trivially_relocatable(T)> {};

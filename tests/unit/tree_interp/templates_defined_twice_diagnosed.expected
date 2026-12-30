@@ -1,0 +1,17 @@
+<unknown>:3:75: error: redefinition of 'v'
+<unknown>:4:123: error: redefinition of 'p'
+<unknown>:5:110: error: redefinition of 'e'
+<unknown>:6:53: error: redefinition of 'A'
+<unknown>:7:90: error: redefinition of 'B'
+<unknown>:8:77: error: redefinition of 'C'
+<unknown>:12:100: error: redefinition of 'm'
+<unknown>:13:73: error: redefinition of 'n'
+<unknown>:14:57: error: redefinition of 'c'
+<unknown>:15:65: error: redefinition of 'k' as different kind of template
+<unknown>:19:81: error: redefinition of 'w'
+<unknown>:20:92: error: redefinition of 'F'
+<unknown>:9:35: error: template 'h' is specialized before it is declared
+<unknown>:10:20: error: template 'D' is specialized before it is declared
+<unknown>:11:20: error: specialization of undeclared template 'never'
+<unknown>:16:56: error: redefinition of 'o'
+<unknown>:17:55: error: redefinition of 'q'

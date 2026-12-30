@@ -1,0 +1,47 @@
+// #3484: what looks like a second definition of a template and is none.
+template <class T> extern const int late; template <class T> extern const int late; template <class T> const int late = 1;
+template <class T> struct A; template <class T> struct A { }; template <class T> struct A;
+template <class T> struct A<T*>; template <class T> struct A<T*> { char c[2]; };
+template <class R> struct A<R()>;
+template <class R> struct A<R() noexcept> { char c[3]; };
+template <class R> struct A<R()> { char c[4]; };
+template <class R> struct A<R() const> { char c[5]; };
+template <class R> struct A<R() volatile> { char c[6]; };
+template <class R> struct A<R() &> { char c[7]; };
+template <class R, class K> struct A<R (K::*)()> { char c[8]; };
+template <class R, class K> struct A<R (K::*)() noexcept> { char c[9]; };
+template <class T> requires (sizeof(T) == 1) struct A<T&> { char c[10]; };
+template <class T> requires (sizeof(T) == 4) struct A<T&> { char c[11]; };
+struct S { template <class T> static const int m; template <class T> struct in; };
+template <class T> const int S::m = 1; template <class T> const int S::m<T*> = 2;
+template <class T> struct S::in { char c[1]; }; template <class T> struct S::in<T*> { char c[2]; };
+
+// One spelling, two classes.
+struct X { };
+namespace n {
+template <class T> constexpr int v = 0; template <class T> struct B { char c[1]; };
+template <> constexpr int v<X> = 1; template <> struct B<X> { char c[2]; };
+struct X { };
+template <> constexpr int v<X> = 2; template <> struct B<X> { char c[3]; };
+}
+namespace f { struct K { }; using L = K; }
+namespace g { struct K { }; using L = K; }
+template <> constexpr int n::v<f::L> = 3;
+template <> constexpr int n::v<g::L> = 4;
+namespace f { template <class T> constexpr int w = 1; }
+namespace g { template <class T> constexpr int w = 2; }
+
+int main() {
+    if (late<int> != 1) return 50;
+    if (sizeof(A<int*>) != 2) return 51;
+    if (sizeof(A<int()>) != 4 || sizeof(A<int() noexcept>) != 3) return 52;
+    if (sizeof(A<int() const>) != 5 || sizeof(A<int() volatile>) != 6 || sizeof(A<int() &>) != 7) return 53;
+    if (sizeof(A<int (X::*)()>) != 8 || sizeof(A<int (X::*)() noexcept>) != 9) return 54;
+    if (sizeof(A<char&>) != 10 || sizeof(A<int&>) != 11) return 55;
+    if (S::m<int> != 1 || S::m<int*> != 2 || sizeof(S::in<int>) != 1 || sizeof(S::in<int*>) != 2) return 56;
+    if (n::v<X> != 1 || n::v<n::X> != 2) return 57;
+    if (sizeof(n::B<X>) != 2 || sizeof(n::B<n::X>) != 3) return 58;
+    if (n::v<f::K> != 3 || n::v<g::K> != 4) return 59;
+    if (f::w<int> != 1 || g::w<int> != 2) return 60;
+    return 42;
+}

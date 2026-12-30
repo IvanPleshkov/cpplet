@@ -1875,13 +1875,11 @@
           (VarDecl
             (BuiltinType bool)
             (NameRef reference_constructs_from_temporary_v)
-            (QualifiedName
-              (TemplateId
-                (NameRef reference_constructs_from_temporary)
-                (TemplateArgList
-                  (NameRef T)
-                  (NameRef U)))
-              (NameRef value)))))
+            (CallExpr
+              (NameRef __reference_constructs_from_temporary)
+              (ArgList
+                (NameRef T)
+                (NameRef U))))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
@@ -1911,13 +1909,11 @@
           (VarDecl
             (BuiltinType bool)
             (NameRef reference_converts_from_temporary_v)
-            (QualifiedName
-              (TemplateId
-                (NameRef reference_converts_from_temporary)
-                (TemplateArgList
-                  (NameRef T)
-                  (NameRef U)))
-              (NameRef value)))))
+            (CallExpr
+              (NameRef __reference_converts_from_temporary)
+              (ArgList
+                (NameRef T)
+                (NameRef U))))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
@@ -7448,74 +7444,6 @@
               (ArgList
                 (NameRef Base)
                 (NameRef Derived))))))
-      (TemplateDecl
-        (TemplateParamList
-          (TemplateTypeParam class
-            (NameRef T))
-          (TemplateTypeParam class
-            (NameRef U)))
-        (ClassDecl struct
-          (NameRef reference_constructs_from_temporary)
-          (BaseSpec
-            (TemplateId
-              (NameRef bool_constant)
-              (TemplateArgList
-                (CallExpr
-                  (NameRef __reference_constructs_from_temporary)
-                  (ArgList
-                    (NameRef T)
-                    (NameRef U))))))
-          (ClassBody struct)))
-      (TemplateDecl
-        (TemplateParamList
-          (TemplateTypeParam class
-            (NameRef T))
-          (TemplateTypeParam class
-            (NameRef U)))
-        (DeclModifierList
-          (TokenKw constexpr)
-          (VarDecl
-            (BuiltinType bool)
-            (NameRef reference_constructs_from_temporary_v)
-            (CallExpr
-              (NameRef __reference_constructs_from_temporary)
-              (ArgList
-                (NameRef T)
-                (NameRef U))))))
-      (TemplateDecl
-        (TemplateParamList
-          (TemplateTypeParam class
-            (NameRef T))
-          (TemplateTypeParam class
-            (NameRef U)))
-        (ClassDecl struct
-          (NameRef reference_converts_from_temporary)
-          (BaseSpec
-            (TemplateId
-              (NameRef bool_constant)
-              (TemplateArgList
-                (CallExpr
-                  (NameRef __reference_converts_from_temporary)
-                  (ArgList
-                    (NameRef T)
-                    (NameRef U))))))
-          (ClassBody struct)))
-      (TemplateDecl
-        (TemplateParamList
-          (TemplateTypeParam class
-            (NameRef T))
-          (TemplateTypeParam class
-            (NameRef U)))
-        (DeclModifierList
-          (TokenKw constexpr)
-          (VarDecl
-            (BuiltinType bool)
-            (NameRef reference_converts_from_temporary_v)
-            (CallExpr
-              (NameRef __reference_converts_from_temporary)
-              (ArgList
-                (NameRef T)
-                (NameRef U))))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class

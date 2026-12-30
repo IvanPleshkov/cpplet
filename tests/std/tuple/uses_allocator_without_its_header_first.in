@@ -1,0 +1,10 @@
+// #3484: <tuple> specialized `std::uses_allocator` before the template was declared: with <memory> after it
+// the specialization was lost, and a tuple took no allocator.
+#include <tuple>
+#include <memory>
+int main() {
+    if (!std::uses_allocator_v<std::tuple<int, char>, std::allocator<int>>) return 50;
+    if (!std::uses_allocator<std::tuple<>, std::allocator<char>>::value) return 51;
+    if (std::uses_allocator_v<int, std::allocator<int>>) return 52;
+    return 42;
+}
