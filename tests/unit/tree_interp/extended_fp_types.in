@@ -2,11 +2,13 @@
 // `__bf16`) are recognised by the lexer and fold to BuiltinType
 // nodes; `lower_type` maps each to the matching IR Float width.
 
+#ifndef __i386__   // no SSE2 there: g++ has neither type
 _Float16  a = 1.0f;
+__bf16    e = 5.0f;
+#endif
 _Float32  b = 2.0f;
 _Float64  c = 3.0;
 _Float128 d = 4.0;
-__bf16    e = 5.0f;
 
 int main() {
     return 0;

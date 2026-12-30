@@ -1,0 +1,23 @@
+// `K&&` with `K` of the class is no forwarding reference: an lvalue goes to `const K&`, in the type of the call too (#2852).
+template <class K> struct M {
+    int v = 0;
+    long w = 0;
+    int& operator[](const K&) { v = 1; return v; }
+    long& operator[](K&&) { w = 2; return w; }
+    int operator+(const K&) const { return 1; }
+    long operator+(K&&) const { return 2; }
+    char operator()(const K&) const { return 1; }
+    long operator()(K&&) const { return 2; }
+};
+int main() {
+    M<int> m;
+    int s = 5;
+    static_assert(__is_same(decltype(m[s]), int&) && __is_same(decltype(m[5]), long&));
+    static_assert(__is_same(decltype(m + s), int) && __is_same(decltype(m + 5), long));
+    static_assert(__is_same(decltype(m(s)), char) && __is_same(decltype(m(5)), long));
+    if (m[s] != 1) return 50;
+    if (m[5] != 2) return 51;
+    if (m + s != 1 || m + 5 != 2) return 52;
+    if (m(s) != 1 || m(5) != 2) return 53;
+    return 42;
+}

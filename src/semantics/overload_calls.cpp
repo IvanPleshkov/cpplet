@@ -366,6 +366,7 @@ bool collect_call_operators_of_type(
     // no instance is filed (an explicit specialisation is no instance).
     // (A question of a constraint makes no instance, but reads one that is there.)
     const InstanceRegistry* const instances = registry ? registry : st.instance_registry();
+    const Node* not_made = nullptr;
     if (instances && !nested_instance) {
         const Node* tid = t;
         if (tid->kind == NodeKind::QualifiedName && !tid->children.empty()
@@ -382,6 +383,8 @@ bool collect_call_operators_of_type(
             } else if (const Declaration* const made = class_decl_for_type(*t, st, from, instances);
                        made && made->is_specialization && !made->is_template && scope_pred::is_class(made->introduced_scope)) {
                 class_scope = made->introduced_scope;   // `n::Outer::In<int>` of a class `Outer`
+            } else {
+                not_made = tid;
             }
         }
     }
@@ -412,6 +415,9 @@ bool collect_call_operators_of_type(
     if (own_ops.empty() && !registry && st.instance_registry() && t->kind == NodeKind::TemplateId)
         return collect_call_operators_of_type(st, t, from, st.instance_registry(), functions);
     if (own_ops.empty()) return false;
+    // `operator()(const K&)` and `operator()(K&&)` of a template: which one takes an lvalue, its text does not say. The
+    // instance does, in the next round.
+    if (own_ops.size() > 1 && not_made && class_decl->is_template && request_class_instance(*not_made, st)) return false;
     for (Declaration* op : own_ops) {
         if (op->kind == DeclKind::Function) functions.push_back(op);
     }

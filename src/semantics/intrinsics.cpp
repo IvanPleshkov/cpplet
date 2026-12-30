@@ -625,12 +625,15 @@ const Node* unique_callee_return_type(const Node& callee,
     } else {
         LookupRequest req;
         req.path = std::move(path);
-        req.from_scope = from_scope;
+        // `ps` of `ps::f(...)` in an alias template is what it is where the alias is written.
+        const Node& first = callee.kind == NodeKind::QualifiedName ? *callee.children[0] : callee;
+        req.from_scope = first.ordinary_lookup_scope ? const_cast<Scope*>(first.ordinary_lookup_scope) : from_scope;
         // #2868 — a pin refused above is looked up again, among its
         // redeclarations, from the scope it was declared in.
         if (!req.from_scope && callee.resolved_decl)
             req.from_scope = callee.resolved_decl->owning_scope;
         req.kind = LookupKind::Ordinary;
+        apply_global_qualifier(st, callee, req);
         LookupResult res = lookup_declared_before(st, req, callee.tu_order);   // #2612
         if (!res.found_any() || res.is_ambiguous) return nullptr;
         candidates = res.candidates;

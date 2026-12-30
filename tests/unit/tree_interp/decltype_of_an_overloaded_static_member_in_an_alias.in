@@ -1,0 +1,17 @@
+// The class in `decltype(ps::f(...))` is looked up where the alias template is written, not where the alias is used (#2875).
+template <class T> T&& declv();
+namespace nsx {
+struct ps { static int f(int); static long f(long); };
+template <class S> using pt = decltype(ps::f(declv<S>()));
+namespace det {
+template <class S> struct outer { static constexpr bool value = __is_same(pt<S>, long); };
+}
+}
+struct ps { static char f(long); };
+int main() {
+    if (!__is_same(nsx::pt<long>, long)) return 50;
+    if (!__is_same(nsx::pt<int>, int)) return 51;
+    if (!nsx::det::outer<long>::value) return 52;
+    if (nsx::det::outer<int>::value) return 53;
+    return 42;
+}
