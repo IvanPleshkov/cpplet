@@ -7122,9 +7122,13 @@ Function* Lowerer::prefer_better_ctor_template(
         const callable_select::BindingVeto* veto) {
     Function* const scored = prefer_better_ctor_template_by_score(
         cls, crowned, arg_types, arg_is_null, args_holder, loc_src, allow_explicit, veto);
-    return scored != crowned ? scored
-        : prefer_ranked_ctor_template(cls, crowned, arg_types, args_holder, loc_src,
-                                      allow_explicit);
+    // The score leaves out a template whose clause reaches a requires-expression:
+    // a template that beats `crowned` need not be the best of the templates
+    // (`template<class T> M(T&&) requires requires(T t) { t + 1; }` beside
+    // `template<class T> M(const T&)`). The ranking asks all of them.
+    Function* const ranked = prefer_ranked_ctor_template(cls, crowned, arg_types, args_holder, loc_src,
+                                                         allow_explicit);
+    return ranked != crowned ? ranked : scored;
 }
 
 Function* Lowerer::prefer_better_ctor_template_by_score(

@@ -1,0 +1,34 @@
+// A class whose function converts it to `std::nullptr_t` takes the constructor from one ([over.ics.user]), and
+// one with a function to `void*` does not.
+#include <cstddef>
+#include <initializer_list>
+struct P0 { operator int* () { return &v; } int v = 3; };
+struct P1 : P0 { operator std::nullptr_t() const noexcept { return nullptr; } };
+struct N { operator std::nullptr_t() const { return nullptr; } };
+struct Vp { operator void*() const { return nullptr; } };
+struct V { int n; V(std::nullptr_t) : n(5) { } };
+struct W { int n; W(int*) : n(6) { } W(std::nullptr_t) : n(7) { } };
+struct X { int n; X(std::nullptr_t) : n(5) { } X(void*) : n(8) { } };
+struct L { int n; L(std::initializer_list<std::nullptr_t> l) : n(static_cast<int>(l.size())) { } };
+struct Mb { V v; Mb(N x) : v(x) { } };
+struct De : V { De(N x) : V(x) { } };
+struct Me { int f(std::nullptr_t) { return 1; } int f(int*) { return 2; } };
+int fv(V v) { return v.n; }
+int main() {
+    P1 p; N n; Vp vp; const N cn;
+    if (V(p).n != 5) return 50;
+    if (V(n).n != 5) return 51;
+    if (V(cn).n != 5) return 52;
+    if (V{n}.n != 5) return 53;
+    if (W(n).n != 7) return 54;
+    if (X(vp).n != 8) return 55;
+    if (X(n).n != 5) return 56;
+    if (L{n, nullptr, cn}.n != 3) return 57;
+    if (Mb(n).v.n != 5) return 58;
+    if (De(n).n != 5) return 59;
+    V* h = new V(n); if (h->n != 5) return 60; delete h;
+    if (Me().f(n) != 1) return 61;
+    V a[2] = { V(n), V(p) }; if (a[1].n != 5) return 62;
+    if (fv(V(n)) != 5) return 63;
+    return 42;
+}

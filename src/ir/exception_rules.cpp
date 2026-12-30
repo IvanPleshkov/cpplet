@@ -140,7 +140,8 @@ const Function* handler_copy_constructor(const IrNode& handler) {
     const Class* c = t && t->kind == TypeKind::Struct ? t->class_def : nullptr;
     if (!c) return nullptr;
     for (const Function* m : c->methods) {
-        if (!m || m->owning_class != c || !m->is_constructor || !m->body || m->params.size() != 2 || !m->params[1])
+        if (!m || m->owning_class != c || !m->is_constructor || m->is_template_instance || !m->body
+            || m->params.size() != 2 || !m->params[1])
             continue;
         const TypePtr p = m->params[1]->type;
         if (p && p->kind == TypeKind::Reference && !p->ref_is_rvalue && p->pointee

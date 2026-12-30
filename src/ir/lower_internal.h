@@ -3945,12 +3945,12 @@ private:
     // copy-initialises `t` from an LVALUE (the exception object or its
     // `T` base subobject), so the copy constructor that lvalue selects
     // must be usable. Reports a deleted one at `site` (the handler's
-    // declaration); one-sided — a class with a constructor template is
-    // not judged (lower_byval.cpp).
+    // declaration); one-sided — of a class with a constructor template
+    // only a deleted template is judged (lower_byval.cpp).
     void report_deleted_handler_copy(Class* cls, const Node& site);
-    // The copy constructor of `cls` that lvalue selects (null: the implicit
-    // one, which has no Function).
-    Function* handler_copy_pick(Class* cls);
+    // The constructor of `cls` that lvalue selects for the handler `site`
+    // (null: the implicit copy constructor, which has no Function).
+    Function* handler_copy_pick(Class* cls, const Node& site);
     // #3319 — that constructor as a function of two parameters, what a
     // backend calls for a handler: a `K(const K&, int = 2)` through
     // `__handler_copy(this, src) { K(this, src, 2); }`. Null: the class's own
@@ -7474,6 +7474,8 @@ private:
         q.src_volatile = !ignore_volatile
             && source_is_volatile(operand ? *operand : src);
         q.src_category = src_category;
+        const Node* const declared = declared_type_node(dst_decl);
+        q.to_null = callable_select::names_nullptr_t(declared ? declared : dst_decl);
         const Node* dst_bt = declared_scalar_builtin(dst_decl, dst);
         // wave-d10 — a POINTER destination: `operator const int*&()` and
         // `operator int*&()` lower to ONE IR type, so a function whose

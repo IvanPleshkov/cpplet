@@ -1,0 +1,55 @@
+// A constructor template whose clause holds a requires-expression, beside another template and
+// a constructor that converts: the best of the templates runs, not the one without a clause.
+int fun(int); 
+struct W { int w = 0; };
+// the requirement is not met: the other template
+struct A { int n; template <class T> A(T&&) requires requires (T t) { t.foo(); } : n(1) {}
+           template <class T> A(const T&) : n(3) {} explicit A(bool) : n(5) {} };
+// the requirement calls a function that is not viable for the argument
+struct B { int n; template <class T> B(T&& t) requires requires { fun(t); } : n(1) {}
+           template <class T> B(const T&) : n(3) {} explicit B(bool) : n(5) {} };
+// the only template is not satisfied: the function that converts
+struct C { int n; template <class T> C(T&&) requires requires (T t) { t.foo(); } : n(1) {}
+           C(double) : n(5) {} };
+// both have one: more specialized / more constrained
+template <class T> concept Num = requires (T t) { t + 1; };
+template <class T> concept Int = Num<T> && requires (T t) { t % 2; };
+struct D { int n; template <Num T> D(T) : n(1) {} template <Int T> D(T) : n(2) {} D(bool) : n(5) {} };
+// two parameters
+struct E { int n; template <class T> E(T&&, int) requires requires (T t) { t + 1; } : n(1) {}
+           template <class T> E(const T&, long) : n(3) {} E(bool, int) : n(5) {} };
+// a class argument
+struct Bs { int b = 0; }; struct Dr : Bs { };
+struct F { int n; template <class T> F(T&&) requires requires (T t) { t.b; } : n(1) {}
+           template <class T> F(const T&) : n(3) {} F(const Bs&) : n(5) {} };
+struct G { int n; template <class T> requires requires (T t) { t + 1; } G(T&&) : n(1) {}
+           template <class T> G(T*) : n(3) {} G(bool) : n(5) {} };
+int gl;
+int main() {
+    int r = 0; long l = 3; const long cl = 4; Dr d; const Dr cd; int a[3] = {};
+    if (A(2.5).n != 3) return 50;
+    if (A(l).n != 3) return 51;
+    if (B(2.5).n != 1) return 52;
+    if (B("x").n != 3) return 53;
+    if (B(&gl).n != 3) return 54;
+    if (C(3).n != 5) return 55;
+    if (C(3L).n != 5) return 56;
+    if (D(3).n != 2) return 57;
+    if (D(2.5).n != 1) return 58;
+    if (D(true).n != 5) return 59;
+    if (D(&gl).n != 1) return 60;
+    if (E(l, 1).n != 1) return 61;
+    if (E(cl, 1).n != 1) return 62;
+    if (E(2.5, 1).n != 1) return 63;
+    if (E(W{}, 1L).n != 3) return 64;
+    if (F(d).n != 1) return 65;
+    if (F(cd).n != 3) return 66;
+    if (F(Dr{}).n != 1) return 67;
+    if (G(&gl).n != 3) return 68;
+    if (G(l).n != 1) return 69;
+    if (G(2.5f).n != 1) return 70;
+    G g = 7u; if (g.n != 1) return 71;
+    A x[] = { 1, 2L, true }; if (x[0].n != 3 || x[1].n != 3 || x[2].n != 3) return 72;
+    A y(true); if (y.n != 5) return 73;
+    return 42;
+}

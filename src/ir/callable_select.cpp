@@ -1207,6 +1207,7 @@ ScalarConversionPick pick_scalar_conversion(const ScalarConversionQuery& q) {
             != q.not_viable.end()) {
             return;
         }
+        if (q.to_null && !is_template && !names_nullptr_t(m->ret_type_ast)) return;
         if (q.src_const && !m->is_const_method) return;
         if (q.src_volatile && !method_volatile) return;
         if (m->ref_qualifier == RQ::Lvalue && (!m->is_const_method || method_volatile)
@@ -1694,12 +1695,14 @@ static bool class_yields_nonconst_lvalue_ref_to(const Class* src,
 // The conversion function that a class argument reaches a parameter of the
 // scalar type `to` through: a copy-initialization, `explicit` ones are out.
 static ScalarConversionPick pick_argument_conversion(const ::target::TargetInfo& ti, const Class* from,
-                                                     const TypePtr& to, bool is_const, int category) {
+                                                     const TypePtr& to, bool is_const, int category,
+                                                     bool to_null = false) {
     ScalarConversionQuery q(ti);
     q.cls = from;
     q.dst = to;
     q.src_const = is_const;
     q.src_category = category;
+    q.to_null = to_null;
     return pick_scalar_conversion(q);
 }
 
@@ -1801,6 +1804,13 @@ int ctor_param_score(const ::target::TargetInfo& ti, const Function& ctor,
             && at && at->kind == TypeKind::Pointer && at->pointee
             && at->pointee->kind == TypeKind::Void) {
             return 70;
+        }
+        // A class gets there through its own function that yields a `nullptr_t`
+        // ([over.ics.user]); one that yields a `void*` does not.
+        if (allow_udc && at && at->kind == TypeKind::Struct && at->class_def) {
+            const ScalarConversionPick p = pick_argument_conversion(ti, at->class_def, pt, arg_is_const, arg_category,
+                                                                    /*to_null=*/true);
+            if (p.fn) return p.rank - 1;
         }
         // Any other arg type fails to bind to nullptr_t.
         return -1;

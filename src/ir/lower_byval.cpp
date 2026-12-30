@@ -3657,14 +3657,47 @@ OwnedValue Lowerer::own_declared_object(IrNodePtr val, Variable* v,
 }
 
 void Lowerer::report_deleted_handler_copy(Class* cls, const Node& site) {
-    if (!cls || callable_select::class_declares_ctor_template(cls)) return;
-    const Function* pick = handler_copy_pick(cls);
-    if (pick && callable_select::is_deleted_function(pick)) {
+    if (!cls) return;
+    const Function* pick = handler_copy_pick(cls, site);
+    if (pick && callable_select::is_deleted_function(pick)
+        && (pick->is_template_instance || !callable_select::class_declares_ctor_template(cls))) {
         report_deleted_ctor_pick(site, *pick);
     }
 }
 
-Function* Lowerer::handler_copy_pick(Class* cls) {
+// `static_cast<T&>(q)` for the handler `catch (T q)`, whatever cv `T` is written with: the
+// lvalue that initializes `q`.
+static NodePtr exception_object_expr(const Node& handler_param) {
+    if (handler_param.kind != NodeKind::ParamDecl || handler_param.children.empty()) return nullptr;
+    const Node* t = ast_helpers::peel_cv(handler_param.children[0].get());
+    for (int hops = 0; t && hops < 16; ++hops) {
+        const Node* const next = value_category::alias_hop_through_pin(t);
+        if (!next) break;
+        t = ast_helpers::peel_cv(next);
+    }
+    if (!t) return nullptr;
+    const auto node = [&](NodeKind kind) {
+        auto n = std::make_unique<Node>();
+        n->kind = kind;
+        n->start_loc = handler_param.start_loc;
+        n->end_loc = handler_param.end_loc;
+        n->tu_index = handler_param.tu_index;
+        return n;
+    };
+    NodePtr ref = node(NodeKind::ReferenceType);
+    ref->punct_id = PunctuatorId::Amp;
+    ref->children.push_back(deep_copy(*t));
+    NodePtr object = node(NodeKind::NameRef);
+    object->text = handler_param.children.size() > 1 && handler_param.children[1]
+                       ? handler_param.children[1]->text : std::string_view{};
+    NodePtr cast = node(NodeKind::NamedCast);
+    cast->keyword_id = KeywordId::StaticCast;
+    cast->children.push_back(std::move(ref));
+    cast->children.push_back(std::move(object));
+    return cast;
+}
+
+Function* Lowerer::handler_copy_pick(Class* cls, const Node& site) {
     Function* nonconst_copy = nullptr;
     Function* const_copy = nullptr;
     for (Function* m : cls->methods) {
@@ -3684,12 +3717,23 @@ Function* Lowerer::handler_copy_pick(Class* cls) {
             const_copy = m;
     }
     // A non-const lvalue binds `T&` better than `const T&`
-    // ([over.ics.rank]/3.2.6).
-    return nonconst_copy ? nonconst_copy : const_copy;
+    // ([over.ics.rank]/3.2.6), and `template <class U> T(U&)` as well.
+    Function* const copy = nonconst_copy ? nonconst_copy : const_copy;
+    if (!callable_select::class_declares_ctor_template(cls)) return copy;
+    NodePtr object = exception_object_expr(site);
+    if (!object) return copy;
+    NodePtr holder = std::make_unique<Node>();
+    holder->kind = NodeKind::ArgList;
+    holder->start_loc = object->start_loc;
+    holder->end_loc = object->end_loc;
+    holder->children.push_back(std::move(object));
+    const Node& args = own_synth_node(std::move(holder));
+    return prefer_self_ctor_template(cls, copy, *args.children[0], InitCategory::Lvalue,
+                                     args, site, /*allow_explicit=*/false);
 }
 
 Function* Lowerer::handler_copy_function(Class* cls, const Node& site) {
-    Function* const ctor = handler_copy_pick(cls);
+    Function* const ctor = handler_copy_pick(cls, site);
     if (!ctor || !callable_select::ctor_has_runtime_body(ctor)) return nullptr;
     if (ctor->params.size() < 3) return ctor;
     const auto [it, fresh] = handler_copies_.emplace(cls, nullptr);

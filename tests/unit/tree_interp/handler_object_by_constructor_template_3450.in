@@ -1,0 +1,25 @@
+// [except.handle]/15: the variable of `catch (T q)` is copy-initialized from an lvalue of type T, so overload
+// resolution runs over all converting constructors of T, templates included (#3450).
+struct A { int how = 0; A() {} A(const A&) : how(1) {} template <class U> A(U&) : how(2) {} };
+struct B { int how = 0; B() {} template <class U> B(U&) : how(2) {} };
+struct C { int how = 0; C() {} C(const C&) : how(1) {} template <class U> C(U&&) : how(3) {} };
+struct D { int how = 0; D() {} D(const D&) : how(1) {} template <class U> D(const U&) : how(4) {} };
+struct E { int how = 0; E() {} E(E&) : how(5) {} E(const E&) : how(1) {} template <class U> E(U&) : how(2) {} };
+struct F { int how = 0; F() {} F(const F&) : how(1) {} template <class U> F(U&, int k = 7) : how(k) {} };
+struct G { int how = 0; G() {} G(const G&) : how(1) {} template <class U> requires (sizeof(U) > 100) G(U&) : how(2) {} };
+struct Der : A {};
+template <class T> struct X { int how = 0; X() {} X(const X&) : how(1) {} template <class U> X(U&) : how(int(sizeof(T)) + 10) {} };
+template <class T> int gen(T v) { try { throw v; } catch (T q) { return q.how; } }
+int main() {
+  try { A a; throw a; } catch (A q) { if (q.how != 2) return 50; }
+  try { B a; throw a; } catch (B q) { if (q.how != 2) return 53; }
+  try { throw C(); } catch (C q) { if (q.how != 3) return 54; }
+  try { throw D(); } catch (D q) { if (q.how != 1) return 55; }
+  try { throw E(); } catch (E q) { if (q.how != 5) return 56; }
+  try { throw F(); } catch (F q) { if (q.how != 7) return 57; }
+  try { throw G(); } catch (G q) { if (q.how != 1) return 58; }
+  try { throw Der(); } catch (A q) { if (q.how != 2) return 60; }
+  try { throw X<int>(); } catch (X<int> q) { if (q.how != 14) return 61; }
+  if (gen(X<char>()) != 11) return 62;
+  return 42;
+}

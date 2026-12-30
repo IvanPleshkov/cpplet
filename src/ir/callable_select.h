@@ -592,6 +592,7 @@ struct ScalarConversionQuery {
     bool src_const = false;
     bool src_volatile = false;
     int src_category = 0;
+    bool to_null = false;   // `dst` is `std::nullptr_t`, whose IR type is that of `void*`
     std::vector<Function*> template_specs;
     std::vector<const Function*> not_exact;
     // #2534 — the members of `not_exact` that are an UNSCOPED
