@@ -1685,9 +1685,12 @@ OperatorChoice choose_operator(const Node& e, SymbolTable& st, const Scope* scop
     }
     if (ranked.best == SIZE_MAX) return unknown;
     const std::vector<ArgumentSequence>& best = ranked.sequences[ranked.best];
-    if (reaches_built_in
-        && !(beats_built_in(best) && std::all_of(best.begin(), best.end(), [](const ArgumentSequence& a) {
-                 return !a.conversion && a.standard.identity; }))) return unknown;
+    // Each class goes to a built-in operator by a conversion function: `Derived` to `Base&` is better than that.
+    bool best_at_each = beats_built_in(best);
+    for (std::size_t i = 0; i < best.size(); ++i)
+        best_at_each = best_at_each && !best[i].conversion
+            && (best[i].standard.identity || (shapes[i].levels.size() == 1 && shapes[i].is_class));
+    if (reaches_built_in && !best_at_each) return unknown;
     const Declaration* const chosen = ranked.viable[ranked.best].decl;
     if (decl_is_deleted(chosen) || (use.comparison && defaulted_comparison_is_deleted(*chosen, st))) return ill_formed;
     OperatorChoice out;

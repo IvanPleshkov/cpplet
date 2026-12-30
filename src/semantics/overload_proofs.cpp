@@ -2439,6 +2439,23 @@ bool class_provably_no_specialization_of(const Declaration& cls, std::string_vie
 
 namespace {
 
+// The one specialization of a template called `name` that the class `cls` is or derives from. Null when there are two,
+// or a base that is not known.
+const Declaration* only_specialization_of(const Declaration& cls, std::string_view name, SymbolTable& st) {
+    const Declaration* found = nullptr;
+    std::vector<const Declaration*> classes{&cls};
+    for (std::size_t i = 0; i < classes.size(); ++i) {
+        const Declaration* const c = classes[i];
+        if (c->is_template || c->template_decl_node || !semantics::class_body_of(c)) return nullptr;
+        const auto bases = concrete_member_bases(c, st, st.instance_registry());
+        if (!verdict_bases_known(*c, &bases) || (found && !class_has_other_name(*c, name))) return nullptr;
+        if (!class_has_other_name(*c, name)) found = c;
+        for (const Declaration* const b : bases)
+            if (std::find(classes.begin(), classes.end(), b) == classes.end()) classes.push_back(b);
+    }
+    return found;
+}
+
 // `name` is a type parameter of the function template `d`, or with `pack` a type pack.
 bool is_type_parameter_of(const Declaration& d, std::string_view name, bool pack = false) {
     if (!d.is_template || !d.template_decl_node || d.template_decl_node->children.empty()
@@ -2904,22 +2921,33 @@ bool deduction_provably_fails(SymbolTable& st, const Declaration& d,
                 && (cls->ast_node->kind == NodeKind::EnumDecl
                     || class_provably_no_specialization_of(*cls, primary->name, st))) return true;
             const auto is_primary = [&](const Node& head) { return head.resolved_decl == primary; };
-            if (given->kind != NodeKind::TemplateId || given->children.size() != 2 || !given->children[0]
-                || !given->children[1] || !is_primary(*given->children[0])) continue;
-            // `Box<T>&` drops no `const` ([temp.deduct.call]/4).
-            if (to_non_const_lvalue && view.is_const) return true;
-            // A base of the class may still have the form.
-            if (cls && cls->introduced_scope && semantics::class_body_of(cls)) {
-                const auto bases = concrete_member_bases(cls, st, st.instance_registry());
-                if (!verdict_bases_known(*cls, &bases) || !bases.empty()) continue;
-            } else if (semantics::class_body_of(primary)) {
-                continue;
+            const Node* arguments = nullptr;   // of the one specialization that the class is or derives from
+            if (given->kind == NodeKind::TemplateId && given->children.size() == 2 && given->children[0]
+                && given->children[1] && is_primary(*given->children[0])) {
+                // `Box<T>&` drops no `const` ([temp.deduct.call]/4).
+                if (to_non_const_lvalue && view.is_const) return true;
+                // A base of the class may still have the form.
+                if (cls && cls->introduced_scope && semantics::class_body_of(cls)) {
+                    if (only_specialization_of(*cls, primary->name, st) == cls) arguments = given->children[1].get();
+                } else if (!semantics::class_body_of(primary)) {
+                    arguments = given->children[1].get();
+                }
+            } else if (cls && cls->kind == DeclKind::Type) {
+                if (const Declaration* const base = only_specialization_of(*cls, primary->name, st))
+                    arguments = instance_argument_list(*base, st.instance_registry());
             }
+            if (!arguments) continue;
             const auto& written = p.core->children[1]->children;
-            const auto& own = given->children[1]->children;
+            const auto& own = arguments->children;
             for (std::size_t k = 0; k < written.size() && k < own.size(); ++k) {
                 if (!written[k] || !own[k] || written[k]->kind == NodeKind::PackExpansion) break;
                 if (argument_form_differs(d, *written[k], *own[k], st, scope)) return true;
+                // `f(Box<T>&, T)`: the class gives `T` its own argument.
+                if (written[k]->kind != NodeKind::NameRef || !is_type_parameter(written[k]->text)
+                    || tree_has_dependent_name_ref(*own[k])) continue;
+                const DeducedTypeView type = view_deduced_type(*own[k], st, scope);
+                if (type.core && !type.is_lvalue_ref && !type.is_rvalue_ref
+                    && deduces_another({written[k]->text, type, true, false})) return true;
             }
             continue;
         }

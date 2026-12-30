@@ -1,0 +1,66 @@
+// [temp.deduct.type]/2, [temp.deduct.call]/4: `f(Out<C>&, C)` has no `C` for an `Out<char>` and a `wchar_t`, whatever
+// bases the class of the argument has, and the deleted inserter is then the best one. For a requirement such a
+// template was "not known", so that the requirement held.
+namespace lib {
+struct flags { explicit operator bool() const { return true; } };
+template <class C> struct ios : flags {};
+template <class C> struct out : virtual ios<C> {
+    int n = 0;
+    out& operator<<(int) { n = 1; return *this; }
+    out& operator<<(long) { n = 2; return *this; }
+};
+template <class C> struct text : out<C> {};
+template <class C> out<C>& operator<<(out<C>& o, C) { o.n = 3; return o; }
+template <class C> out<C>& operator<<(out<C>& o, const C*) { o.n = 4; return o; }
+out<char>& operator<<(out<char>&, wchar_t) = delete;
+out<wchar_t>& operator<<(out<wchar_t>&, char16_t) = delete;
+}
+struct file : lib::text<char> {};
+struct none {};
+
+template <class O, class T> concept printable = requires(O& o, const T& t) { o << t; };
+template <class O> constexpr int prints_as_a_char_stream() {
+    if (printable<O, wchar_t>) return 1;
+    if (printable<O, none>) return 2;
+    if (!printable<O, char> || !printable<O, int> || !printable<O, short> || !printable<O, bool>) return 3;
+    if (!printable<O, char16_t>) return 4;   // through the member for `int`
+    if (!printable<O, const char*>) return 5;
+    return 0;
+}
+
+template <class T> struct box {};
+struct ints : box<int> {};
+struct consts : box<const int> {};
+struct pointers : box<const char*> {};
+template <class T> void by_value(box<T>&, T);
+template <class T> void by_const(box<T>&, const T&);
+template <class T> void by_ref(box<T>&, T&);
+template <class T> void to_pointer(box<T>&, T*);
+template <class B, class A> concept value = requires(B& b, A& a) { by_value(b, a); };
+template <class B, class A> concept constant = requires(B& b, A& a) { by_const(b, a); };
+template <class B, class A> concept reference = requires(B& b, A& a) { by_ref(b, a); };
+template <class B, class A> concept pointer = requires(B& b, A& a) { to_pointer(b, a); };
+
+static_assert(value<ints, int> && value<ints, const int> && !value<ints, long> && !value<ints, char>);
+static_assert(value<box<int>, int> && !value<box<int>, long> && !value<consts, int>);
+static_assert(constant<ints, int> && constant<ints, const int> && !constant<ints, unsigned> && !constant<consts, int>);
+static_assert(reference<ints, int> && !reference<ints, const int> && reference<consts, const int>);
+static_assert(!reference<consts, int> && !reference<ints, short>);
+static_assert(pointer<ints, int*> && !pointer<ints, long*> && !pointer<ints, const int*> && pointer<consts, const int*>);
+static_assert(value<pointers, const char*> && !value<pointers, char*>);
+
+template <class O, class T> int which(O& o, T t) {
+    if constexpr (printable<O, T>) { o << t; return o.n; }
+    else return 9;
+}
+
+int main() {
+    if (prints_as_a_char_stream<lib::out<char>>() != 0) return 50;
+    if (prints_as_a_char_stream<lib::text<char>>() != 0) return 51;
+    if (prints_as_a_char_stream<file>() != 0) return 52;
+    if (!printable<lib::text<wchar_t>, wchar_t> || printable<lib::text<wchar_t>, char16_t>) return 53;
+    file f;
+    if (which(f, 'a') != 3 || which(f, L'a') != 9 || which(f, 1) != 1 || which(f, 1L) != 2 || which(f, "a") != 4) return 54;
+    if (which(f, none()) != 9 || which(f, true) != 1) return 55;
+    return 42;
+}
