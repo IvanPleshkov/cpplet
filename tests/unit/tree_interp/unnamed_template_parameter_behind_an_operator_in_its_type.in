@@ -1,0 +1,48 @@
+// `template <class T, enable_if_t<!is_same_v<T, int>, int> = 0, class U>`: a parameter without a name, an operator in
+// its type and a default argument, and another parameter behind it. `enable_if_t<…> = 0` was read as an assignment, and
+// the template stayed unparsed.
+#include <type_traits>
+
+template <class T, class... A> struct Pair { static constexpr int count = sizeof...(A); };
+template <class T> constexpr bool small = sizeof(T) < 4;
+enum class Kind { a, b };
+
+template <class T, std::enable_if_t<!std::is_same_v<T, int>, int> = 0, class U> int two(T, U) { return 1; }
+template <class T, std::enable_if_t<std::is_same_v<T, int> && true, int> = 0, class U> int two(T, U) { return 2; }
+template <class T, typename std::enable_if<!small<T>, int>::type = 0, class... U> int rest(T, U...) { return 10 + sizeof...(U); }
+template <class T, std::enable_if_t<small<T> != false, bool> = true, std::enable_if_t<!false, bool> = true, class... U>
+int rest(T, U...) { return 20 + sizeof...(U); }
+template <class T, T = !small<T>, class U> int own_type(U u) { return u + 1; }
+template <std::conditional_t<(1 + 2 > 4), int, Kind> = Kind::b, class U = int> int kind(U u) { return u + 2; }
+template <class T, std::enable_if_t<!small<T>, int> = 1 + 2, template <class...> class W> int wrapped(W<T, T>) { return W<T, T>::count; }
+
+struct Made {
+    int by;
+    template <class T, std::enable_if_t<!std::is_pointer_v<T>, int> = 0, class... U> Made(T, U...) : by(1 + sizeof...(U)) {}
+    template <class T, std::enable_if_t<!std::is_pointer_v<T>, int> = 0, class U> int call(T, U) { return 5; }
+    template <class T, std::enable_if_t<!!std::is_pointer_v<T>, int> = 0, class U> int call(T, U) { return 6; }
+};
+template <class T, std::enable_if_t<!std::is_pointer_v<T>, int> = 0, class U = T> struct Holder { static constexpr int v = sizeof(U); };
+template <class T, std::enable_if_t<!std::is_pointer_v<T>, int> = 0, class U = T> constexpr int size = sizeof(U);
+template <class T, std::enable_if_t<!std::is_pointer_v<T>, int> = 0, class U = T> using Other = U;
+
+int main() {
+    if (two('a', 1) != 1 || two(1, 'a') != 2) return 50;
+    if (rest(1) != 10 || rest(1, 2, 3) != 12 || rest('a', 2) != 21) return 51;
+    if (own_type<int>(1) != 2 || kind(1) != 3) return 52;
+    if (wrapped(Pair<int, int>{}) != 1) return 53;
+    if (Made(1).by != 1 || Made(1, 2, 3).by != 3) return 54;
+    if (Made(1).call(1, 2) != 5 || Made(1).call("x", 2) != 6) return 55;
+    if (Holder<char>::v != 1 || size<char> != 1 || !std::is_same_v<Other<short>, short>) return 56;
+    // The head of a lambda is one, too.
+    auto l = []<class T, std::enable_if_t<!small<T>, int> = 0, class U>(T t, U u) { return t * 10 + u; };
+    if (l(4, 2) != 42) return 57;
+    const int called = []<class T, std::enable_if_t<small<T>, int> = 0, class U>(T, U u) { return u; }('a', 7);
+    if (called != 7) return 58;
+    // Assignments behind a comparison with an element stay what they are.
+    int a[2] = {1, 5}, b = 3, y = 0;
+    bool less = false;
+    less = a[0] < b, y = 4;
+    if (!less || y != 4) return 59;
+    return 42;
+}

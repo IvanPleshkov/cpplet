@@ -301,6 +301,12 @@ public:
         if (o->punct_id == PunctuatorId::Assign && p.kind == NodeKind::ParenGroup && p.is_pack
             && (l->kind == NodeKind::QualifiedName || l->kind == NodeKind::TemplateId)
             && (!peek(p, i, -1) || is_punct(peek(p, i, -1), PunctuatorId::Comma))) return {};
+        // `template <class T, enable_if_t<!is_same_v<T, int>, int> = 0, class U>`: `template-param-list` takes the type
+        // and the default argument of a parameter without a name; it was asked before `enable_if_t<…>` was one node.
+        if (o->punct_id == PunctuatorId::Assign
+            && ((l->kind == NodeKind::NameRef && p.kind != NodeKind::Block)   // the enumerators of a long list
+                || l->kind == NodeKind::QualifiedName || l->kind == NodeKind::TemplateId)
+            && angle::starts_template_parameter(p, i)) return {};
         // `virtual int f(int a) noexcept(c) = 0;`: `noexcept(c)` is a
         // prvalue of type bool, nothing assigns to it.
         if (o->punct_id == PunctuatorId::Assign && l->kind == NodeKind::NoexceptExpr) return {};

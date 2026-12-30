@@ -500,7 +500,12 @@ bool starts_template_parameter(const Node& p, std::size_t i) {
     if (!rules::is_punct(prev, PunctuatorId::Less)
         && !rules::is_punct(prev, PunctuatorId::Comma)) return false;
     const auto enclosing = find_enclosing_angle(p, i, kBackTypenameArgument);
-    return enclosing.found && head_matches(enclosing.head, kHeadTemplateHead);
+    if (!enclosing.found) return false;
+    if (head_matches(enclosing.head, kHeadTemplateHead)) return true;
+    // `[x]<class T, …>(T) { … }`: a bracket behind an operand is a subscript.
+    if (!enclosing.head || enclosing.head->kind != NodeKind::BracketGroup) return false;
+    const Node* const before = peek(p, enclosing.lt_idx, -2);
+    return !before || before->kind == NodeKind::TokenPunct || before->kind == NodeKind::TokenKw;
 }
 
 bool ptr_operator_in_template_argument(const Node& p, std::size_t i) {
