@@ -6,6 +6,7 @@
 #include "type_traits"
 #include "iterator"
 #include "__allocator"
+#include "__transparent"
 
 namespace std {
 
@@ -17,8 +18,6 @@ inline constexpr sorted_equivalent_t sorted_equivalent{};
 
 struct __with_allocator_t { explicit __with_allocator_t() = default; };   // of a base: made with an allocator
 
-// A comparison that takes other types than the key, too.
-template<class Compare> concept __transparent = requires { typename Compare::is_transparent; };
 // What the guides take for a container, and not for an iterator or a comparison.
 template<class C> concept __container_argument = requires(C& c) { typename C::value_type; c.begin(); c.end(); c.size(); }
     && !__allocator_argument<C>;

@@ -32,7 +32,9 @@ enum {
 
 #define TSS_DTOR_ITERATIONS 4
 #define ONCE_FLAG_INIT 0
+#ifndef __cplusplus   // a keyword there
 #define thread_local _Thread_local
+#endif
 
 // thrd_*
 int     thrd_create(thrd_t*, thrd_start_t, void*) { throw 0; }
