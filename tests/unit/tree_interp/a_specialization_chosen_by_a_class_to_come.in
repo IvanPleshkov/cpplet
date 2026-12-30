@@ -1,0 +1,46 @@
+// Which partial specialization of `Kind` is meant depends on the members of `Traits<int*>`, and that class is made
+// later than the first question for `Kind<int*>::type`. The primary template, which has no `type`, was made for it
+// then, and stayed: the constraints below were not satisfied.
+template <class T> struct Traits {};
+template <class T> struct Traits<T*> { using category = char; using concept_type = int; };
+template <class T> struct Traits<T**> { using category = char; };
+
+template <class I, class Tr = Traits<I>> struct Kind {};
+template <class I, class Tr> requires (requires { typename Tr::category; } && !requires { typename Tr::concept_type; })
+struct Kind<I, Tr> { using type = typename Tr::category; };
+template <class I, class Tr> requires requires { typename Tr::concept_type; }
+struct Kind<I, Tr> { using type = typename Tr::concept_type; };
+template <class I> using Kind_t = typename Kind<I>::type;
+
+template <class T, class U> constexpr bool same_v = __is_same(T, U);
+template <class T, class U> concept Same = same_v<T, U>;
+template <class I> concept Whole = Same<Kind_t<I>, int>;
+template <class I> concept Letter = Same<Kind_t<I>, char>;
+
+// The type is the argument of a concept,
+template <class I> struct First { static constexpr int n = 0; };
+template <class I> requires Whole<I> struct First<I> { static constexpr int n = 1; };
+template <class I> requires Letter<I> struct First<I> { static constexpr int n = 2; };
+static_assert(First<int*>::n == 1);
+
+// it is what a requirement names,
+template <class I> struct Second { static constexpr int n = 0; };
+template <class I> requires requires { typename Kind_t<I>; } struct Second<I> { static constexpr int n = 1; };
+static_assert(Second<long*>::n == 1);
+
+// and it is an operand of a trait.
+template <class I> struct Third { static constexpr int n = 0; };
+template <class I> requires (__is_same(typename Kind<I>::type, int)) struct Third<I> { static constexpr int n = 1; };
+
+int main() {
+    if (First<int*>::n != 1) return 50;
+    if (First<int**>::n != 2) return 51;
+    if (First<int>::n != 0) return 52;
+    if (Second<long*>::n != 1) return 53;
+    if (Second<long**>::n != 1) return 54;
+    if (Second<long>::n != 0) return 55;
+    if (Third<short*>::n != 1) return 56;
+    if (Third<short**>::n != 0) return 57;
+    if (Third<short>::n != 0) return 58;
+    return 42;
+}

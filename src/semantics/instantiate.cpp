@@ -1066,8 +1066,11 @@ const Declaration* class_instance_for_layout(const Node& template_id, SymbolTabl
         Deeper() { ++g_layout_instances_deep; }
         ~Deeper() { --g_layout_instances_deep; }
     } deeper;
-    return instantiate_on_demand(*asked.decl, asked.mapping, asked.packs, st, *g_layout_registry,
-                                 *g_layout_diagnostics, g_layout_instances_deep);
+    // An instance is for good, and which specialization it is of may wait for a class that the next round makes: a
+    // constraint with `typename traits<T>::type` in it. The primary template would be a guess.
+    bool asks_for_class = false;
+    return instantiate_on_demand(*asked.decl, asked.mapping, asked.packs, /*outer_class_inst=*/nullptr, st, *g_layout_registry,
+                                 *g_layout_diagnostics, g_layout_instances_deep, /*max_depth=*/1024, &asks_for_class);
 }
 
 static const Instance* find_instance(const Node& template_decl, const SubstitutionMap& mapping,
