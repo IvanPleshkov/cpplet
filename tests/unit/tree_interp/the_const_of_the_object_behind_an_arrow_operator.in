@@ -1,0 +1,64 @@
+// `it->m` of a class `it` is a member of the object to which the pointer of its `operator->` points:
+// that object's `const` is a part of the type of the expression, also where the pointer is written
+// with an alias, a member type or an alias template.
+template <class T, class U> constexpr bool same = false;
+template <class T> constexpr bool same<T, T> = true;
+template <class T, class U> concept Same = same<T, U>;
+
+template <bool C, class A, class B> struct Cond { using type = A; };
+template <class A, class B> struct Cond<false, A, B> { using type = B; };
+template <bool C, class A, class B> using Cond_t = typename Cond<C, A, B>::type;
+
+struct P { int second; int& r; mutable int mu; int f() { return 1; } int f() const { return 2; } };
+
+struct Plain { const P* p; const P* operator->() const { return p; } };
+struct Alias { using E = const P; using pointer = E*; P* p; pointer operator->() const { return p; } };
+template <class V, int K> struct Iter {
+    using E = Cond_t<(K & 1) != 0, const V, V>;
+    using pointer = E*;
+    V* p;
+    pointer operator->() const { return p; }
+};
+template <class V> struct Member { using E = typename Cond<true, const V, V>::type; V* p; E* operator->() const { return p; } };
+template <class V> struct Twice { Member<V> m; Member<V> operator->() const { return m; } };
+
+template <class T> concept Writes = requires(T m) { { m->second } -> Same<int&>; };
+template <class T> concept Reads = requires(T m) { { m->second } -> Same<const int&>; };
+template <class T> concept Assigns = requires(T m) { m->second = 1; };
+
+int take(int&) { return 1; }
+int take(const int&) { return 2; }
+template <class T> int g(T m) { return take(m->second); }
+template <class T> bool of_const(T m) { return same<decltype((m->second)), const int&>; }
+
+int main() {
+    int x = 1;
+    P p{1, x, 3};
+    Plain a{&p};
+    Alias b{&p};
+    Iter<P, 0> c{&p};
+    Iter<P, 1> d{&p};
+    Member<P> e{&p};
+    Twice<P> f{{&p}};
+
+    if (Writes<Plain> || !Reads<Plain> || Assigns<Plain>) return 50;
+    if (Writes<Alias> || !Reads<Alias> || Assigns<Alias>) return 51;
+    if (!Writes<Iter<P, 0>> || Reads<Iter<P, 0>> || !Assigns<Iter<P, 0>>) return 52;
+    if (Writes<Iter<P, 1>> || !Reads<Iter<P, 1>> || Assigns<Iter<P, 1>>) return 53;
+    if (Writes<Member<P>> || !Reads<Member<P>> || Assigns<Member<P>>) return 54;
+    if (Writes<Twice<P>> || !Reads<Twice<P>> || Assigns<Twice<P>>) return 55;
+
+    if (!of_const(a) || !of_const(b) || of_const(c) || !of_const(d) || !of_const(e) || !of_const(f)) return 56;
+    if (g(a) != 2 || g(b) != 2 || g(c) != 1 || g(d) != 2 || g(e) != 2 || g(f) != 2) return 57;
+
+    // A reference member and a mutable one do not take the const; the name of a member has its own type.
+    if (!same<decltype((a->r)), int&> || !same<decltype((a->mu)), int&> || !same<decltype(a->second), int>) return 58;
+
+    auto&& y = d->second;
+    if (!same<decltype(y), const int&> || &y != &p.second) return 59;
+    auto&& z = c->second;
+    z = 9;
+    if (!same<decltype(z), int&> || p.second != 9 || y != 9) return 60;
+    if (a->f() != 2 || c->f() != 1 || f->f() != 2) return 61;
+    return 42;
+}

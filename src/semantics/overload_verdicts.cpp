@@ -1526,6 +1526,7 @@ std::vector<NodePtr> explicit_template_parameters(const Declaration& d, const No
                    || tps->children.size() < tpl_args->children.size()) return out;
     SubstitutionMap mapping;
     std::vector<const Node*> elements;   // of the pack, the ones that are given
+    std::vector<NodePtr> values;
     bool valued = false;
     for (std::size_t i = 0; i < tpl_args->children.size(); ++i) {
         const Node* tp = tps->children[std::min(i, tps->children.size() - 1)].get();
@@ -1533,12 +1534,9 @@ std::vector<NodePtr> explicit_template_parameters(const Declaration& d, const No
         const bool of_pack = pack && i + 1 >= tps->children.size();
         if (tp && ta && tp->kind == NodeKind::TemplateNonTypeParam && !tp->is_pack
             && ta->kind != NodeKind::PackExpansion) {
-            // `Ar<T, N + 1>` for an `N` of 2; a type that names another argument stays unread.
-            const Node* const type = tp->children.size() >= 2 && tp->children[0] && tp->children[1]
-                ? peel_type_alias_chain(tp->children[0].get(), st, d.owning_scope, st.instance_registry()) : nullptr;
-            if (type && type->kind == NodeKind::BuiltinType && type->keyword_id != KeywordId::Bool
-                && !semantics::is_floating_type_keyword(type->keyword_id) && ta->kind == NodeKind::IntegerLit && ta->int_value >= 0 && ta->int_value <= 127
-                && tp->children[1]->kind == NodeKind::NameRef) {
+            // `Ar<T, N + 1>` for an `N` of 2, `Of<C>` for a `C` that is `Color::red`.
+            if (tp->children.size() >= 2 && tp->children[0] && tp->children[1]
+                && tp->children[1]->kind == NodeKind::NameRef && !tree_has_dependent_name_ref(*ta)) {
                 mapping[tp->children[1]->text] = ta;
                 valued = true;
             }
@@ -1555,6 +1553,13 @@ std::vector<NodePtr> explicit_template_parameters(const Declaration& d, const No
         if (of_pack) elements.push_back(ta);
         else mapping[tp->children[0]->text] = ta;
     }
+    // Each value has the type of its parameter: `97` is `'a'` for a `char C`.
+    if (valued) stamp_nttp_arguments({tps}, mapping, values, st.target_info());
+    for (const NodePtr& value : values)   // `&S::m` is a class argument as it is written, without the cast to its type.
+        if (value->kind == NodeKind::NamedCast && value->children.size() == 2 && value->children[1]
+            && value->children[1]->kind == NodeKind::UnaryOp)
+            for (auto& [name, bound] : mapping)
+                if (bound == value.get()) bound = value->children[1].get();
     for (std::size_t i = 0; i < arity; ++i) {
         const std::size_t element = i - std::min(i, static_cast<std::size_t>(fixed));
         const bool of_pack = pack && i >= static_cast<std::size_t>(fixed);
@@ -1733,6 +1738,10 @@ bool explicit_specialization_refused(const Declaration& d, const Node* tpl_args,
     }
     std::vector<NodePtr> params = explicit_template_parameters(d, tpl_args, args.size(), st);
     if (params.empty() || arg_types.size() != args.size() || params.size() > args.size()) return false;
+    if (std::any_of(params.begin(), params.end(), [](const NodePtr& p) { return !p; })
+        && std::all_of(arg_types.begin(), arg_types.end(), [](const NodePtr& t) { return t != nullptr; })
+        && (no_deduction_takes(d, args, arg_types, st, scope, /*members=*/true, tpl_args)
+            || (tpl_args->children.empty() && deduction_provably_fails(st, d, args, arg_types, scope, false)))) return true;
     for (std::size_t i = 0; i < params.size(); ++i) {   // One still deduced may take anything.
         if (!params[i] && !arg_types[i]) return false;
         if (!params[i]) params[i] = deep_copy(*arg_types[i]);

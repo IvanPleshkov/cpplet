@@ -1,0 +1,40 @@
+// #3449: a requirement whose call passes a closure to a pointer to function. Where the closure does not convert (captures,
+// other parameters, another return type, a deduced `R (*)(int)`), the requirement is not satisfied; it was.
+template <class T> T&& make();
+int f(int (*)(int)); int fr(int (*const&)(int)); int fnx(int (*)(int) noexcept); template <class R> int fd(R (*)(int));
+template <class T> using Fp = T (*)(T); int fa(Fp<int>); 
+#define C(N, E) template <class T> concept N = requires(T t) { E; };
+C(A, f(t)) C(B, fr(t)) C(D, fnx(t)) C(G, fd(t)) C(H, fa(t))
+struct S { int m(int (*)(int)); S(int (*)(int)); };
+template <class T> concept M = requires(S s, T t) { s.m(t); };
+template <class T> concept K = requires(T t) { S(t); };
+template <class T> concept K2 = requires(T t) { S{t}; };
+template <class T> int g(const T& t) { if constexpr (requires { f(t); }) return 1; else return 2; }
+template <class T, class = decltype(f(make<T>()))> char z(int); template <class T> long z(...);
+int main() {
+  int k = 0;
+  auto a = [](int x) { return x; }; auto b = [](int x) noexcept { return x; }; auto c = [k](int x) { return x + k; }; auto d = [](long x) { return x; };
+  auto e = [](auto x) { return x; }; auto h = [](auto... x) { return (0 + ... + x); }; auto i = [](auto&& x) -> int { return x; }; auto j = [](int x) mutable { return x; };
+  auto l = [](auto x) { return "a"; };
+  using X = decltype(a);
+  if (!(A<X> && B<X> && !D<X> && !G<X> && H<X> && M<X> && K<X> && K2<X>)) return 50;
+  using Y = decltype(b);
+  if (!(A<Y> && B<Y> && D<Y> && !G<Y> && H<Y> && M<Y> && K<Y> && K2<Y>)) return 51;
+  using Z = decltype(c);
+  if (A<Z> || B<Z> || D<Z> || G<Z> || H<Z> || M<Z> || K<Z> || K2<Z>) return 52;
+  using W = decltype(d);
+  if (A<W> || B<W> || D<W> || G<W> || H<W> || M<W> || K<W> || K2<W>) return 53;
+  using E = decltype(e);
+  if (!(A<E> && B<E> && !D<E> && !G<E> && H<E> && M<E> && K<E> && K2<E>)) return 54;
+  using I = decltype(h);
+  if (!(A<I> && B<I> && !D<I> && !G<I> && H<I> && M<I> && K<I> && K2<I>)) return 55;
+  using J = decltype(i);
+  if (A<J> || B<J> || D<J> || G<J> || H<J> || M<J> || K<J> || K2<J>) return 56;
+  using Q = decltype(j);
+  if (!(A<Q> && B<Q> && !D<Q> && !G<Q> && H<Q> && M<Q> && K<Q> && K2<Q>)) return 57;
+  using L = decltype(l);
+  if (A<L> || B<L> || D<L> || G<L> || H<L> || M<L> || K<L> || K2<L>) return 58;
+  if (g(a) != 1 || g(b) != 1 || g(c) != 2 || g(d) != 2 || g(e) != 1 || g(h) != 1 || g(i) != 2 || g(j) != 1 || g(l) != 2) return 59;
+  if (sizeof(z<X>(0)) != 1 || sizeof(z<Z>(0)) != sizeof(long) || sizeof(z<W>(0)) != sizeof(long) || sizeof(z<E>(0)) != 1 || sizeof(z<L>(0)) != sizeof(long)) return 60;
+  return 42;
+}

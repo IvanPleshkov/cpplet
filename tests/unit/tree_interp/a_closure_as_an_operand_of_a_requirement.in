@@ -1,0 +1,146 @@
+// #3449: what a requirement may do with a closure. Without captures it converts to its pointer to function, a generic one to
+// each that its operator can be; so `l == p`, `b ? l : p`, `*l`, `!l` and `bool` are its own, and nothing of a closure with
+// captures is. Each row has a bit for each closure of main (g++ and clang++ agree on all of them).
+#include <compare>
+struct A { int v; };
+struct Bo { Bo(bool); }; struct Pt { Pt(int (*)(int)); }; struct Ex { explicit Ex(int (*)(int)); }; struct Ho { int (*a)(int); bool b; };
+struct Ar { bool a[2]; }; template <class T> struct Tm { T t; }; template <class T> void tt(T); template <class R> void ttp(R (*)(int));
+void tb(bool); void tcb(const bool&); void tr(bool&); void tp(int (*)(int)); void tcp(int (*const&)(int)); void trp(int (*&&)(int)); void tpr(int (*&)(int));
+void tv(void*); void ti(int); void te(...); int to(bool); void to(int (*)(int)); void tpt(Pt); void tbo(Bo); int i;
+int g = 0;
+int row = 0, wrong = 0;
+void expect(bool is, bool asked) { ++row; if (is != asked && !wrong) wrong = row; }
+template <int Bit, class L> void ask(L l) {
+    (void)l; using CL = const L; using VL = volatile L; row = 0;
+#define ROW(mask, ...) expect(mask & Bit, requires (bool b, int (*p)(int), int (*q)(A), void* v) { __VA_ARGS__; });
+    ROW(45, b ? p : l)
+    ROW(45, b ? l : p)
+    ROW(45, p == l)
+    ROW(45, l == p)
+    ROW(39, l == nullptr)
+    ROW(39, nullptr == l)
+    ROW(39, l == l)
+    ROW(39, l != 0)
+    ROW(39, *l)
+    ROW(39, +l)
+    ROW(0, -l)
+    ROW(39, !l)
+    ROW(0, ~l)
+    ROW(0, l + 1)
+    ROW(0, l - 1)
+    ROW(45, l < p)
+    ROW(39, l < l)
+    ROW(0, ++l)
+    ROW(39, l && b)
+    ROW(39, l || b)
+    ROW(0, l & 1)
+    ROW(0, l == 1)
+    ROW(0, b ? l : 1)
+    ROW(0, b ? 1 : l)
+    ROW(63, b ? l : l)
+    ROW(39, b ? l : b)
+    ROW(37, (*l)(1))
+    ROW(0, l[0])
+    ROW(45, p = l)
+    ROW(0, p += l)
+    ROW(0, l = p)
+    ROW(47, l = l)
+    ROW(39, static_cast<bool>(l))
+    ROW(45, static_cast<int (*)(int)>(l))
+    ROW(0, static_cast<void*>(l))
+    ROW(39, reinterpret_cast<void*>(+l))
+    ROW(39, l ? 1 : 2)
+    ROW(0, l <=> p)
+    ROW(0, l->x)
+    ROW(10, q == l)
+    ROW(10, b ? q : l)
+    ROW(0, b ? v : l)
+    ROW(0, v == l)
+    ROW(39, b ? b : l)
+    ROW(39, b ? l : true)
+    ROW(0, l <=> nullptr)
+    ROW(39, l != nullptr)
+    ROW(39, l == 0)
+    ROW(0, l == b)
+    ROW(0, l == true)
+    ROW(45, p != l && b)
+    ROW(45, !(l == p))
+    ROW(45, l >= p)
+    ROW(0, p - l)
+    ROW(0, l % 2)
+    ROW(0, l * 2)
+    ROW(0, l << 1)
+    ROW(63, l, p)
+    ROW(39, l ? l : l)
+    ROW(0, -l + 1)
+    ROW(63, &l)
+    ROW(63, &l == nullptr)
+    ROW(45, (b ? p : l)(1))
+    ROW(61, (b ? l : l)(1))
+    ROW(39, **l)
+    ROW(39, sizeof(+l))
+    ROW(0, new int(l))
+    ROW(39, (bool)l)
+    ROW(0, bool{l})
+    ROW(45, (int (*)(int))l)
+    ROW(0, (void*)l)
+    ROW(63, throw l)
+    ROW(0, b ? "x" : l)
+    ROW(0, b ? 'x' : l)
+    ROW(0, b ? 1.5 : l)
+    ROW(39, b = l)
+    ROW(0, v = l)
+    ROW(0, l == &l)
+    ROW(0, l == v)
+    ROW(39, tb(l))
+    ROW(0, tb({l}))
+    ROW(39, tcb(l))
+    ROW(0, tr(l))
+    ROW(45, tp(l))
+    ROW(45, tcp(l))
+    ROW(45, trp(l))
+    ROW(0, tpr(l))
+    ROW(0, tv(l))
+    ROW(0, ti(l))
+    ROW(63, te(l))
+    ROW(2, to(l) + 1)
+    ROW(39, Bo(l))
+    ROW(0, Bo{l})
+    ROW(45, Pt(l))
+    ROW(45, Pt{l})
+    ROW(45, Ex(l))
+    ROW(0, tpt(l))
+    ROW(0, tbo(l))
+    ROW(45, Ho{l})
+    ROW(0, Ho{p, l})
+    ROW(45, Ho(l))
+    ROW(0, i = l)
+    ROW(39, b = +l)
+    ROW(39, tb(+l))
+    ROW(0, v == +l)
+    ROW(39, new bool(l))
+    ROW(45, new Pt(l))
+    ROW(0, new Bo{l})
+    ROW(39, static_cast<const bool&>(l))
+    ROW(45, static_cast<Pt>(l))
+    ROW(39, static_cast<Bo>(l))
+    ROW(0, Ar{l})
+    ROW(63, Tm{l})
+    ROW(63, tt(l))
+    ROW(0, ttp(l))
+}
+int main() {
+    ask<1>([](int) { return 1; });
+    if (wrong) return 50;
+    ask<2>([](A) { return 1; });
+    if (wrong) return 51;
+    ask<4>([](int x) { return x + g; });
+    if (wrong) return 52;
+    ask<8>([](auto) { return 1; });
+    if (wrong) return 53;
+    ask<16>([y = 1](int) { return y; });
+    if (wrong) return 54;
+    ask<32>([](int) noexcept { return 1; });
+    if (wrong) return 55;
+    return 42;
+}

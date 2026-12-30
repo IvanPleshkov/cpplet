@@ -804,6 +804,11 @@ NodePtr qualify_member_expression_type(NodePtr inferred, const Node& e,
             }
             if (implicit || inner->punct_id == PunctuatorId::Arrow) {
                 type = ast_helpers::peel_cv(type);
+                // `it->m` of a class `it`: the object is what the pointer of its `operator->` points to.
+                if (!implicit && type && type->kind != NodeKind::PointerType) {
+                    object = arrow_pointer_type(*inner->children[0], *ctx.st, ctx.scope);
+                    type = ast_helpers::peel_cv(peel_type_alias_chain(object.get(), *ctx.st, ctx.scope, ctx.registry));
+                }
                 if (type && type->kind == NodeKind::PointerType && !type->children.empty())
                     type = type->children[0].get();
             }

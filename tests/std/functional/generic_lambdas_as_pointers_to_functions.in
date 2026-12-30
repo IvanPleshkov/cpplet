@@ -1,0 +1,73 @@
+// A generic lambda asked by `is_invocable_r_v` in a concept, and converted to a pointer to function where a standard
+// class takes one (#3478).
+#include <functional>
+#include <optional>
+#include <type_traits>
+#include <utility>
+#include <variant>
+#include <vector>
+
+using F = int (*)(int);
+
+template <class T> concept gives_int = std::is_invocable_r_v<int, T&, int>;
+template <class T> concept gives_int_moved = std::is_invocable_r_v<int, T, int>;
+template <class T> concept takes_int = std::is_invocable_v<T&, int>;
+template <class T> concept gives_pointer = std::is_invocable_r_v<int*, T&, int>;
+template <class T> concept nothing_wanted = std::is_invocable_r_v<void, T&, int>;
+template <class T> concept takes_two = std::is_invocable_r_v<int, T&, int, int>;
+
+template <gives_int T> int guarded(T t) { return t(1); }
+template <class T> int guarded(T) { return -1; }
+
+struct Handlers {
+    std::vector<F> all;
+    void add(F f) { all.push_back(f); }
+    Handlers& on(F f) { all.push_back(f); return *this; }
+};
+
+struct only_pointer { F f; only_pointer(F g) : f(g) {} };
+
+int main() {
+    auto add_one = [](auto x) { return x + 1; };
+    using L = decltype(add_one);
+    if (!gives_int<L> || !gives_int<const L> || !gives_int_moved<L> || !gives_int_moved<L&&>) return 50;
+    if (!takes_int<L> || gives_pointer<L> || !nothing_wanted<L> || takes_two<L>) return 51;
+    auto changes = [n = 0](auto x) mutable { n += x; return n; };
+    using M = decltype(changes);
+    if (!gives_int<M> || gives_int<const M>) return 52;
+    if (guarded(add_one) != 2 || guarded(5) != -1) return 53;
+    if (guarded([](auto x) { return &x; }) != -1) return 54;
+
+    Handlers h;
+    h.add([](auto x) { return x + 1; });
+    h.on([](auto x) { return x + 2; }).on([](auto x) { return x + 3; });
+    int sum = 0;
+    for (F f : h.all) sum += f(1);
+    if (sum != 9) return 55;
+
+    std::optional<F> o = [](auto x) { return x * 2; };
+    if (!o || (*o)(3) != 6) return 56;
+    o = [](auto x) { return x * 4; };
+    if ((*o)(3) != 12) return 57;
+    if (std::is_convertible_v<decltype([n = 1](auto x) { return x + n; }), std::optional<F>>) return 58;
+    if (!std::is_convertible_v<L, std::optional<F>> || std::is_convertible_v<L, std::optional<int>>) return 59;
+
+    std::vector<std::function<int(int)>> v;
+    v.push_back([](auto x) { return x + 7; });
+    if (v[0](1) != 8) return 60;
+    std::vector<F> w(2, [](auto x) { return x * 3; });
+    if (w[1](1) != 3) return 61;
+    w.insert(w.begin(), [](auto x) { return x * 5; });
+    if (w.size() != 3 || w[0](1) != 5) return 62;
+    h.all.assign(1, [](auto x) { return x * 6; });
+    if (h.all.size() != 1 || h.all[0](1) != 6) return 63;
+
+    std::variant<int, F> a = [](auto x) { return x - 1; };
+    if (a.index() != 1 || std::get<F>(a)(3) != 2) return 64;
+    std::pair<int, F> p(1, [](auto x) { return x - 2; });
+    if (p.second(3) != 1) return 65;
+    std::vector<only_pointer> made;
+    made.emplace_back([](auto x) { return x + 9; });
+    if (made[0].f(1) != 10) return 66;
+    return 42;
+}

@@ -1434,8 +1434,9 @@ bool declared_throwing(const Declaration& d, SymbolTable& st, const PickResult* 
 
 namespace overload_internal {
 
+// `written`: the template arguments of the call, `f<int>(x)`.
 bool no_deduction_takes(const Declaration& d, const std::vector<const Node*>& args, const std::vector<NodePtr>& arg_types,
-                        SymbolTable& st, const Scope* scope, bool members);
+                        SymbolTable& st, const Scope* scope, bool members, const Node* written = nullptr);
 bool decl_is_deleted(const Declaration* d);
 // Is `d`, a `==` or a `<=>` that its class defaults, deleted because a base or a member has none that can be
 // used ([class.compare.default])? One-sided: `false` is "no, or not known". Defined in overload_operators.cpp.

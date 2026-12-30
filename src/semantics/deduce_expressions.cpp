@@ -2233,6 +2233,8 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 }
                 // c6f4b r2 — the dependent-argument cut and the memo:
                 // see `c6f4b_object_call_memo`.
+                // (The ranker types the arguments of an unevaluated call without a registry: `f(ranges::begin(r))`.)
+                const InstanceRegistry* const instances = registry || !t_unevaluated_operand ? registry : st.instance_registry();
                 bool dependent_call = false;
                 bool memo_ok = true;
                 std::string memo_key;
@@ -2244,10 +2246,10 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                         reinterpret_cast<std::uintptr_t>(scope));
                     memo_key += '|';
                     memo_key += std::to_string(
-                        reinterpret_cast<std::uintptr_t>(registry));
+                        reinterpret_cast<std::uintptr_t>(instances));
                     memo_key += '|';
                     memo_key += std::to_string(
-                        registry ? registry->entries().size() : 0);
+                        instances ? instances->entries().size() : 0);
                     memo_key += '|';
                     append_node_shape(callee_n, memo_key);
                     for (const auto& c : expr.children[1]->children) {
@@ -2284,9 +2286,9 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                         call_args.push_back(c.get());
                     }
                     if (const Declaration* op = call_operator_for_object_call(
-                            *var, call_args, st, scope, registry)) {
+                            *var, call_args, st, scope, instances)) {
                         if (NodePtr ret = object_call_operator_type(
-                                *op, expr, callee_n, st, scope, registry)) {
+                                *op, expr, callee_n, st, scope, instances)) {
                             if (memo_ok) {
                                 c6f4b_object_call_memo(st)
                                     .answers[memo_key] = deep_copy(*ret);
@@ -4945,6 +4947,12 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 // that finds an instance parked in its primary
                 // template's namespace.
                 t = strip_wrappers_and_aliases(t, st, scope, registry);
+                NodePtr denoted;   // `conditional_t<(Kind & 1) != 0, const V, V>`
+                if (t && t->kind == NodeKind::TemplateId && template_id_names_alias_template(*t)) {
+                    denoted = deep_copy(*t);
+                    reduce_inferred_alias_ids(denoted, st);
+                    t = denoted ? strip_wrappers_and_aliases(denoted.get(), st, scope, registry) : nullptr;
+                }
                 if (!t) return nullptr;
                 // Re-anchor `class_scope` on the (pointee or chained
                 // smart-pointer) class. Prefer the type node's own

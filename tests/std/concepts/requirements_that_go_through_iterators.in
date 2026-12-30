@@ -1,0 +1,44 @@
+// Concepts of ordinary programs whose requirements call the library on an iterator: the element
+// behind `begin()->second`, a projection of `*std::ranges::begin(r)`.
+#include <concepts>
+#include <functional>
+#include <map>
+#include <ranges>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+template <class M>
+concept Dictionary = requires(M& m, const M& c) {
+    { m.begin()->second } -> std::same_as<typename M::mapped_type&>;
+    { c.begin()->second } -> std::same_as<const typename M::mapped_type&>;
+    { m.begin()->first } -> std::same_as<const typename M::key_type&>;
+};
+
+template <class F, class R>
+concept Projection = requires(F f, R& r) {
+    { std::invoke(f, *std::ranges::begin(r)) } -> std::totally_ordered;
+};
+
+template <class R, class F> requires Projection<F, R>
+auto largest(R& r, F f) {
+    auto best = std::ranges::begin(r);
+    for (auto it = best; it != std::ranges::end(r); ++it)
+        if (std::invoke(f, *best) < std::invoke(f, *it)) best = it;
+    return *best;
+}
+
+struct Item { std::string name; int price; };
+struct Nothing {};
+
+int main() {
+    if (!Dictionary<std::map<int, std::string>>) return 50;
+    if (!Dictionary<std::unordered_map<std::string, int>>) return 51;
+    if (!Projection<int (*)(const int&), std::vector<int>>) return 52;
+    if (Projection<Nothing (*)(const int&), std::vector<int>>) return 53;
+    std::vector<Item> items{{"pen", 3}, {"desk", 90}, {"lamp", 25}};
+    if (largest(items, &Item::price).name != "desk") return 54;
+    if (largest(items, &Item::name).price != 3) return 55;
+    if (largest(items, [](const Item& i) { return -i.price; }).name != "pen") return 56;
+    return 42;
+}

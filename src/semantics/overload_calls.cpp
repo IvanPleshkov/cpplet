@@ -364,7 +364,9 @@ bool collect_call_operators_of_type(
     // base instances (an overload chain `using ov<Ts...>::operator();`
     // through `ov<T, Ts...>`). The pattern body stays the answer when
     // no instance is filed (an explicit specialisation is no instance).
-    if (registry && !nested_instance) {
+    // (A question of a constraint makes no instance, but reads one that is there.)
+    const InstanceRegistry* const instances = registry ? registry : st.instance_registry();
+    if (instances && !nested_instance) {
         const Node* tid = t;
         if (tid->kind == NodeKind::QualifiedName && !tid->children.empty()
             && tid->children.back()
@@ -374,9 +376,12 @@ bool collect_call_operators_of_type(
         if (tid->kind == NodeKind::TemplateId) {
             if (const Scope* is = instance_class_scope(
                     find_receiver_tid_instance(
-                        st, *registry, *tid,
+                        st, *instances, *tid,
                         "scope-walk (object-call receiver)", nullptr))) {
                 class_scope = is;
+            } else if (const Declaration* const made = class_decl_for_type(*t, st, from, instances);
+                       made && made->is_specialization && !made->is_template && scope_pred::is_class(made->introduced_scope)) {
+                class_scope = made->introduced_scope;   // `n::Outer::In<int>` of a class `Outer`
             }
         }
     }

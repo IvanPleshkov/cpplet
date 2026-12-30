@@ -536,6 +536,9 @@ struct Checker {
     void var_decl(Node& n, Scope* s, bool check_type) {
         if (check_type) {
             if (Node* t = child(n, 0)) {
+                Scope* const around = s;
+                // The type of `decltype(S::p) S::p;` is the one written in `S` (scope_builder.cpp).
+                if (const Scope* const written = st.scope_for(ast_helpers::peel_cv(t))) s = const_cast<Scope*>(written);
                 if (t->kind == NodeKind::NameRef) report_type(*t, s);
                 // #1104 — `std::string_view sv(...)`, also under `const`.
                 const Node* q = t;
@@ -545,6 +548,7 @@ struct Checker {
                 }
                 if (q->kind == NodeKind::QualifiedName) report_qualified_type(*q, s);
                 report_template_id_head(t, s);  // #2900
+                s = around;
             }
         }
         any(child(n, 2), s);

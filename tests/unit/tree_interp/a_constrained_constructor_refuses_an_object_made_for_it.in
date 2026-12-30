@@ -1,0 +1,37 @@
+// #3449: a class whose constructor template has a constraint, made of `X()` or of a lambda: the constraint is asked with
+// the type of the object. A value that is made was taken by any such constructor, one with a name was not.
+struct A { int v; };
+struct Yes { int operator()(int) { return 1; } }; struct No { int operator()(A) { return 1; } }; struct Nothing { };
+struct Fixed { Fixed() = default; Fixed(const Fixed&) = delete; int v; };      // made in place, or not at all
+struct Moved { Moved() = default; Moved(Moved&&) = default; int v; };
+template <class F> concept Calls = requires(F f) { f(1); };
+template <class F> concept Four = sizeof(F) == 4;
+struct Gn { template <class F> requires Calls<F> Gn(F) { } };
+struct Hn { template <class F> requires (sizeof(F) == 4) Hn(F) { } };
+struct Free { template <class F> Free(F) { } };
+struct Con { template <Four F> Con(F) { } };
+struct Two { template <class F> requires Calls<F> Two(F) { k = 1; } template <class F> Two(F) { k = 2; } int k; };
+struct ByValue { ByValue(Fixed); }; struct Taken { Taken(Moved); }; struct Named { Named(Moved&); };
+void take(Gn); void ref(const Gn&);
+template <class T> T make();
+template <class C, class T> constexpr int forms = requires { C(make<T>()); } + 2 * requires { C{make<T>()}; }
+    + 4 * requires { new C(make<T>()); } + 8 * requires { static_cast<C>(make<T>()); };
+template <class T> int a() { if constexpr (requires { Gn([](T) { return 1; }); }) return 1; else return 2; }
+template <class T> int b() { auto l = [](T) { return 1; }; if constexpr (requires { Gn(l); }) return 1; else return 2; }
+template <class T> int c() { if constexpr (requires { Gn{[](T) { return 1; }}; }) return 1; else return 2; }
+template <class T> int d() { if constexpr (requires { new Gn([](T) { return 1; }); }) return 1; else return 2; }
+template <class T> int e() { if constexpr (requires { static_cast<Gn>([](T) { return 1; }); }) return 1; else return 2; }
+template <class T> int f() { if constexpr (requires { take([](T) { return 1; }); ref([](T) { return 1; }); }) return 1; else return 2; }
+template <class T> concept Made = requires { Gn([](T) { return 1; }); };
+int main() {
+    if (forms<Gn, Yes> != 15 || forms<Gn, No> != 0 || forms<Gn, Nothing> != 0 || forms<Gn, char> != 0 || forms<Gn, A> != 0) return 50;
+    if (forms<Hn, Yes> != 0 || forms<Hn, A> != 15 || forms<Hn, int> != 15) return 51;
+    if (forms<ByValue, Fixed> != 15 || forms<ByValue, Moved> != 0 || forms<Taken, Moved> != 15 || forms<Taken, Fixed> != 0) return 52;
+    if (forms<Taken, const Moved> != 15 || forms<Named, Moved> != 0 || forms<Free, Fixed> != 15 || forms<Free, const Moved> != 15) return 53;
+    if (forms<Con, Fixed> != 15 || forms<Con, Moved> != 15 || forms<Con, Yes> != 0) return 54;
+    if (a<int>() != 1 || a<A>() != 2 || b<int>() != 1 || b<A>() != 2 || c<int>() != 1 || c<A>() != 2) return 55;
+    if (d<int>() != 1 || d<A>() != 2 || e<int>() != 1 || e<A>() != 2 || f<int>() != 1 || f<A>() != 2) return 56;
+    if (!Made<int> || Made<A>) return 57;
+    if (Two([](int) { return 1; }).k != 1 || Two([](A) { return 1; }).k != 2 || Two(Yes()).k != 1 || Two(No()).k != 2) return 58;
+    return 42;
+}

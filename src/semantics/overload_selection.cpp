@@ -288,12 +288,36 @@ UnevaluatedPick unevaluated_pick_of(const PickResult& pick, SymbolTable& st,
     SubstitutionPackMap packs = pick.template_pack_mapping;
     std::vector<NodePtr> denoted;
     denote_arguments(types, packs, st, scope, denoted);
+    // `-> decltype(f(x...))` with `X... x`
+    SubstitutionPackMap with_own_packs;
+    if (name_own_parameter_packs(*fn, {ret}, types, packs, with_own_packs, denoted, st)) packs = std::move(with_own_packs);
     SubstitutionResult sr = substitute(*ret, types, packs, ti);
     if (!sr.ok || !sr.tree) return up;
     if (return_needs_deduction(*sr.tree)) {
         // `-> decltype(y.base() - x.base())`: the operand over the parameters, of their substituted types.
-        const Scope* const params =
-            parameter_scope_of_atom(*ret, types, packs, st, d->owning_scope, st.scope_for(fn));
+        // A function that is only declared has no scope: its parameters are read here.
+        const Scope* own = st.scope_for(fn);
+        Scope declared;
+        std::vector<std::unique_ptr<Declaration>> parameters;
+        if (const Node* const list = own || fn->children.size() < 3 ? nullptr : fn->children[2].get();
+            list && list->kind == NodeKind::ParamList) {
+            declared.kind = ScopeKind::Function;
+            declared.parent = d->owning_scope;
+            declared.target_info = &ti;
+            for (const NodePtr& p : list->children) {
+                if (!p || p->kind != NodeKind::ParamDecl || p->children.size() < 2 || !p->children[1]
+                    || p->children[1]->kind != NodeKind::NameRef || p->children[1]->text.empty()) continue;
+                parameters.push_back(std::make_unique<Declaration>());
+                Declaration& parameter = *parameters.back();
+                parameter.name = p->children[1]->text;
+                parameter.kind = DeclKind::Variable;
+                parameter.ast_node = p.get();
+                parameter.owning_scope = &declared;
+                declared.by_name[parameter.name].push_back(&parameter);
+            }
+            own = &declared;
+        }
+        const Scope* const params = parameter_scope_of_atom(*ret, types, packs, st, d->owning_scope, own);
         if (params != d->owning_scope) pin_parameters(*sr.tree, *params);
         name_decltypes(sr.tree, st, params);
         if (return_needs_deduction(*sr.tree)) return up;
@@ -2097,7 +2121,8 @@ bool object_call_provably_ill_formed(SymbolTable& st, const Node& call,
            && callee->children[0]) {
         callee = callee->children[0].get();
     }
-    if (callee->is_dependent || tree_has_dependent_name_ref(*callee)) {
+    // (`[]<class U>(X<U>) { }`: what it names are parameters of its own.)
+    if (callee->kind != NodeKind::LambdaExpr && (callee->is_dependent || tree_has_dependent_name_ref(*callee))) {
         return false;
     }
     // Overload resolution has pinned the name to the call operator it chose.
@@ -2689,9 +2714,12 @@ bool object_assignment_refused(const Node& e, SymbolTable& st, const Scope* scop
 // Declared in overload.h.
 bool constructs_of_prvalues(const Node& type, const Declaration& cls, const std::vector<const Node*>& types,
                             const std::vector<bool>& prvalues, SymbolTable& st, const Scope* scope) {
-    bool in_place = false;   // `1` is taken for what it is there, too.
-    for (std::size_t i = 0; i < types.size() && !in_place; ++i)
-        in_place = prvalues[i] && class_decl_for_type(strip_cv_ref(*types[i]), st, scope, st.instance_registry());
+    bool in_place = false;   // `1` is taken for what it is there, too, and so is an object that can be moved.
+    for (std::size_t i = 0; i < types.size() && !in_place; ++i) {
+        if (!prvalues[i] || !class_decl_for_type(strip_cv_ref(*types[i]), st, scope, st.instance_registry())) continue;
+        bool undecided = false;
+        in_place = !can_construct_type(strip_cv_ref(*types[i]), {types[i]}, st, scope, false, false, false, &undecided) || undecided;
+    }
     if (!in_place) return false;
     auto constructors = class_constructor_candidates(cls, &st);
     drop_inherited_ctors_hidden_by_own(constructors, cls, st, types.size(), types.size() == 1
@@ -3545,8 +3573,11 @@ bool construction_provably_ill_formed(SymbolTable& st, const Node& call, const S
         // `int(x)` is the cast `(int)x` ([expr.type.conv]/2), which can do
         // more than initialise — except from a class.
         const Declaration* from = class_decl_for_type(*unwrap_type_for_probe(types[0]), st, scope, registry);
-        if (!from || !from->ast_node || from->ast_node->kind != NodeKind::ClassDecl) return false;
+        if (!from || !from->ast_node || (from->ast_node->kind != NodeKind::ClassDecl && !verdict_is_closure_class(from))) return false;
     }
+    // The pointer that a closure converts to narrows in braces ([dcl.init.list]/7.5).
+    if (scalar && braced && t->kind == NodeKind::BuiltinType && t->keyword_id == KeywordId::Bool
+        && verdict_is_closure_class(class_decl_for_type(*unwrap_type_for_probe(types[0]), st, scope, registry))) return true;
     bool undecided = false;
     if (can_construct_type(*t, types, st, scope, false, false, false, &undecided) || undecided) return false;
     // `const X&{a}` is bound to the object `X{a}` ([dcl.init.list]/3.10), where `a` is no `X` itself.
@@ -3559,7 +3590,7 @@ bool construction_provably_ill_formed(SymbolTable& st, const Node& call, const S
     }
     if (const Declaration* const from = scalar
             ? class_decl_for_type(*unwrap_type_for_probe(types[0]), st, scope, registry) : nullptr;
-        from && !context_is_unprivileged(*from, scope) && !class_has_no_conversion_function(*from, 0, &st, registry))
+        from && !verdict_is_closure_class(from) && !context_is_unprivileged(*from, scope) && !class_has_no_conversion_function(*from, 0, &st, registry))
         return false;   // a member or a friend may use what is private
     return scalar || !constructs_of_prvalues(*t, *cls, types, prvalues, st, scope);
 }
@@ -4804,7 +4835,7 @@ bool select_user_conversion(const Node& from_type,
 
 bool closure_converts_to(const Node& from, const Node& written, const Declaration& cls, const Node& to, SymbolTable& st,
                          const Scope* scope, bool* waits) {
-    // The conversion function is const, not volatile; and `bool` is a second conversion, narrowing in braces.
+    // The conversion function is const, not volatile.
     if (!verdict_is_closure_class(&cls) || !closure_call_operator(cls)) return false;
     const auto behind_aliases = [&](const Node& n) {
         const Node* const a = alias_target_type(n, st, scope);
@@ -4815,6 +4846,10 @@ bool closure_converts_to(const Node& from, const Node& written, const Declaratio
     if (value_category::is_cv_qualified_type(object, KeywordId::Volatile, behind_aliases)) return false;
     const Node* wanted = refbind::peel_ref_and_cv(&to);
     if (wanted) wanted = ast_helpers::peel_cv(peel_type_alias_chain(wanted, st, scope, st.instance_registry()));
+    // The pointer converts to `bool` ([conv.bool]), which a generic closure deduces nothing from. (Narrowing in braces.)
+    if (wanted && wanted->kind == NodeKind::BuiltinType && wanted->keyword_id == KeywordId::Bool)
+        return !closure_call_operator(cls)->is_template && cls.ast_node
+            && cls.ast_node->lambda_pointer_conversion == LambdaPointerConversion::Available;
     if (!wanted || wanted->kind != NodeKind::PointerType) return false;
     if (closure_call_operator(cls)->is_template) {
         // The body says what it returns once the operator is made, which that question asks for.

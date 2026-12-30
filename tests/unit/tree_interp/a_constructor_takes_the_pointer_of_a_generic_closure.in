@@ -1,0 +1,41 @@
+// An object of a generic lambda, not the lambda itself, as the argument of a constructor that has a pointer to a
+// function as its parameter: the call operator is made from the type of that pointer (#3478).
+using F = int (*)(int);
+struct holds { F f; holds(F g) : f(g) {} };
+struct counted { int which; counted(bool) : which(1) {} counted(F) : which(2) {} counted(int, F) : which(3) {} };
+struct derived : holds { using holds::holds; };
+struct has_one { holds p; template <class L> has_one(const L& l) : p(l) {} };
+struct pair_of { int n; F f; };
+struct only_explicit { int value; explicit only_explicit(F f) : value(f(1)) {} };
+
+template <class T, class U> T made(U&& u) { return T(static_cast<U&&>(u)); }
+template <class T, class U> T made_in_braces(U&& u) { return T{static_cast<U&&>(u)}; }
+template <class T, class U> T* made_by_new(U&& u) { return new T(static_cast<U&&>(u)); }
+template <class T, class U> T declared(U&& u) { T t(static_cast<U&&>(u)); return t; }
+template <class T, class U> T copied(U&& u) { T t = static_cast<U&&>(u); return t; }
+template <class T> T& same(T& t) { return t; }
+
+int main() {
+    if (made<holds>([](auto x) { return x + 9; }).f(1) != 10) return 50;
+    if (made_in_braces<holds>([](auto x) { return x + 8; }).f(1) != 9) return 51;
+    holds* p = made_by_new<holds>([](auto x) { return x + 7; });
+    if (p->f(1) != 8) return 52;
+    delete p;
+    if (declared<holds>([](auto x) { return x + 6; }).f(1) != 7) return 53;
+    if (made<F>([](auto x) { return x + 5; })(1) != 6 || copied<F>([](auto x) { return x + 4; })(1) != 5) return 54;
+
+    auto l = [](auto x) { return x + 3; };
+    const auto& c = l;
+    holds a(l), b{c}, d((0, l)), e(same(l)), f = {l};
+    if (a.f(1) + b.f(1) + d.f(1) + e.f(1) + f.f(1) != 20) return 55;
+    derived g(l);
+    has_one h(l);
+    if (g.f(2) != 5 || h.p.f(3) != 6) return 56;
+    holds many[2] = {holds(l), holds(l)};
+    pair_of i{1, l}, j = {.n = 2, .f = l}, k(3, l);
+    if (many[1].f(1) + i.f(1) + j.f(1) + k.f(1) != 16) return 57;
+    if (counted(l).which != 2 || counted(5, l).which != 3) return 58;
+    only_explicit m(l);
+    if (m.value != 4) return 59;
+    return 42;
+}

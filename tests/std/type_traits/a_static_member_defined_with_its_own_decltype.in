@@ -1,0 +1,54 @@
+// The type of a static member may be asked of its own declaration: `decltype(S::m) S::m = …;`. The definition is of the type
+// that the class wrote, with the names of the class; the question ended the compiler (stack overflow).
+#include <string>
+#include <map>
+struct Base { struct FromBase { int k = 7; }; };
+template <class T, int N = 2> struct Many { T a[N]; };
+constexpr int four = 4;
+struct S : Base {
+    enum E { A = 3 };
+    static constexpr int n = 5;
+    struct In { struct Deep { int d = 9; }; int v; };
+    template <class T> struct Of { T t; };
+    using Text = std::map<int, std::string>;
+    static In in; static In::Deep deep; static Of<In> of; static Text text; static FromBase fb;
+    static int counts[n]; static In* pointer; static const E e; static Many<In, A> many; static int (*f)(In);
+    static const int k; static In& ref; static struct { int q[n]; } unnamed; static union { int i; char c; } u;
+};
+decltype(S::in) S::in = {1};
+decltype(S::deep) S::deep;
+decltype(S::of) S::of = {{2}};
+decltype(S::text) S::text = {{1, "one"}, {2, "two"}};
+decltype(S::fb) S::fb;
+decltype(S::counts) S::counts = {1, 2, 3, 4, 5};
+decltype(S::pointer) S::pointer = &S::in;
+const decltype(S::e) S::e = A;
+decltype(S::many) S::many = {{{1}, {2}, {3}}};
+int take(S::In i) { return i.v * 2; }
+decltype(S::f) S::f = take;
+decltype(S::k) S::k = 11;
+decltype(S::ref) S::ref = S::in;
+decltype(S::unnamed) S::unnamed = {{1, 2, 3, 4, 5}};
+decltype(S::u) S::u = {.i = 5};
+namespace n { extern S::In x; extern const int y; extern int z[four]; }
+decltype(n::x) n::x = {8};
+namespace n { decltype(y) y = 6; decltype(z) z = {1, 2, 3, 4}; }
+template <class T> struct Is { static constexpr int size = sizeof(T); T t; };
+template <class T> int size(const T&) { return sizeof(T); }
+template <class T, class U> constexpr bool same = false;
+template <class T> constexpr bool same<T, T> = true;
+int main() {
+    if (S::in.v != 1 || S::deep.d != 9 || S::of.t.v != 2 || S::text[2] != "two" || S::fb.k != 7) return 50;
+    if (S::counts[4] != 5 || S::pointer->v != 1 || S::e != 3 || S::many.a[2].v != 3 || S::f(S::in) != 2) return 51;
+    if (S::k != 11 || &S::ref != &S::in || S::unnamed.q[4] != 5 || S::u.i != 5) return 52;
+    if (n::x.v != 8 || n::y != 6 || n::z[3] != 4) return 53;
+    if (Is<decltype(S::in)>::size != 4 || Is<decltype(S::many)>::size != 12 || Is<decltype(S::unnamed)>::size != 20) return 54;
+    if (size(S::counts) != 20 || size(S::u) != 4 || Is<decltype(n::x)>::size != 4 || Is<decltype(n::z)>::size != 16) return 55;
+    if (!same<decltype(S::in), S::In> || !same<decltype(S::k), const int> || !same<decltype(S::ref), S::In&>) return 56;
+    if (!same<decltype(S::of), S::Of<S::In>> || !same<decltype(n::x), S::In> || !same<decltype(S::fb), Base::FromBase>) return 57;
+    decltype(S::unnamed) copy = S::unnamed;
+    Is<decltype(S::unnamed)> held{S::unnamed};
+    copy.q[0] = 9;
+    if (S::unnamed.q[0] != 1 || held.t.q[1] != 2 || copy.q[0] != 9) return 58;
+    return 42;
+}

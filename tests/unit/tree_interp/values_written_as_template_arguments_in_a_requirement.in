@@ -1,0 +1,85 @@
+// `at<Color::red>(t)` in a requirement: the parameter of the function template with the written value put
+// in decides whether the argument is taken, for a value of any type.
+enum class Color { red, green };
+enum Plain { zero, first };
+constexpr Color constant = Color::red;
+struct Text { char c; constexpr Text(char p) : c(p) {} constexpr bool operator==(const Text&) const = default; };
+constexpr Text text('x');
+struct M { int a, b; };
+constexpr int one = 1, two = 2;
+int f(int) { return 1; }
+int g(int) { return 2; }
+
+template <Color> struct OfColor {};
+template <Plain> struct OfPlain {};
+template <bool> struct OfBool {};
+template <char> struct OfChar {};
+template <int> struct OfInt {};
+template <Text> struct OfText {};
+template <const int*> struct OfPointer {};
+template <int M::*> struct OfMember {};
+template <int (*)(int)> struct OfFunction {};
+template <auto> struct OfAny {};
+template <class T, unsigned N> struct Row { T v[N]; };
+
+template <Color C> int color(OfColor<C>);
+template <Plain C> int plain(OfPlain<C>);
+template <bool C> int truth(OfBool<C>);
+template <char C> int character(OfChar<C>);
+template <int C> int number(OfInt<C>);
+template <Text C> int string(OfText<C>);
+template <const int* C> int pointer(OfPointer<C>);
+template <int M::*C> int member(OfMember<C>);
+template <int (*C)(int)> int function(OfFunction<C>);
+template <char C> int any_char(OfAny<C>);
+template <long C> int any_long(OfAny<C>);
+template <class T, T V> int any_of(OfAny<V>);
+template <unsigned N, class T> int row(Row<T, N>);
+template <int N = 3> int by_default(OfInt<N>);
+
+template <class T> concept C1 = requires(T t) { color<Color::red>(t); };
+template <class T> concept C2 = requires(T t) { color<constant>(t); };
+template <class T> concept C3 = requires(T t) { plain<first>(t); };
+template <class T> concept C4 = requires(T t) { truth<(sizeof(int) > 1)>(t); };
+template <class T> concept C5 = requires(T t) { character<97>(t); };
+template <class T> concept C6 = requires(T t) { number<-3>(t); };
+template <class T> concept C7 = requires(T t) { number<1000>(t); };
+template <class T> concept C8 = requires(T t) { string<text>(t); };
+template <class T> concept C9 = requires(T t) { string<'x'>(t); };
+template <class T> concept D1 = requires(T t) { pointer<&one>(t); };
+template <class T> concept D2 = requires(T t) { member<&M::a>(t); };
+template <class T> concept D3 = requires(T t) { function<f>(t); };
+template <class T> concept D4 = requires(T t) { any_char<97>(t); };
+template <class T> concept D5 = requires(T t) { any_long<3>(t); };
+template <class T> concept D6 = requires(T t) { any_of<unsigned, 3>(t); };
+template <class T> concept D7 = requires(T t) { row<3>(t); };
+template <class T> concept D8 = requires(T t) { by_default(t); };
+template <class T> concept D9 = requires(T t) { by_default<>(t); };
+template <class T, Color V> concept E1 = requires(T t) { color<V>(t); };
+
+template <class T> int pick(T) { return 1; }
+template <class T> requires C1<T> int pick(T) { return 2; }
+template <class T> requires E1<T, Color::green> int pick(T) { return 3; }
+
+int main() {
+    if (!C1<OfColor<Color::red>> || C1<OfColor<Color::green>> || C1<int>) return 50;
+    if (!C2<OfColor<Color::red>> || C2<OfColor<Color::green>> || C2<int>) return 51;
+    if (!C3<OfPlain<first>> || C3<OfPlain<zero>> || C3<int>) return 52;
+    if (!C4<OfBool<true>> || C4<OfBool<false>> || C4<int>) return 53;
+    if (!C5<OfChar<'a'>> || C5<OfChar<'b'>> || C5<int>) return 54;
+    if (!C6<OfInt<-3>> || C6<OfInt<3>> || C6<int>) return 55;
+    if (!C7<OfInt<1000>> || C7<OfInt<3>> || C7<int>) return 56;
+    if (!C8<OfText<Text('x')>> || C8<OfText<Text('y')>> || C8<int>) return 57;
+    if (!C9<OfText<Text('x')>> || C9<OfText<Text('y')>> || C9<int>) return 58;
+    if (!D1<OfPointer<&one>> || D1<OfPointer<&two>> || D1<int>) return 59;
+    if (!D2<OfMember<&M::a>> || D2<OfMember<&M::b>> || D2<int>) return 60;
+    if (!D3<OfFunction<f>> || D3<OfFunction<g>> || D3<int>) return 61;
+    if (!D4<OfAny<'a'>> || D4<OfAny<97>> || D4<int>) return 62;
+    if (!D5<OfAny<3L>> || D5<OfAny<3>> || D5<int>) return 63;
+    if (!D6<OfAny<3u>> || D6<OfAny<3>> || D6<int>) return 64;
+    if (!D7<Row<int, 3>> || !D7<Row<char, 3>> || D7<Row<int, 4>> || D7<int>) return 65;
+    if (!D8<OfInt<3>> || !D8<OfInt<4>> || D8<M> || D8<int>) return 66;
+    if (!D9<OfInt<3>> || !D9<OfInt<4>> || D9<M> || D9<int*>) return 67;
+    if (pick(OfColor<Color::red>{}) != 2 || pick(OfColor<Color::green>{}) != 3 || pick(5) != 1) return 68;
+    return 42;
+}

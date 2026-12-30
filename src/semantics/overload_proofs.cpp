@@ -341,6 +341,13 @@ bool param_provably_unreachable(const Node& param_type, const Node& arg_type,
             ConversionTarget target{to_nullptr ? *nullptr_t_builtin_node() : *p.core, st, scope};
             target.argument = true;
             if (class_has_no_conversion_function(*cls, 0, &st, registry, &target)) return true;
+            // A closure declares none; the one it has is asked by its call operator ([expr.prim.lambda.closure]/8).
+            bool waits = false;
+            const Declaration* const called = p.core->kind == NodeKind::PointerType && !p.core->children.empty() && p.core->children[0]
+                    && p.core->children[0]->kind == NodeKind::FunctionType && verdict_is_closure_class(cls)
+                ? closure_call_operator(*cls) : nullptr;
+            if (called && !tree_has_dependent_name_ref(*p.core)
+                && !closure_converts_to(*a.core, arg_type, *cls, *p.core, st, scope, &waits) && !waits) return true;
         }
     }
     if ((p.core->kind == NodeKind::PointerType
@@ -1500,17 +1507,18 @@ bool deduced_signature_refuses(const Declaration& d, const SubstitutionMap& mapp
 // The ranker refuses the template `d`, and reads all of its parameters and of the arguments: `f(Tu<T...>&, Tu<T...>&)`
 // for a `Tu<int>` and a `Tu<>` ([temp.deduct.type]/2).
 bool no_deduction_takes(const Declaration& d, const std::vector<const Node*>& args, const std::vector<NodePtr>& arg_types,
-                        SymbolTable& st, const Scope* scope, bool members) {
+                        SymbolTable& st, const Scope* scope, bool members, const Node* written) {
     const Node* const params = function_param_list_node(d);
     if (!d.is_template || !d.template_decl_node || !params) return false;
     const bool out_of_deduction = names_a_parameter_out_of_deduction(d, *params);
+    if (out_of_deduction && written) return false;
     if (!out_of_deduction && !ranker_models_the_call({&d}, args, arg_types, st, scope, [](const Declaration*) { return false; },
                                                      members, {}, false, /*packs=*/true)) return false;
     SubstitutionMap mapping;
     SubstitutionPackMap packs;
     std::vector<NodePtr> storage;
     bool undecided = false, constraint_undecided = false;
-    const int rank = rank_template_candidate(d, args, st, scope, nullptr, mapping, packs, storage, nullptr, nullptr,
+    const int rank = rank_template_candidate(d, args, st, scope, written, mapping, packs, storage, nullptr, nullptr,
                                              &undecided, nullptr, &constraint_undecided);
     return lacks_arguments_for_its_pack(d, packs, args.size())
         || (out_of_deduction ? deduced_signature_refuses(d, mapping, packs, args, arg_types, st, scope)
@@ -2070,6 +2078,26 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
                          static_cast<unsigned>(call.start_loc.column));
         }
         return true;
+    }
+    // `[]<class U>(X<U>) { }(t)`: the call operator of its closure is the one candidate.
+    if (const Node* const lambda = ast_helpers::peel_parens(call.children[0].get()); lambda->kind == NodeKind::LambdaExpr) {
+        UnevaluatedOperandScope unevaluated(scope);
+        const NodePtr closure = infer_operand_type(*lambda, st, scope, st.instance_registry());
+        const Declaration* const cls = closure ? class_decl_for_type(*closure, st, scope, st.instance_registry()) : nullptr;
+        const Scope* const members = cls && verdict_is_closure_class(cls) ? class_scope_of(*cls) : nullptr;
+        const auto* const operators = members ? members->find_direct("operator()") : nullptr;
+        if (!operators) return false;
+        const std::vector<const Declaration*> found(operators->begin(), operators->end());
+        CallCandidates cc;
+        std::copy_if(found.begin(), found.end(), std::back_inserter(cc.functions), [&](const Declaration* d) {
+            return d && !instance_beside_its_template(d, found); });
+        cc.went_callable_object = true;
+        for (const NodePtr& a : args.children) {
+            if (!a || a->kind == NodeKind::PackExpansion || tree_has_dependent_name_ref(*a)) return false;
+            cc.args_v.push_back(a.get());
+        }
+        return !cc.functions.empty() && no_function_is_called(st, call, *call.children[0], cc, cc.args_v, nullptr,
+                                                              /*unqualified=*/false, scope, waits, throwing);
     }
     // #2790 — an UNQUALIFIED callee (`g(x)`, `g<int>(x)`) is decided
     // only with the requirement's DEFINITION scope: its ordinary lookup
@@ -2696,7 +2724,8 @@ const Declaration* deduced_class_template(const Declaration& d, const RefCvShape
     }
     const auto& written = p.core->children[1]->children;
     const bool deduces = std::any_of(written.begin(), written.end(), [&](const NodePtr& a) {
-        return a && deduces_a_parameter(d, *a);
+        return a && (deduces_a_parameter(d, *a)
+                     || (a->kind == NodeKind::NameRef && is_template_parameter_of(d, a->text)));   // `Of<N>`
     });
     return deduces && head->kind == NodeKind::NameRef && primary && primary->is_template
             && primary->kind == DeclKind::Type && primary->ast_node
@@ -3757,6 +3786,13 @@ bool arg_reaches_no_class_param(SymbolTable& st, const Declaration& d, const Nod
             if (!types.back()) types.back() = deep_copy(at);
             if (types.back() && deduction_provably_fails(st, *c, {&arg}, types, scope)) continue;
             if (candidate_substitution_fails(st, c, {&arg}, scope)) continue;
+            if (c->is_explicit) {   // `explicit(big<M>)`: with the arguments it is known
+                bool open = false;
+                if (!user_conversion_exists(*a.core, from_class ? ac : nullptr, *p.core, pc, st, scope,
+                        arg_category(arg, &at, st, scope) == refbind::Category::LValue, a.is_const,
+                        /*to_lvalue_ref=*/false, /*allow_explicit=*/false, nullptr, false, nullptr, nullptr, nullptr, &open)
+                    && !open) continue;
+            }
         }
         return false;
     }

@@ -3933,8 +3933,9 @@ struct NamesInInitializer {
             && init.children[0]->kind == NodeKind::ArgList) return select(*init.children[0], type, scope);   // `S s(f, 1);`
         const bool list = init.kind == NodeKind::InitList;
         if (!list && init.kind != NodeKind::ArgList) {
-            if ((w73_over_over::function_name_operand(init) || is_generic_lambda(init))
-                && !for_constructor({&init}, nullptr, type, scope, /*direct=*/init.kind == NodeKind::ParenExpr))   // `S s(f);`
+            const bool chosen =   // `S s(f);`
+                for_constructor({&init}, nullptr, type, scope, /*direct=*/init.kind == NodeKind::ParenExpr);
+            if (!chosen && (w73_over_over::function_name_operand(init) || is_generic_lambda(init)))
                 select_function_by_target(st, registry, diagnostics, init, type, scope, here);
             make_call_operator_for_target(st, registry, diagnostics, init, type, scope, here);
             return;
@@ -3973,18 +3974,45 @@ struct NamesInInitializer {
         return names_overload_set(clause, st, here) || is_generic_lambda(clause);
     }
 
+    // Has a constructor of `cls` a pointer to a function, `S(int (*)(int))`, as a parameter?
+    bool some_constructor_takes_function(const Declaration& cls) const {
+        const auto constructors = class_constructor_candidates(cls, &st);
+        return std::any_of(constructors.begin(), constructors.end(), [&](const Declaration* d) {
+            return d && d->ast_node && std::any_of(d->ast_node->children.begin(), d->ast_node->children.end(),
+                                                   [&](const NodePtr& list) {
+                return list && list->kind == NodeKind::ParamList
+                    && std::any_of(list->children.begin(), list->children.end(), [&](const NodePtr& p) {
+                           return p && p->kind == NodeKind::ParamDecl && !p->children.empty() && p->children[0]
+                               && takes_function(*p->children[0], d->owning_scope); }); });
+        });
+    }
+
+    // An object whose class is the one of a generic lambda, `l` or `static_cast<U&&>(u)`.
+    bool is_generic_closure(const Node& clause) const {
+        if (clause.kind == NodeKind::InitList || clause.kind == NodeKind::PackExpansion) return false;
+        const NodePtr type = infer_operand_type(clause, st, here, &registry);
+        const Declaration* const cls = type ? class_instance_for_type(strip_cv_ref(*type), st, here, &registry) : nullptr;
+        const Declaration* const op = cls && cls->ast_node
+            && cls->ast_node->lambda_pointer_conversion == LambdaPointerConversion::Available
+            ? closure_call_operator(*cls) : nullptr;
+        return op && op->is_template;
+    }
+
     // `S(f)`, `S{f}`, or `S s = f` without a `list`, for a class with constructors: the best one
-    // says what its arguments are. False: `type` is no such class, or no clause names a function.
+    // says what its arguments are. False: `type` is no such class, or no clause names a function
+    // or is the object of a generic lambda.
     // `direct`: an explicit constructor counts.
     bool for_constructor(const std::vector<Node*>& clauses, const Node* list, const Node& type, const Scope* scope,
                          bool direct) const {
-        if (std::none_of(clauses.begin(), clauses.end(), [&](const Node* c) { return waits_for_a_target(*c); })) return false;
+        const bool waits = std::any_of(clauses.begin(), clauses.end(), [&](const Node* c) { return waits_for_a_target(*c); });
         const Node* const core = list_type_core(&type, st, scope, &registry);
         if (!core || core->kind == NodeKind::ArrayType || core->kind == NodeKind::BuiltinType
             || core->kind == NodeKind::PointerType) return false;
         const Declaration* const cls = class_instance_for_type(*core, st, scope, &registry);
         if (!cls || !cls->ast_node || cls->ast_node->kind != NodeKind::ClassDecl || !cls->introduced_scope
             || semantics::is_aggregate_class(cls)) return false;
+        if (!waits && (!some_constructor_takes_function(*cls)
+            || std::none_of(clauses.begin(), clauses.end(), [&](const Node* c) { return is_generic_closure(*c); }))) return false;
         const auto written_in = [&](const PickResult& pick) -> const Scope* {   // an inherited one: in the base
             const Declaration* const d = pick.template_decl ? pick.template_decl : pick.concrete;
             return d && d->owning_scope ? d->owning_scope : cls->introduced_scope;

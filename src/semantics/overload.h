@@ -865,7 +865,7 @@ bool user_conversion_exists(const Node& from_type,
                             bool* undecided = nullptr);
 
 // Does an object of `cls`, a closure without captures and of the type `from` (`written` with its reference and
-// qualifiers), convert to `to`, a pointer to function
+// qualifiers), convert to `to`, a pointer to function or `bool`
 // ([expr.prim.lambda.closure]/8)? The class declares no such function, `user_conversion_exists` has none to name.
 // `*waits`: the return type of a generic one is not known before its `operator()` for `to` is made, which is asked for.
 bool closure_converts_to(const Node& from, const Node& written, const Declaration& cls, const Node& to, SymbolTable& st,

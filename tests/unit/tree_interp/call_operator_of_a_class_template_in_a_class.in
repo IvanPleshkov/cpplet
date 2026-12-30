@@ -1,0 +1,27 @@
+// The operators of an object of `n::Outer::In<X>` are those of the instance: its constraint names an alias of the class,
+// which the template cannot answer.
+namespace n {
+template <class A, class B> inline constexpr bool converts = __is_constructible(B, A);
+template <class E, class... I> concept Indices = sizeof...(I) == E::rank() && (converts<I, typename E::index_type> && ...);
+template <class T, int... N> struct Extents { using index_type = T; static constexpr int rank() { return sizeof...(N); } };
+struct Outer {
+    template <class E> struct In {
+        using X = E;
+        template <class... I> requires (Indices<X, I...>) int operator()(I... i) const { return (0 + ... + i); }
+        template <class I> requires (sizeof(X) < sizeof(I)) int operator[](I) const { return 1; }
+        int operator[](char) const { return 2; }
+    };
+};
+}
+struct None {};
+template <class O, class... I> concept Called = requires(const O& o, I... i) { o(i...); };
+int main() {
+    n::Outer::In<n::Extents<int, 1, 2>> two;
+    n::Outer::In<n::Extents<int>> none;
+    const n::Outer::In<n::Extents<int, 3>> one;
+    if (two(20, 22) != 42 || none() != 0 || one(7) != 7) return 50;
+    if (Called<decltype(two), int> || Called<decltype(none), int> || Called<decltype(one), int, int> || Called<decltype(one), None>) return 51;
+    if (!Called<decltype(two), int, char> || !Called<decltype(none)> || !Called<decltype(one), char>) return 53;
+    if (two[1] != 1 || two['a'] != 2) return 52;
+    return 42;
+}

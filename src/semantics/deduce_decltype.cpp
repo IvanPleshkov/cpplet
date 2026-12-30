@@ -205,7 +205,8 @@ bool operand_is_type_dependent(const Node& n, int depth = 0,
              || an.kind == NodeKind::StructuredBindingDecl)
             && depth < 8 && declared_in_template(*n.resolved_decl)
             && an.children.size() >= 3 && an.children[0] && an.children[2]
-            && type_contains_auto_anchor(*an.children[0])
+            // (`auto l = [](T) {};` is declared with the closure of the template, which has no parameter that is known.)
+            && (type_contains_auto_anchor(*an.children[0]) || an.children[2]->kind == NodeKind::LambdaExpr)
             && operand_is_type_dependent(*an.children[2], depth + 1, st,
                                          n.resolved_decl->owning_scope)) {
             return true;
@@ -370,6 +371,11 @@ bool decltype_answer_not_yet_a_value(const Node& decltype_expr,
     // `Tag<decltype(b)>::k`). Not an answer yet; the folds after
     // `apply_ctad` retry with the deduced slot.
     if (type_is_pending_ctad_name(*answer)) return true;
+    // The closure of `[](T) {}` in the template: each instance has its own, with another `operator()`.
+    const Node* object = ast_helpers::peel_cv(answer);
+    if (object && object->kind == NodeKind::ReferenceType && !object->children.empty()) object = ast_helpers::peel_cv(object->children[0].get());
+    if (object && object->kind == NodeKind::NameRef && object->text.substr(0, 8) == "__lambda"
+        && operand_is_type_dependent(decltype_expr)) return true;
     return (names_unlooked_member(*answer) || spells_decltype(*answer)
             || spells_alias_template_id(*answer))
         && typed_through_unpinned_call(decltype_expr, 0);

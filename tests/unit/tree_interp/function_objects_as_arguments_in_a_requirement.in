@@ -1,0 +1,45 @@
+// The type of a call whose argument is the call of an object, in a compound requirement: the
+// `operator()` of a constexpr object of a namespace, a template with a deduced return type.
+template <class T, class U> constexpr bool same = false;
+template <class T> constexpr bool same<T, T> = true;
+template <class T, class U> concept Same = same<T, U>;
+
+struct Begin { template <class R> auto operator()(R& r) const { return r.begin(); } };
+struct BeginPointer { template <class R> int* operator()(R& r) const { return r.begin(); } };
+struct BeginAsIs { template <class R> decltype(auto) operator()(R& r) const { return r.begin(); } };
+struct Size { constexpr unsigned operator()(auto& r) const { return r.size(); } };
+namespace n {
+inline constexpr Begin begin{};
+inline constexpr BeginPointer begin_pointer{};
+inline constexpr BeginAsIs begin_as_is{};
+inline constexpr Size size{};
+}
+
+template <class A> int one(A&& a);
+template <class A> A itself(A a);
+template <class T> T& lvalue();
+
+template <class R> concept Deduced = requires(R& r) { { one(n::begin(r)) } -> Same<int>; };
+template <class R> concept Written = requires(R& r) { { one(n::begin_pointer(r)) } -> Same<int>; };
+template <class R> concept AsIs = requires(R& r) { { itself(n::begin_as_is(r)) } -> Same<int*>; };
+template <class R> concept OfATemporary = requires(R& r) { { itself(Begin()(r)) } -> Same<int*>; };
+template <class R> concept Element = requires(R& r) { { itself(*n::begin(r)) } -> Same<int>; };
+template <class R> concept Sized = requires(R& r) { { itself(n::size(r)) } -> Same<unsigned>; };
+template <class R> concept InDecltype = Same<decltype(itself(n::begin(lvalue<R>()))), int*>;
+template <class R> concept Wrong = requires(R& r) { { itself(n::begin(r)) } -> Same<int>; };
+
+struct Row { int data[3]; int* begin() { return data; } unsigned size() const { return 3; } };
+struct Chars { char* begin() { return nullptr; } };
+
+template <class R> int pick(R&) { return 1; }
+template <class R> requires Element<R> int pick(R& r) { return *n::begin(r) + static_cast<int>(n::size(r)); }
+
+int main() {
+    if (!Deduced<Row> || !Written<Row> || !AsIs<Row> || !OfATemporary<Row>) return 50;
+    if (!Element<Row> || !Sized<Row> || !InDecltype<Row> || Wrong<Row>) return 51;
+    if (!Deduced<Chars> || AsIs<Chars> || OfATemporary<Chars> || Element<Chars> || InDecltype<Chars>) return 52;
+    Row r{{7, 8, 9}};
+    Chars c;
+    if (pick(r) != 10 || pick(c) != 1) return 53;
+    return 42;
+}

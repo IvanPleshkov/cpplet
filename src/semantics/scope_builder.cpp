@@ -3592,6 +3592,24 @@ unsigned alias_linkage_cv(SymbolTable& st, const Scope* from, const Node& name,
     return ast_helpers::linkage_cv_bits(target, &next);
 }
 
+// `decltype(S::pair) S::pair = {3, 4};`, the one way to name an unnamed type there: the specifier denotes the type that
+// was declared before ([dcl.type.decltype]/1.3). Written in its place, or typing `S::pair` asks for the type of `S::pair`.
+void write_type_declared_before(SymbolTable& st, const Declaration& declared, const Node& definition) {
+    const Node* const before = declared.ast_node;
+    if (definition.children.size() < 2 || !definition.children[0] || !definition.children[1] || !before
+        || before->kind != NodeKind::VarDecl || before->children.empty() || !before->children[0]) return;
+    Node* slot = const_cast<Node*>(definition.children[0].get());
+    while (slot->kind == NodeKind::QualifiedType && !slot->children.empty() && slot->children[0]) slot = slot->children[0].get();
+    if (slot->kind != NodeKind::DecltypeExpr || slot->children.size() != 1 || !slot->children[0]) return;
+    std::string asked, name;
+    append_node_shape(*slot->children[0], asked);
+    append_node_shape(*definition.children[1], name);
+    if (asked != name) return;
+    NodePtr type = deep_copy(*before->children[0]);
+    *slot = std::move(*type);
+    if (declared.owning_scope) st.bind_node_scope(slot, st.make_scope(ScopeKind::Block, declared.owning_scope, slot));
+}
+
 // VarDecl children = (Type, Name) or (Type, Name, Init).
 //
 // Out-of-line static-member definition path: when `Name` is a
@@ -3655,6 +3673,7 @@ void register_var_decl(SymbolTable& st, const Node& vd, Scope* parent,
         // bare definition made `S::k * 10` read 0.
         if (ast_helpers::static_member_def_supersedes(in_class->ast_node,
                                                       vd)) {
+            write_type_declared_before(st, *in_class, vd);
             in_class->ast_node = &vd;
         }
         // Hoist the DEFINITION's own `inline` / `constexpr`
@@ -3878,6 +3897,7 @@ void register_var_decl(SymbolTable& st, const Node& vd, Scope* parent,
                 // #2612 — declared at the `extern`: keep its position.
                 if (!prev->first_decl_order && prev->ast_node)
                     prev->first_decl_order = prev->ast_node->tu_order;
+                write_type_declared_before(st, *prev, vd);
                 // #2868 — `decltype(hv) hv = 42;` after `extern int hv;`:
                 // the definition's type is spelled through the entity's
                 // own name, which denotes the type the `extern` declared

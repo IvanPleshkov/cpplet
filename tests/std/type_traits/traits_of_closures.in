@@ -1,0 +1,70 @@
+// The traits of a closure: its pointer to function converts to `bool`, but not in braces or for a closure with captures.
+// Each row has a bit for each closure of main.
+#include <type_traits>
+struct A { int v; }; struct Bo { Bo(bool); }; struct Pt { Pt(int (*)(int)); }; struct Ex { explicit Ex(int (*)(int)); }; enum E { };
+int g = 0; using F = int (*)(int); using Fn = int(int);
+int row = 0, wrong = 0;
+void expect(bool is, bool asked) { ++row; if (is != asked && !wrong) wrong = row; }
+template <int Bit, class L> void ask(L l) {
+    (void)l; using CL = const L; using VL = volatile L; row = 0;
+#define ROW(mask, ...) expect(mask & Bit, __VA_ARGS__);
+    ROW(39, std::is_convertible_v<L, bool>)
+    ROW(39, std::is_convertible_v<L, const bool&>)
+    ROW(39, std::is_convertible_v<L, bool&&>)
+    ROW(0, std::is_convertible_v<L, bool&>)
+    ROW(45, std::is_convertible_v<L, F>)
+    ROW(45, std::is_convertible_v<L, const F&>)
+    ROW(45, std::is_convertible_v<L, F&&>)
+    ROW(0, std::is_convertible_v<L, F&>)
+    ROW(0, std::is_convertible_v<L, Fn&>)
+    ROW(0, std::is_convertible_v<L, Fn&&>)
+    ROW(0, std::is_convertible_v<L, void*>)
+    ROW(0, std::is_convertible_v<L, int>)
+    ROW(0, std::is_convertible_v<L, E>)
+    ROW(0, std::is_convertible_v<L, decltype(nullptr)>)
+    ROW(0, std::is_convertible_v<L, Bo>)
+    ROW(0, std::is_convertible_v<L, Pt>)
+    ROW(0, std::is_convertible_v<L, Ex>)
+    ROW(39, std::is_convertible_v<CL, bool>)
+    ROW(45, std::is_convertible_v<CL&, F>)
+    ROW(0, std::is_convertible_v<VL, F>)
+    ROW(0, std::is_convertible_v<VL, bool>)
+    ROW(39, std::is_constructible_v<bool, L>)
+    ROW(39, std::is_constructible_v<const bool, L&>)
+    ROW(45, std::is_constructible_v<F, L>)
+    ROW(45, std::is_constructible_v<F, L&>)
+    ROW(39, std::is_constructible_v<Bo, L>)
+    ROW(45, std::is_constructible_v<Pt, L>)
+    ROW(45, std::is_constructible_v<Ex, L>)
+    ROW(0, std::is_constructible_v<void*, L>)
+    ROW(0, std::is_constructible_v<int, L>)
+    ROW(39, std::is_assignable_v<bool&, L>)
+    ROW(45, std::is_assignable_v<F&, L>)
+    ROW(0, std::is_assignable_v<int&, L>)
+    ROW(0, std::is_assignable_v<Pt&, L>)
+    ROW(0, std::is_assignable_v<Bo&, L>)
+    ROW(45, std::is_nothrow_convertible_v<L, F>)
+    ROW(45, std::is_nothrow_constructible_v<F, L>)
+    ROW(39, std::is_nothrow_constructible_v<bool, L>)
+    ROW(45, std::is_nothrow_assignable_v<F&, L>)
+    ROW(32, std::is_convertible_v<L, int (*)(int) noexcept>)
+    ROW(8, std::is_convertible_v<L, int (*)(long)>)
+    ROW(0, std::is_convertible_v<L, long (*)(int)>)
+    ROW(47, std::is_default_constructible_v<L>)
+    ROW(47, std::is_assignable_v<L&, L>)
+}
+int main() {
+    ask<1>([](int) { return 1; });
+    if (wrong) return 50;
+    ask<2>([](A) { return 1; });
+    if (wrong) return 51;
+    ask<4>([](int x) { return x + g; });
+    if (wrong) return 52;
+    ask<8>([](auto) { return 1; });
+    if (wrong) return 53;
+    ask<16>([y = 1](int) { return y; });
+    if (wrong) return 54;
+    ask<32>([](int) noexcept { return 1; });
+    if (wrong) return 55;
+    return 42;
+}

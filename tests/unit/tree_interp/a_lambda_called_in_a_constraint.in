@@ -1,0 +1,36 @@
+// #3449: a lambda that a constraint calls takes the arguments or it does not. `[]<class R>(X<R>) { }(t)` is the usual way to
+// ask whether `t` is an `X`; the call was taken for valid whatever `t` was, and as an atom it had no value.
+template <class T> struct Id { }; template <class R, class P> struct Du { };
+struct No { };
+template <class T> concept Matches = requires { []<class R, class P>(Id<Du<R, P>>) { }(Id<T>{}); };
+template <class T> concept Takes = requires(T t) { []<class R, class P>(Du<R, P>) { }(t); };
+template <class T> concept Two = requires(T t, Id<T> i) { []<class U>(U, Id<U*>) { }(t, i); };
+template <class T> concept Plain = requires(T t) { [](Du<int, char>) { }(t); };
+template <class T> concept Nested = requires { requires []<class R, class P>(Id<Du<R, P>>) { return sizeof(R) == 4; }(Id<T>{}); };
+template <class T> concept Atom = []<class R, class P>(Id<Du<R, P>>) { return sizeof(R) == 4; }(Id<T>{});
+template <class T> concept NotOne = !requires { []<class R, class P>(Id<Du<R, P>>) { }(Id<T>{}); };
+template <class T> concept Plus = requires(T t) { [](auto x) -> decltype(x + 1) { return x + 1; }(t); };
+template <class T> concept PlusOwn = requires(T t) { []<class U>(U x) -> decltype(U() + 1) { return x + 1; }(t); };
+template <class T> concept PlusAsked = requires(T t) { []<class U>(U x) requires requires { x + 1; } { return x + 1; }(t); };
+template <class T> int f() { if constexpr (Matches<T>) return 1; else return 2; }
+template <class T> requires Atom<T> int g(T) { return 1; } template <class T> int g(T) { return 2; }
+template <class T> requires Takes<T> struct Holds { static constexpr int v = 1; };
+template <class T> concept Held = requires { Holds<T>::v; };
+#define ASK(n, C, a, b, c) if (C<Du<int, char>> != a) return n; if (C<No> != b) return n + 1; if (C<int> != c) return n + 2;
+int main() {
+    ASK(50, Matches, true, false, false)
+    ASK(53, Takes, true, false, false)
+    ASK(56, Two, false, false, false)
+    ASK(59, Plain, true, false, false)
+    ASK(62, Nested, true, false, false)
+    ASK(65, Atom, true, false, false)
+    ASK(68, NotOne, false, true, true)
+    ASK(71, Plus, false, false, true)
+    ASK(74, PlusOwn, false, false, true)
+    ASK(77, PlusAsked, false, false, true)
+    ASK(80, Held, true, false, false)
+    if (Atom<Du<char, int>> || !Atom<Du<unsigned, int>>) return 83;
+    if (f<Du<int, char>>() != 1 || f<No>() != 2 || f<int>() != 2) return 84;
+    if (g(Du<int, char>()) != 1 || g(Du<char, int>()) != 2 || g(No()) != 2) return 85;
+    return 42;
+}

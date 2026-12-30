@@ -1,0 +1,26 @@
+// `requires (void (*f)(B), A a) { f(a); }` where only a constructor template with `explicit(c)` makes a `B` from an `A`:
+// `c` has a value for these arguments, so the constructor is not explicit for every `A` (#3478).
+struct other { int n; };
+template <class A, class B> constexpr bool implicitly = requires (void (*f)(B), A a) { f(a); };
+template <class B> void sink(B);
+template <class A, class B> constexpr bool passes = requires (A a) { sink<B>(a); };
+template <class M> constexpr bool big = sizeof(M) > 4;
+struct s1 { template <class M> explicit(false) s1(const M&) {} };
+struct s2 { template <class M> explicit(sizeof(M) > 4) s2(const M&) {} };
+struct s3 { template <class M> explicit(big<M>) s3(const M&) {} };
+struct s4 { template <class M> explicit(!big<M>) s4(const M&) {} };
+struct s5 { explicit(false) s5(int) {} };
+struct s6 { template <class M> explicit(true) s6(const M&) {} };
+template <class T> struct s7 { template <class M> explicit(big<T> || big<M>) s7(const M&) {} };
+
+int main() {
+    if (!implicitly<int, s1> || !passes<int, s1>) return 50;
+    if (!implicitly<int, s2> || !passes<int, s2> || implicitly<long long, s2>) return 51;
+    if (!implicitly<int, s3> || !passes<int, s3> || implicitly<long long, s3> || passes<long long, s3>) return 52;
+    if (implicitly<int, s4> || !implicitly<long long, s4> || !passes<long long, s4>) return 53;
+    if (!implicitly<int, s5> || implicitly<int, s6>) return 54;
+    if (!implicitly<other, s7<int>> || !implicitly<const other&, s7<int>> || !implicitly<other, const s7<int>&>) return 55;
+    if (!implicitly<other, s7<int>&&> || implicitly<other, s7<int>&>) return 56;
+    if (implicitly<other, s7<long long>> || implicitly<long long, s7<int>>) return 57;
+    return 42;
+}

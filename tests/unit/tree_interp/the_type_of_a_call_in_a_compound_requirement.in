@@ -1,0 +1,45 @@
+// #3449: `{ call(f, x...) } -> C;` asks for the type of the call. It was not known where the return type names a pack of
+// function parameters, `-> decltype(f(x...))`, where the function has none of its own yet (`auto`, and its name is qualified),
+// and where it is only declared; the requirement counted as satisfied.
+template <class T, class U> constexpr bool same = false;
+template <class T> constexpr bool same<T, T> = true;
+template <class T, class U> concept Same = same<T, U>;
+struct Fn { int operator()(int); int operator()(int, int); int operator()(); };
+struct No { long operator()(int); long operator()(int, int); long operator()(); };
+template <class... X> struct Tu { };
+template <class F, class... X> auto call(F f, X... x) -> decltype(f(x...)) { return f(x...); }
+template <class F, class... X> auto pass(F&& f, X&&... x) -> decltype(static_cast<F&&>(f)(static_cast<X&&>(x)...)) { return f(x...); }
+template <class F, class... X> auto lent(F f, const X&... x) -> decltype(f(x...)) { return f(x...); }
+template <class... X> auto sum(X... x) -> decltype((x + ...)) { return (x + ...); }
+template <class F, class... X> auto operator>>(F f, Tu<X...>) -> decltype(f(X()...)) { return f(X()...); }
+namespace n {
+template <class F, class... X> decltype(auto) placed(F&& f, X&&... x) { return f(x...); }
+template <class F> struct Run { static constexpr decltype(auto) run(F& f) { return f(1); } };
+template <class F> constexpr auto deep(F& f) { return Run<F>::run(f); }
+}
+template <class F, class... X> auto declared(F f, X... x) -> decltype(f(x...));
+template <class F> auto declared_one(F f, int t) -> decltype(f(t));
+struct M {
+    template <class F, class... X> auto call(F f, X... x) -> decltype(f(x...)) { return f(x...); }
+    template <class F, class... X> static auto fixed(F f, X... x) -> decltype(f(x...)) { return f(x...); }
+};
+#define ASK(N, E) template <class F> concept N = requires(F f) { { E } -> Same<int>; };
+ASK(A1, call(f)) ASK(A2, call(f, 1)) ASK(A3, call(f, 1, 2)) ASK(A4, pass(f, 1)) ASK(A5, lent(f, 1, 2))
+ASK(B1, n::placed(f, 1)) ASK(B2, n::deep(f)) ASK(B3, declared(f, 1)) ASK(B4, declared_one(f, 1)) ASK(B5, f >> Tu<int>())
+ASK(C1, M().call(f, 1)) ASK(C2, M::fixed(f, 1))
+template <class T> concept Sums = requires(T t) { { sum(t, t) } -> Same<int>; };
+template <class F> requires A2<F> int use(F) { return 1; }
+template <class F> int use(F) { return 2; }
+template <A3 F> struct Holds { static constexpr int v = 1; };
+template <class F> concept Held = requires { Holds<F>::v; };
+int main() {
+    if (!A1<Fn> || !A2<Fn> || !A3<Fn> || !A4<Fn> || !A5<Fn>) return 50;
+    if (A1<No> || A2<No> || A3<No> || A4<No> || A5<No>) return 51;
+    if (!B1<Fn> || !B2<Fn> || !B3<Fn> || !B4<Fn> || !B5<Fn>) return 52;
+    if (B1<No> || B2<No> || B3<No> || B4<No> || B5<No>) return 53;
+    if (!C1<Fn> || !C2<Fn> || C1<No> || C2<No>) return 54;
+    if (!Sums<int> || !Sums<char> || Sums<long>) return 55;
+    if (use(Fn()) != 1 || use(No()) != 2 || use([](int) { return 1; }) != 1 || use([](int) { return 1L; }) != 2) return 56;
+    if (!Held<Fn> || Held<No>) return 57;
+    return 42;
+}

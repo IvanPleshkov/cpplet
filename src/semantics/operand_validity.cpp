@@ -31,9 +31,9 @@ namespace {
 
 enum class Kind {
     Unknown, None, Void, Arithmetic, Enum, Null, Pointer, Member, Class, Array, Function,
-    // What the conversion function templates `operator U()` and `operator U*()` give an operation:
-    // what it asks for.
-    Any, AnyPointer
+    // What the conversion function templates `operator U()` and `operator U*()`, and the one of a
+    // generic closure, give an operation: what it asks for.
+    Any, AnyPointer, AnyFunctionPointer
 };
 
 // A type, its aliases followed and its references collapsed ([dcl.ref]/6).
@@ -1513,7 +1513,9 @@ private:
     }
 
     enum class Use { Dereference, Plus, Minus, Complement, Step, Condition, Not };
-    static bool made_to_ask(const TypeView& t) { return t.kind == Kind::Any || t.kind == Kind::AnyPointer; }
+    static bool made_to_ask(const TypeView& t) {
+        return t.kind == Kind::Any || t.kind == Kind::AnyPointer || t.kind == Kind::AnyFunctionPointer;
+    }
 
     // Does the built-in operation take an operand of the type `t`, which is no class?
     bool takes(const TypeView& t, Use use) {
@@ -1595,9 +1597,21 @@ private:
             todo.pop_back();
             if (std::find(seen.begin(), seen.end(), c) != seen.end()) continue;
             if (!c || !c->introduced_scope || c->is_template || seen.size() >= 64
-                || class_has_unfolded_operator_member(c)
-                || (c->ast_node && is_closure_class_decl(*c->ast_node))) return false;
+                || class_has_unfolded_operator_member(c)) return false;
             seen.push_back(c);
+            if (c->ast_node && is_closure_class_decl(*c->ast_node)) {   // [expr.prim.lambda.closure]/8
+                if (c != t.named) return false;
+                if (c->ast_node->lambda_pointer_conversion != LambdaPointerConversion::Available || t.is_volatile) continue;
+                if (!converts_to_function_pointer(*c)) {
+                    out.emplace_back().kind = Kind::AnyFunctionPointer;
+                    continue;
+                }
+                NodePtr function = closure_pointer_type(*t.core, *t.core, st_, scope_, registry_);
+                if (!function || tree_has_dependent_name_ref(*function) || type_contains_auto_anchor(*function)) return false;
+                kept_.push_back(std::move(function));
+                out.push_back(view(*kept_.back()));
+                continue;
+            }
             for (const auto& [name, decls] : c->introduced_scope->by_name) {
                 if (name.substr(0, 9) != "operator " || name.substr(9, 3) == "new"
                     || name.substr(9, 6) == "delete") continue;
@@ -1746,7 +1760,9 @@ private:
         const TypeView& made = made_to_ask(l) ? l : r;
         const TypeView& other = made_to_ask(l) ? r : l;
         const bool any = made.kind == Kind::Any;
-        const bool pointer = other.kind == Kind::Pointer || other.kind == Kind::Array;
+        if (made.kind == Kind::AnyFunctionPointer && op == P::Spaceship) return true;   // no order of functions
+        const bool pointer = made.kind == Kind::AnyFunctionPointer ? target_of(other).kind == Kind::Function
+            : other.kind == Kind::Pointer || other.kind == Kind::Array;
         switch (op) {
         case P::Plus: return !any || !steps(other);
         case P::Minus: return !steps(other) || (any && made_to_ask(r));   // `p - n` or `p - q`
@@ -2434,6 +2450,8 @@ private:
         }
         // One is converted to the type of the other, if either is a class; not each to that of the other (/4).
         const auto converts = [&](const Operand& from, const TypeView& to) -> std::optional<bool> {
+            if (to.boolean && from.view.kind == Kind::Class && from.view.named->ast_node
+                && is_closure_class_decl(*from.view.named->ast_node)) return converts_to_function_pointer(*from.view.named);
             return to.kind == Kind::Array ? std::optional<bool>(false)
                 : initialises(*to.core, view(*to.core), from, /*copy=*/true);
         };
@@ -2449,8 +2467,9 @@ private:
             return true;
         // A conversion function template is asked for the type of the other operand, or for one that
         // a conversion function of the other makes ([over.built]/27).
-        const auto made = [](const TypeView& x, const TypeView& y) {
-            const bool pointer = y.kind == Kind::Pointer || y.kind == Kind::Array || y.kind == Kind::Function;
+        const auto made = [&](const TypeView& x, const TypeView& y) {
+            const bool pointer = x.kind == Kind::AnyFunctionPointer ? target_of(y).kind == Kind::Function
+                : y.kind == Kind::Pointer || y.kind == Kind::Array || y.kind == Kind::Function;
             return made_to_ask(x) && !made_to_ask(y)
                 && (x.kind == Kind::Any ? y.kind != Kind::Arithmetic : pointer);
         };
@@ -2459,8 +2478,9 @@ private:
                 if ((number(x) && number(y)) || made(x, y) || made(y, x)
                     || (x.kind == Kind::Enum && y.kind == Kind::Enum && same_named(x, y))
                     || (x.kind == Kind::Array && y.kind == Kind::Array && similar(x, y) != false)
-                    || (number(x) ? a.zero && !number(y) && y.kind != Kind::Enum
-                                  : number(y) ? b.zero && x.kind != Kind::Enum : !no_composite(x, y))) return false;
+                    || (number(x) ? a.zero && !number(y) && y.kind != Kind::Enum && y.kind != Kind::AnyFunctionPointer
+                                  : number(y) ? b.zero && x.kind != Kind::Enum && x.kind != Kind::AnyFunctionPointer
+                                              : !no_composite(x, y))) return false;
         return !class_operand || (converts(a, r) == false && converts(b, l) == false
                                   && bound_by_function(a, b) == false && bound_by_function(b, a) == false);
     }

@@ -1590,6 +1590,9 @@ bool list_element_narrows(const Node& arg, const Node& source,
         || tree_has_dependent_name_ref(target)) return false;
     const Node* from = list_type_core(&source, st, scope, registry);
     const Node* to = list_type_core(&target, st, target_scope, registry);
+    // A closure becomes `bool` through its pointer to function (/7.5).
+    if (from && to && to->kind == NodeKind::BuiltinType && to->keyword_id == KeywordId::Bool
+        && verdict_is_closure_class(class_decl_for_type(*from, st, scope, registry))) return true;
     Node number;
     const Declaration* const enumeration = from && to && to->kind == NodeKind::BuiltinType
         ? enum_decl_of_type_node(from, true, st, scope) : nullptr;
@@ -1960,6 +1963,8 @@ ListConversion list_conversion(const Node& list, const Node& target,
             if (pointee && pointee->kind == NodeKind::FunctionType) {
                 NodePtr fp = closure_pointer_type(*a, arg, st, scope, registry);
                 if (!fp) fp = closure_function_pointer(*a, *sc, *p, st, ps);
+                if (!fp && sc->ast_node->lambda_pointer_conversion == LambdaPointerConversion::Unavailable)
+                    return ListConversion{};   // it has captures
                 if (!fp) return unknown;
                 ListConversion converted;
                 if (conversion_rank(*fp, *p, st, scope, ps, false, refbind::Category::PRValue) != kRankIncompat)

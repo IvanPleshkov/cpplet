@@ -708,8 +708,9 @@ NodePtr call_expr_return_type(const Node& call,
             // w118 (#2136) — a unique function TEMPLATE's declared
             // return type still names its parameters (`T h(T)` for
             // `h(1L)` answered the bare `T`); that is no answer. The
-            // ranker below deduces and substitutes it.
-            if (!template_param_named_in(*rt)) return deep_copy(*rt);
+            // ranker below deduces and substitutes it, and finds the
+            // specialization that says what `auto` stands for.
+            if (!template_param_named_in(*rt) && !type_contains_auto_anchor(*rt)) return deep_copy(*rt);
         }
     }
     // Ranking needs the arguments and a scope to look the set up in.

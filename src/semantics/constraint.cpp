@@ -2638,9 +2638,13 @@ ConstraintResult eval_requires_expr(const Node& re,
     well_formed = [&](const Node& e) -> bool {
         // The body of a lambda is no part of the expression ([temp.deduct.general]/9), its declaration is; a parameter
         // `auto& s` has no type before the call.
-        if (e.kind == NodeKind::LambdaExpr)
-            return std::all_of(e.children.begin(), e.children.end(), [&](const NodePtr& c) {
+        if (e.kind == NodeKind::LambdaExpr) {
+            const bool undecided = req_undecided;
+            const bool formed = std::all_of(e.children.begin(), e.children.end(), [&](const NodePtr& c) {
                 return !c || c->kind == NodeKind::Block || well_formed(*c); });
+            if (semantics::is_generic_lambda(e)) req_undecided = undecided;   // what depends on its own parameters is asked at the call
+            return formed;
+        }
         // `T1<V>{}`, `T1<V>::f()` where the constraints of `T1` refuse `V`.
         if (e.kind == NodeKind::TemplateId && class_constraints_fail(e, st, eval_scope)) return false;
         // `t.~T()` calls the destructor of a class, and none for a scalar ([expr.prim.id.dtor]).
@@ -3540,7 +3544,13 @@ ConstraintResult eval_requires_expr(const Node& re,
                             || key.size() < null.size()
                             || key.substr(key.size() - null.size()) != null);
                 };
+                // (The class of a closure does not declare its one.)
+                const auto closure_converts = [](const Scope& cs) {
+                    return cs.owning_decl && cs.owning_decl->ast_node
+                        && cs.owning_decl->ast_node->lambda_pointer_conversion == LambdaPointerConversion::Available;
+                };
                 auto has_conversion_function = [&](const Scope& cs) {
+                    if (closure_converts(cs)) return true;
                     for (const auto& kv : cs.by_name) {
                         if (converts_to_operand(kv.first) && !kv.second.empty()) return true;
                     }
@@ -3554,6 +3564,7 @@ ConstraintResult eval_requires_expr(const Node& re,
                 // `explicit operator bool()` gives `c <=> c` / `c < c` no
                 // built-in reading. One not stamped `explicit` counts.
                 auto has_implicit_conversion_function = [&](const Scope& cs) {
+                    if (closure_converts(cs)) return true;
                     for (const auto& kv : cs.by_name) {
                         if (!converts_to_operand(kv.first)) continue;
                         for (const Declaration* d : kv.second) {
