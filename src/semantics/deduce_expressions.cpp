@@ -1986,6 +1986,15 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                     if (!operand) return nullptr;
                     return decay_auto_inference(std::move(operand));
                 }
+                // `typename rest::template front_t<H>{}` with the arguments put in: nothing has bound
+                // the template of the member type.
+                if (callee_n.kind == NodeKind::TemplateId && !callee_n.children.empty() && callee_n.children[0]
+                    && callee_n.children[0]->kind == NodeKind::QualifiedName
+                    && !callee_n.children[0]->resolved_decl
+                    && (args.kind == NodeKind::InitList || args.kind == NodeKind::ArgList)) {
+                    if (NodePtr named = member_alias_template_of_class_template(callee_n, st)
+                            ? try_reduce_alias_template_id(callee_n, st) : type_of_member_name(callee_n, st, scope)) return named;
+                }
                 if (callee_is_type
                     && (args.kind == NodeKind::InitList
                         || args.kind == NodeKind::ArgList)) {

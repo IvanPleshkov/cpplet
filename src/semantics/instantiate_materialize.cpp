@@ -854,7 +854,8 @@ bool holds_member_type_of_class_to_be_made(const Node& n, SymbolTable& st, int d
     }
     if (n.kind == NodeKind::QualifiedName && n.children.size() > 1 && !n.resolved_decl && !n.children.back()->resolved_decl
         && n.children.back()->kind == NodeKind::NameRef
-        && std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return c && c->kind == NodeKind::TemplateId; })
+        && std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) {
+               return c && (c->kind == NodeKind::TemplateId || c->kind == NodeKind::DecltypeExpr); })
         && args_are_concrete(n) && !instantiate_internal::names_member_class(n)) {
         if (const NodePtr type = instantiate_internal::try_reduce_qname_member(n, st))
             return holds_member_type_of_class_to_be_made(*type, st, depth + 1);
@@ -1365,10 +1366,14 @@ Instance* materialize_one(const Node& template_decl,
     const auto rests_on_a_call = [&] {
         if (undecided_alias_pick_count() == read_on_a_guess) return false;
         const auto hangs = [&](const Node* arg) { return arg && semantics::type_hangs_on_a_call(*arg, st); };
-        return std::any_of(mapping.begin(), mapping.end(), [&](const auto& bound) { return hangs(bound.second); })
-            || std::any_of(pack_mapping.begin(), pack_mapping.end(), [&](const auto& bound) {
+        if (std::none_of(mapping.begin(), mapping.end(), [&](const auto& bound) { return hangs(bound.second); })
+            && std::none_of(pack_mapping.begin(), pack_mapping.end(), [&](const auto& bound) {
                    return std::any_of(bound.second.begin(), bound.second.end(), hangs);
-               });
+               })) return false;
+        // The body of an instance is scanned once: its request is kept until the call has the value.
+        if (spec_pick_wait) *spec_pick_wait = true;
+        else if (argument_wait) argument_wait->not_known = true;
+        return true;
     };
     if (!spell_canonical(template_decl, mapping, st, pack_mapping, canonical,
                           &noid)) {

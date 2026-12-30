@@ -1266,6 +1266,34 @@ static bool names_the_class(const Node& type, std::string_view name) {
              : qualified && with_arguments;
 }
 
+namespace {
+
+// `step` is what a member of a class stands for, `typename F<L<T...>, std::conditional_t<C, typename A::template push<H>,
+// A>>::type`: the next class gets the list that its argument names. As written, `A` stands in it twice, and the text
+// doubles with each element: false for a long one with a `C` that has no value yet.
+bool read_arguments_of_step(Node& step, SymbolTable& st) {
+    const long guesses = g_undecided_alias_picks;
+    const auto read = [&](Node& id) {
+        if (id.kind != NodeKind::TemplateId || id.children.size() != 2 || !id.children[1] || !args_are_concrete(id)) return;
+        for (NodePtr& a : id.children[1]->children) {
+            if (!a || (a->kind != NodeKind::TemplateId && a->kind != NodeKind::QualifiedName)) continue;
+            Node one;
+            one.kind = NodeKind::TemplateArgList;
+            one.children.push_back(std::move(a));
+            reduce_template_args_of(one, st);
+            a = std::move(one.children[0]);
+        }
+    };
+    read(step);
+    if (step.kind == NodeKind::QualifiedName)
+        for (auto& c : step.children)
+            if (c) read(*c);
+    int nodes = kMaxNodesOfUndecidedType;
+    return g_undecided_alias_picks == guesses || !has_more_nodes_than(step, nodes);
+}
+
+}  // namespace
+
 // c6f1p — the MEMBER half of `Head::member`: find `leaf` among
 // `body_class`'s member aliases (or on a base, substituted), substitute
 // its target with the head's `mapping`, chase a bare member-alias chain
@@ -1373,6 +1401,7 @@ NodePtr reduce_member_in_class_body(const Node& qname, const Node& leaf,
                 found = std::move(bs.tree);
                 continue;
             }
+            if (!read_arguments_of_step(*bs.tree, st)) return nullptr;
             auto qn = std::make_unique<Node>();
             qn->kind = NodeKind::QualifiedName;
             qn->start_loc = qname.start_loc;
@@ -1438,6 +1467,7 @@ NodePtr reduce_member_in_class_body(const Node& qname, const Node& leaf,
     // Recursive reduction on the result — the alias target might
     // itself be a `typename TID::member` shape (alias-chain).
     reduce_typename_member_aliases(*sr.tree, st);
+    if (!read_arguments_of_step(*sr.tree, st)) return nullptr;
     if (NodePtr again = try_reduce_qname_member(*sr.tree, st)) {
         return again;
     }

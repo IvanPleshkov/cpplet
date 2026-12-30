@@ -1470,7 +1470,16 @@ bool name_the_owner(Node& path, SymbolTable& st) {
             member = qualified_member_type_decl(*first, st, nullptr);
         }
         const bool made = member != nullptr;
-        if (!made) {
+        const long guesses = undecided_alias_pick_count();
+        // No instance yet: `M<List<int>>::rest` is read in the text of `M`, where that decides.
+        NodePtr read;
+        if (!made && args_are_concrete(*first)) {
+            const UndecidedAliasPicksApart apart;
+            read = try_reduce_qname_member(*first, st);
+            if (undecided_alias_pick_count() != guesses || !read || read->kind != NodeKind::TemplateId || !tree_is_fully_reduced(*read, &st))
+                read = nullptr;
+        }
+        if (!made && !read) {
             const Declaration* const primary = class_template_primary(*path.children[0]->children[0]);
             const Scope* const members = primary ? class_scope_of(*primary) : nullptr;
             const auto* const named = members ? members->find_direct(path.children[1]->text) : nullptr;
@@ -1478,11 +1487,14 @@ bool name_the_owner(Node& path, SymbolTable& st) {
             // `template <class H, class... T> struct Un<List<H, T...>> { using rest = …; };`: a specialization has it.
             if (!member && primary && !st.specializations_of(primary).empty()) return false;
         }
-        if (!member || member->kind != DeclKind::Type || member->is_template || !member->ast_node
-            || !ast_helpers::alias_target_of(*member->ast_node)) return true;
-        if (made) reduce_inferred_alias_ids(first, st);
+        if (!read && (!member || member->kind != DeclKind::Type || member->is_template || !member->ast_node
+                      || !ast_helpers::alias_target_of(*member->ast_node))) return true;
+        const bool from_text = read != nullptr;
+        if (from_text) first = std::move(read);
+        else if (made) reduce_inferred_alias_ids(first, st);
+        if (undecided_alias_pick_count() != guesses) return false;   // a guess is no owner
         const Node* const type = ast_helpers::peel_cv(first.get());
-        if (!made || !type || type->kind != NodeKind::TemplateId || type->children.size() < 2
+        if ((!made && !from_text) || !type || type->kind != NodeKind::TemplateId || type->children.size() < 2
             || !args_are_concrete(*type->children[1])) return type && made && type->kind == NodeKind::NameRef;
         NodePtr owner = deep_copy(*type);
         path.children.erase(path.children.begin());

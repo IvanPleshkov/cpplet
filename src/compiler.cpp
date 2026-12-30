@@ -1989,8 +1989,13 @@ int Compiler::run_pipeline(Stage stop) {
     // Again for what hangs on the values of the wave before: `char a[g(sizeof(S))]` where `S` has a member `char m[g(7)]`.
     for (int wave = 0; any_folded && wave < max_resolve_rounds_; ++wave) {
         // A call that has its function only now, `f(Kind<S<g(4)>>::value)`, can make one with requests of its own.
-        for (int round = 0; round < max_resolve_rounds_; ++round) {
+        // And one with a value lets the class be made that waits for it, with the next call: `F<L<T...>, If_t<is_int<H> &&
+        // !A::template has<H>(), …>>` of a list goes one element further in each round.
+        int rounds_of_classes = 0;
+        for (int round = 0; round < max_resolve_rounds_ + rounds_of_classes && !diagnostics_.has_errors(); ++round) {
+            const std::size_t before_round = registry.entries().size();
             timed("instantiate_all#2", [&] { instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_); });
+            if (registry.entries().size() != before_round) ++rounds_of_classes;
             // `same<Is<f(4)>, Is<4>>` waited for the value of `f(4)`: its specialization is known now.
             timed("fold_variable_templates#2", [&] {
                 const ClassInstancesForLayout sizes(registry, diagnostics_);
@@ -2004,10 +2009,9 @@ int Compiler::run_pipeline(Stage stop) {
             timed("fold_intrinsics#2", [&] { semantics::fold_intrinsics(*root, st, input_path_, &registry, &diagnostics_, /*final_pass=*/true); });
             timed("evaluate_if_constexpr#2", [&] { semantics::evaluate_if_constexpr_with_instances(*root, registry, st, /*final_pass=*/true); });
             timed("resolve_auto_types#3", [&] { resolve_auto_types_with_instances(st, *root, registry); });
-            const std::size_t before_calls = registry.entries().size();
             timed("resolve_overloads#2", [&] { resolve_overloads(st, registry, diagnostics_, *root); });
             timed("resolve_auto_types#4", [&] { resolve_auto_types_with_instances(st, *root, registry); });
-            if (registry.entries().size() == before_calls) break;
+            if (registry.entries().size() == before_round) break;
         }
         timed("mark_superseded_pattern_closures#2", [&] { mark_superseded_pattern_closures(st, *root, registry); });
         // #2791 — the objects the instances of this second wave named

@@ -1,0 +1,23 @@
+// The condition of the filter has a value once the call in it can be made, and the next class of the chain only then:
+// one element in each round. The rounds ended before the list did, and the rest of it was left out.
+#include <type_traits>
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <class... T> struct L {
+    static constexpr int size = sizeof...(T);
+    template <class U> using push = L<T..., U>;
+    template <class U> static constexpr bool has() { return (same<T, U> || ...); }
+};
+template <int N> struct C { char c[N]; };
+
+template <class X, class A = L<>> struct F { using type = A; };
+template <class H, class... T, class A> struct F<L<H, T...>, A> {
+    using next = typename std::conditional<(std::is_integral_v<H> && !A::template has<H>()), typename A::template push<H>, A>::type;
+    using type = typename F<L<T...>, next>::type;
+};
+
+// More elements than the rounds a compilation has without one that makes a class.
+using Long = L<C<1>, C<2>, C<3>, C<4>, C<5>, C<6>, C<7>, C<8>, C<9>, C<10>, C<11>, C<12>, C<13>, C<14>, C<15>, C<16>, C<17>,
+               C<18>, C<19>, C<20>, C<21>, C<22>, C<23>, C<24>, C<25>, int, char>;
+
+int main() { return F<Long>::type::size == 2 && F<L<double, C<9>, char>>::type::size == 1 ? 42 : 50; }

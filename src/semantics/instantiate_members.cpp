@@ -410,6 +410,9 @@ void expand_member_alias_templates(NodePtr& n, SymbolTable& st, int depth = 0) {
     if (args_are_concrete(*n)) {
         if (NodePtr named = expand_member_alias_template(*n, st)) {
             n = std::move(named);
+            // `fr<H>` of `template <class X> using fr = typename rest::template front<X>::type;`
+            if (n->kind == NodeKind::QualifiedName)
+                if (NodePtr type = try_reduce_qname_member(*n, st)) n = std::move(type);
             expand_member_alias_templates(n, st, depth + 1);
             return;
         }
@@ -477,6 +480,8 @@ NodePtr member_of_made_class(const Node& qname, SymbolTable& st) {
     canonical::MemberExpansionGuard cycle_guard(qname);   // `using q = typename W<T>::q;` in `W<T>`
     if (cycle_guard.cycle()) return nullptr;
     NodePtr type = target->kind == NodeKind::QualifiedName ? try_reduce_qname_member(*target, st) : deep_copy(*target);
+    // `using type = Id_t<typename If_t<false, Id<rest>, typename rest::template front<H>>::type>;`
+    if (type && !tree_is_fully_reduced(*type)) reduce_inferred_alias_ids(type, st);
     // `Tr<int>::pointer`: the specialization that names a member may be chosen before it is known whether there is one.
     const bool named_only = type && type->kind == NodeKind::QualifiedName && holds_template_id(*type);
     return type && !named_only && tree_is_fully_reduced(*type, &st) ? std::move(type) : nullptr;
@@ -496,6 +501,15 @@ NodePtr read_qname_member(const Node& qname, SymbolTable& st) {
         if (NodePtr type = member_of_made_class(qname, st)) return type;
     if (guessed) note_undecided_alias_pick();
     expand_member_alias_templates(named, st);
+    // `Id_t<List<int>>` of `using type = Id_t<rest>;` is `List<int>`: a path goes on from the class, not from the alias.
+    if (named && named->kind == NodeKind::TemplateId && template_id_names_alias_template(*named) && args_are_concrete(*named))
+        if (NodePtr type = try_reduce_alias_template_id(*named, st)) named = std::move(type);
+    // `using type = decltype(typename rest::template front<H>{});`: likewise.
+    if (named && named->kind == NodeKind::DecltypeExpr) {
+        if (named->is_dependent && !decltype_dependent_through_variable(*named))
+            named->is_dependent = decltype_is_type_dependent(*named, &st);   // of the operand as it is read now
+        if (NodePtr type = try_reduce_decltype_arg(*named, st)) named = std::move(type);
+    }
     if (NodePtr collapsed = named ? collapsed_reference_argument(*named, st) : nullptr) return collapsed;
     return named;
 }
@@ -571,17 +585,23 @@ const Declaration* declaration_past_namespaces(const Node& qname, SymbolTable& s
     return named;
 }
 
+bool has_more_nodes_than(const Node& n, int& limit) {
+    if (--limit < 0) return true;
+    return std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && has_more_nodes_than(*c, limit); });
+}
+
 // See instantiate.h.
 NodePtr path_behind_alias(const Node& qname, SymbolTable& st) {
     const Node* first = &qname;
     while ((first->kind == NodeKind::QualifiedName || first->kind == NodeKind::TemplateId)
            && !first->children.empty() && first->children[0]) {
         if (first->kind == NodeKind::TemplateId && first->children[0]->kind == NodeKind::NameRef) {
-            // `Mk<1>::type::push` with `using type = Seq<0>;`.
-            NodePtr path = qname.kind == NodeKind::QualifiedName && qname.children.size() > 2
-                && qname.children[0].get() == first ? deep_copy(qname) : nullptr;
-            return path && instantiate_internal::name_the_owner(*path, st)
-                && path->children.size() < qname.children.size() ? std::move(path) : nullptr;
+            // `Mk<1>::type::push` with `using type = Seq<0>;`, or `(Mk<1>::type)::push`.
+            NodePtr path = qname.kind == NodeKind::QualifiedName ? deep_copy(qname) : nullptr;
+            if (path) ast_helpers::flatten_qualified_names(*path);
+            const std::size_t names = path ? path->children.size() : 0;
+            return names > 2 && path->children[0]->kind == NodeKind::TemplateId && instantiate_internal::name_the_owner(*path, st)
+                && path->children.size() < names ? std::move(path) : nullptr;
         }
         first = first->children[0].get();
     }
@@ -844,6 +864,11 @@ NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
     // spellings by one name.
     if (const NodePtr flat = with_flat_member_template_head(qname))
         if (NodePtr r = try_reduce_qname_member(*flat, st)) return r;
+    // `M<L>::rest::front<H>::type`, where `rest` is an alias in `M<L>`: the class that it names has `front`.
+    if (qname.children.size() > 2 && qname.children[0] && qname.children[0]->kind == NodeKind::TemplateId) {
+        const NodePtr path = deep_copy(qname);
+        if (name_the_owner(*path, st) && path->children.size() < qname.children.size()) return try_reduce_qname_member(*path, st);
+    }
     // C-5a (#1193) — the cycle cut, and the ONLY one this expansion
     // has (canonical_name.h `MemberExpansionGuard`). Both routes back
     // here close at this line: the tail recursion at the bottom of
@@ -1285,8 +1310,12 @@ NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
             || member_alias_template_of_class_template(*head_p, st))) {
         reduced_head = try_reduce_alias_template_id(*head_p, st);
         if (!reduced_head) return nullptr;
-        // #1945 — `typename iterator_t<R>::value_type`: the alias is a `decltype`.
-        if (reduced_head->kind == NodeKind::DecltypeExpr && nested_path.empty()
+        // #1945 — `typename iterator_t<R>::value_type`: the alias is a `decltype`. #3482 — `typename If_t<C, A,
+        // List<>::front<int>>::type`: a member template's id is read by the class in front of it.
+        const bool of_member_template = reduced_head->kind == NodeKind::TemplateId && !reduced_head->children.empty()
+            && reduced_head->children[0] && reduced_head->children[0]->kind == NodeKind::QualifiedName
+            && holds_template_id(*reduced_head->children[0]);
+        if ((reduced_head->kind == NodeKind::DecltypeExpr || of_member_template) && nested_path.empty()
             && args_are_concrete(*head_p)) {
             NodePtr joined = std::make_unique<Node>();
             joined->kind = NodeKind::QualifiedName;
@@ -1485,6 +1514,24 @@ NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
             values_of_calls.push_back(std::move(valued.children[0]));
             spec_requested[i] = values_of_calls.back().get();
             sm = select_specialization(st, *primary, spec_requested);
+        }
+        // `If<same<long, short>, A, B>::type`: a pass gives the variable template its value where a program names it,
+        // and nothing names what the text of a member alias says.
+        if (sm.undecided && head.children.size() >= 2) {
+            Node valued;
+            valued.kind = NodeKind::TemplateId;
+            valued.children.push_back(deep_copy(*head.children[0]));
+            valued.children.push_back(std::make_unique<Node>());
+            valued.children[1]->kind = NodeKind::TemplateArgList;
+            for (const Node* a : spec_requested) valued.children[1]->children.push_back(a ? deep_copy(*a) : nullptr);
+            if (semantics::evaluate_nttp_args_for_key_in(valued, st)) {
+                for (std::size_t i = 0; i < spec_requested.size(); ++i) {
+                    if (!spec_requested[i] || !binds_non_type_parameter(primary->template_decl_node, i)) continue;
+                    values_of_calls.push_back(std::move(valued.children[1]->children[i]));
+                    spec_requested[i] = values_of_calls.back().get();
+                }
+                sm = select_specialization(st, *primary, spec_requested);
+            }
         }
         // #2172 — no specialisation matched only because a non-type
         // argument is not a value yet (SpecMatch::undecided): the

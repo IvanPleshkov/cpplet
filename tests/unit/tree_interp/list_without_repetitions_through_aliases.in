@@ -1,0 +1,86 @@
+// A list without its repeated elements, where each step reads the list after it through a member alias. How that alias
+// is written and how the step is chosen makes no difference to the list.
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <bool B, class T, class F> struct If { using type = T; };
+template <class T, class F> struct If<false, T, F> { using type = F; };
+template <bool B, class T, class F> using If_t = typename If<B, T, F>::type;
+template <class T> struct Id { using type = T; };
+template <class T> using Id_t = typename Id<T>::type;
+template <class... T> struct List {
+    static constexpr int size = sizeof...(T);
+    template <class U> static constexpr bool has() { return (same<T, U> || ...); }
+    template <class U> static constexpr bool has_v = (same<T, U> || ...);
+    template <class U> struct front { using type = List<U, T...>; };
+    template <class U> using front_t = List<U, T...>;
+};
+template <class L, class X> struct Has { static constexpr bool value = false; };
+template <class... T, class X> struct Has<List<T...>, X> { static constexpr bool value = (same<T, X> || ...); };
+template <class A, class B> struct Same { static constexpr bool v = false; };
+template <class A> struct Same<A, A> { static constexpr bool v = true; };
+template <class... T> int length(List<T...>) { return sizeof...(T); }
+
+// The choice through an alias template: a call.
+template <class L> struct A;
+template <> struct A<List<>> { using type = List<>; };
+template <class H, class... T> struct A<List<H, T...>> {
+    using rest = typename A<List<T...>>::type;
+    using type = typename If_t<rest::template has<H>(), Id<rest>, typename rest::template front<H>>::type;
+};
+// The rest through an alias template: a variable template.
+template <class L> struct B;
+template <class L> using B_t = typename B<L>::type;
+template <> struct B<List<>> { using type = List<>; };
+template <class H, class... T> struct B<List<H, T...>> {
+    using rest = B_t<List<T...>>;
+    using type = typename If<rest::template has_v<H>, Id<rest>, typename rest::template front<H>>::type::type;
+};
+// Both, and an alias of an alias: a member of a class.
+template <class L> struct C;
+template <class L> using C_t = typename C<L>::type;
+template <> struct C<List<>> { using type = List<>; };
+template <class H, class... T> struct C<List<H, T...>> {
+    using all_after = C_t<List<T...>>;
+    using rest = all_after;
+    using type = Id_t<If_t<Has<rest, H>::value, rest, typename rest::template front_t<H>>>;
+};
+// Through the class and not its member.
+template <class L> struct D;
+template <> struct D<List<>> { using type = List<>; };
+template <class H, class... T> struct D<List<H, T...>> {
+    using tail = D<List<T...>>;
+    using rest = typename tail::type;
+    using type = typename If_t<Has<rest, H>::value, Id<rest>, Id<typename rest::template front_t<H>>>::type;
+};
+
+using Given = List<int, char, long, int, char>;
+using Wanted = List<long, int, char>;
+
+template <template <class> class S, class W> int in_a_template() {
+    using R = typename S<Given>::type;
+    R r;
+    typename S<Given>::type q;
+    if (length(r) != 3 || length(q) != 3) return 1;
+    if (decltype(r)::size != 3 || q.size != 3) return 2;
+    return Same<R, W>::v && Same<decltype(q), W>::v && same<R, W> ? 0 : 3;
+}
+
+int main() {
+    if (A<List<int, char, int>>::type::size != 2) return 50;
+    if (B<Given>::type::size != 3) return 51;
+    if (C<Given>::type::size != 3) return 52;
+    if (D<Given>::type::size != 3) return 53;
+    if (!Same<typename A<List<int, char, int>>::type, List<char, int>>::v) return 54;
+    if (!Same<B_t<Given>, Wanted>::v || !Same<typename B<Given>::type, Wanted>::v) return 55;
+    if (!Same<C_t<Given>, Wanted>::v || !Same<typename C<Given>::type, Wanted>::v) return 56;
+    if (!Same<typename D<Given>::type, Wanted>::v) return 57;
+    if (!same<typename A<List<int, char, int>>::type, List<char, int>> || !same<B_t<Given>, Wanted>) return 58;
+    if (int e = in_a_template<B, Wanted>()) return 64 + e;
+    if (int e = in_a_template<C, Wanted>()) return 68 + e;
+    if (int e = in_a_template<D, Wanted>()) return 72 + e;
+    B_t<List<int, char, long, short, char*, int*, int, char, bool>> many;
+    if (length(many) != 7 || decltype(many)::size != 7) return 80;
+    C_t<List<int, char, long, short, char*, int*, int, char, bool>> more;
+    if (!Same<decltype(more), decltype(many)>::v) return 81;
+    return 42;
+}

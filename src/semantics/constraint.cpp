@@ -4982,8 +4982,9 @@ bool calls_against_typename(const Node& e, const SubstitutionMap& mapping, const
 
 NodePtr type_of_member_name(const Node& name, SymbolTable& st, const Scope* scope) {
     NamedMember named;
-    return member_is_named(name, MemberWanted::Any, st, scope, nullptr, &named, /*request=*/false) == Named::Yes
-        ? type_named_by(named.type) : nullptr;
+    if (member_is_named(name, MemberWanted::Any, st, scope, nullptr, &named, /*request=*/false) != Named::Yes) return nullptr;
+    if (name.kind == NodeKind::TemplateId) return named.type ? type_of_member_template_id(name, *named.type, st) : nullptr;
+    return type_named_by(named.type);
 }
 
 MemberWanted wanted_by_parameter(const Node* param) {

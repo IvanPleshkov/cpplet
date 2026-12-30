@@ -1,0 +1,40 @@
+// `decltype(typename rest::template front_t<H>{})` in a class template, where `rest` is a member type of the class: the
+// type is the list with one more element in front, not a class that nobody made.
+template <class A, class B> struct Same { static constexpr bool v = false; };
+template <class A> struct Same<A, A> { static constexpr bool v = true; };
+template <class... T> struct List {
+    static constexpr int size = sizeof...(T);
+    template <class U> struct front { using type = List<U, T...>; };
+    template <class U> using front_t = List<U, T...>;
+};
+template <class L> struct Copy;
+template <class L> using Copy_t = typename Copy<L>::type;
+template <> struct Copy<List<>> { using type = List<>; };
+template <class H, class... T> struct Copy<List<H, T...>> {
+    using rest = typename Copy<List<T...>>::type;
+    using type = decltype(typename rest::template front_t<H>{});
+};
+template <class L> struct Other;
+template <> struct Other<List<>> { using type = List<>; };
+template <class H, class... T> struct Other<List<H, T...>> {
+    using tail = Other<List<T...>>;
+    using rest = typename tail::type;
+    using type = typename decltype(typename rest::template front<H>())::type;
+};
+template <class L> int in_a_template() {
+    typename Copy<L>::type a;
+    typename Other<L>::type b;
+    return a.size == L::size && b.size == L::size && Same<decltype(a), L>::v && Same<decltype(b), L>::v;
+}
+int main() {
+    using Three = List<int, char, int>;
+    if (!Same<typename Copy<List<int>>::type, List<int>>::v) return 50;
+    if (!Same<Copy_t<Three>, Three>::v) return 51;
+    if (!Same<typename Other<Three>::type, Three>::v) return 52;
+    typename Copy<Three>::type r;
+    if (decltype(r)::size != 3) return 53;
+    if (!Same<decltype(r), Three>::v) return 54;
+    if (!in_a_template<Three>()) return 55;
+    if (!in_a_template<List<>>()) return 56;
+    return 42;
+}

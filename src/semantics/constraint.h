@@ -78,7 +78,7 @@ MemberAnswer members_are_wanted(const std::vector<Declaration*>& members, Member
 // `typename`, or no type written with it ([temp.res.general]/4)?
 bool calls_against_typename(const Node& e, const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
                                  SymbolTable& st, const Scope* scope);
-// The type that `C::m` names; null when it names none or that is not known yet.
+// The type that `C::m` or `C::template m<int>` names; null when it names none or that is not known yet.
 NodePtr type_of_member_name(const Node& name, SymbolTable& st, const Scope* scope);
 // What an argument for the template parameter `param` has to be.
 MemberWanted wanted_by_parameter(const Node* param);

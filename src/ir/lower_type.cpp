@@ -1617,7 +1617,8 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                             }
                             SpecMatch probe_sm = select_specialization(
                                 st_, *primary, probe_args);
-                            if (probe_sm.spec) {
+                            // Where an argument has no value yet, the primary would be a guess.
+                            if (probe_sm.spec || probe_sm.undecided) {
                                 primary_has_matching_spec = true;
                             } else if (probe_args.size() > 1) {
                                 // Mirror the truncated-arity retry
@@ -2469,6 +2470,10 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                     && probe->ast_node->kind == NodeKind::UsingAliasDecl
                     && probe->template_decl_node;
             };
+            // `rest::template front_t<int>`: no pin says that the member `front_t` of the class is an alias template.
+            if (!is_alias_template_head() && member_alias_template_of_class_template(t, st_))
+                if (NodePtr named = try_reduce_alias_template_id(t, st_); named && !tree_has_dependent_name_ref(*named))
+                    if (TypePtr lowered = lower_type(*named)) return lowered;
             std::string canonical;
             const bool spell_ok = canonicalize_template_id(t, canonical);
             if (!spell_ok && !is_alias_template_head()) {

@@ -1,0 +1,68 @@
+// A list turned around whose steps meet the same list twice: each time through another class, so the member alias of
+// one step is not a member alias that names itself.
+template <class A, class B> struct Same { static constexpr bool v = false; };
+template <class A> struct Same<A, A> { static constexpr bool v = true; };
+template <class... T> struct List {
+    static constexpr int size = sizeof...(T);
+    template <class U> struct back { using type = List<T..., U>; };
+    template <class U> using back_t = List<T..., U>;
+};
+template <class L, class X> struct Append;
+template <class... T, class X> struct Append<List<T...>, X> { using type = List<T..., X>; };
+template <class L, class X> using Append_t = typename Append<L, X>::type;
+
+template <class L> struct A;
+template <> struct A<List<>> { using type = List<>; };
+template <class H, class... T> struct A<List<H, T...>> {
+    using rest = typename A<List<T...>>::type;
+    using type = typename rest::template back<H>::type;
+};
+template <class L> struct B;
+template <class L> using B_t = typename B<L>::type;
+template <> struct B<List<>> { using type = List<>; };
+template <class H, class... T> struct B<List<H, T...>> {
+    using rest = B_t<List<T...>>;
+    using type = typename rest::template back_t<H>;
+};
+template <class L> struct C;
+template <class L> using C_t = typename C<L>::type;
+template <> struct C<List<>> { using type = List<>; };
+template <class H, class... T> struct C<List<H, T...>> {
+    using rest = C_t<List<T...>>;
+    using type = Append_t<rest, H>;
+};
+// The step is a member alias template of the class.
+template <class L> struct D;
+template <class L> using D_t = typename D<L>::type;
+template <> struct D<List<>> { using type = List<>; };
+template <class H, class... T> struct D<List<H, T...>> {
+    using rest = D_t<List<T...>>;
+    template <class X> using step = typename rest::template back<X>::type;
+    using type = step<H>;
+};
+
+using Given = List<int, char, long, int, char, int>;
+using Wanted = List<int, char, int, long, char, int>;
+using Pair = List<int, int>;
+
+template <template <class> class S> int check() {
+    if (S<Given>::type::size != 6) return 1;
+    if (!Same<typename S<Given>::type, Wanted>::v) return 2;
+    if (!Same<typename S<typename S<Given>::type>::type, Given>::v) return 3;
+    if (!Same<typename S<Pair>::type, Pair>::v) return 4;
+    return 0;
+}
+
+int main() {
+    if (!Same<typename A<Given>::type, Wanted>::v) return 50;
+    if (!Same<B_t<Given>, Wanted>::v) return 51;
+    if (!Same<C_t<Given>, Wanted>::v) return 52;
+    if (!Same<D_t<Given>, Wanted>::v) return 53;
+    if (!Same<B_t<C_t<Given>>, Given>::v) return 54;
+    if (!Same<D_t<Pair>, Pair>::v) return 55;
+    if (int e = check<A>()) return 60 + e;
+    if (int e = check<B>()) return 70 + e;
+    if (int e = check<C>()) return 80 + e;
+    if (int e = check<D>()) return 90 + e;
+    return 42;
+}

@@ -1,0 +1,54 @@
+// `Same<Drop_t<List<long, short>>, List<long>>::v`: which list `Drop_t` stands for hangs on the value of a variable
+// template that nothing in the program has asked for yet. Until then `Same` has no specialization chosen, and a variable
+// of the type, declared through a local alias, is of the type that the alias stands for in the end.
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <bool B, class T, class F> struct If { using type = T; };
+template <class T, class F> struct If<false, T, F> { using type = F; };
+template <bool B, class T, class F> using If_t = typename If<B, T, F>::type;
+template <class T> struct Id { using type = T; };
+template <class T> using Id_t = typename Id<T>::type;
+template <class... T> struct List {
+    static constexpr int size = sizeof...(T);
+    template <class U> struct back { using type = List<T..., U>; };
+    template <class U> using front_t = List<U, T...>;
+};
+template <class L> struct Drop;
+template <class L> using Drop_t = typename Drop<L>::type;
+template <> struct Drop<List<>> { using type = List<>; };
+template <class H, class... T> struct Drop<List<H, T...>> {
+    using rest = typename Drop<List<T...>>::type;
+    using type = Id_t<typename If_t<same<H, short>, Id<rest>, Id<typename rest::template front_t<H>>>::type>;
+};
+template <class L> struct Large;
+template <> struct Large<List<>> { using type = List<>; };
+template <class H, class... T> struct Large<List<H, T...>> {
+    using rest = typename Large<List<T...>>::type;
+    using type = typename If<(sizeof(H) < 100), typename rest::template back<H>, Id<rest>>::type::type;
+};
+template <class A, class B> struct Same { static constexpr int v = 0; };
+template <class A> struct Same<A, A> { static constexpr int v = 1; };
+template <class... T> int length(List<T...>) { return sizeof...(T); }
+template <class T> int kind(T) { return 1; }
+template <class T, class U> int kind(List<T, U>) { return 2; }
+
+template <class Q> int in_a_template() {
+    using R = typename Large<Q>::type;
+    R r;
+    return length(r) * 10 + kind(r);
+}
+int main() {
+    if (Same<Drop_t<List<long, short>>, List<long>>::v != 1) return 50;
+    if (Same<Drop_t<List<short, long>>, List<>>::v != 0) return 51;
+    Drop_t<List<long, short, char>> d;
+    if (length(d) != 2) return 52;
+    if (decltype(d)::size != 2) return 53;
+    if (Same<decltype(d), List<long, char>>::v != 1) return 54;
+    using R = typename Large<List<double, char>>::type;
+    R r;
+    if (length(r) != 2 || kind(r) != 2) return 55;
+    if (length(R{}) != 2) return 56;
+    if (in_a_template<List<double, char>>() != 22) return 57;
+    if (in_a_template<List<double>>() != 11) return 58;
+    return 42;
+}

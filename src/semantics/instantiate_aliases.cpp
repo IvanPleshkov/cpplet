@@ -165,7 +165,7 @@ struct AliasOwner {
     std::vector<NodePtr> made;
 };
 
-AliasOwner alias_owner(const Node& head) {
+AliasOwner alias_owner(const Node& head, SymbolTable& st) {
     std::vector<const Node*> path;
     const std::function<void(const Node&)> flatten = [&](const Node& n) {
         for (const auto& c : n.children) {
@@ -183,6 +183,13 @@ AliasOwner alias_owner(const Node& head) {
         const Node* id = c;
         for (int hop = 0; hop < 16 && id && id->kind == NodeKind::NameRef; ++hop)
             id = canonical::peel_alias_target(*id);
+        // `using rest = Uniq_t<List<T...>>;`, `rest::ptr<long>`: the class that the alias template names.
+        if (id && template_id_names_alias_template(*id) && args_are_concrete(*id)) {
+            NodePtr named = try_reduce_alias_template_id_decided(*id, st);
+            if (!named || template_id_names_alias_template(*named)) return {};
+            id = named.get();
+            owner.made.push_back(std::move(named));
+        }
         if (id && id->kind == NodeKind::TemplateId) {
             if (id->children.size() < 2 || !id->children[0] || !id->children[1]) return {};
             // `V<int>::R<char>::ptr<long>` with a member class template `R`.
@@ -301,7 +308,7 @@ const Declaration* member_alias_template_from(const Node& tid, const SymbolTable
         || !tid.children[1]) return nullptr;
     const Node& head = *tid.children[0];
     if (head.kind != NodeKind::QualifiedName) return nullptr;
-    const AliasOwner owner = alias_owner(head);
+    const AliasOwner owner = alias_owner(head, const_cast<SymbolTable&>(st));
     const Node* const member = head.children.empty() ? nullptr : head.children.back().get();
     if (!owner.id || !member || member->kind != NodeKind::NameRef) return nullptr;
     const Declaration* primary = class_template_primary(*owner.id->children[0]);
@@ -360,6 +367,12 @@ NodePtr id_with_named_owner(const Node& tid, SymbolTable& st) {
 }  // namespace
 
 bool owner_of_member_template_not_made(const Node& tid, SymbolTable& st) {
+    // `M_t<L>::push<int>` with an alias template `M_t`: the class that it names waits for a call in it.
+    const Node* const head = tid.kind == NodeKind::TemplateId && tid.children.size() > 1 ? tid.children[0].get() : nullptr;
+    const Node* const owner = head && head->kind == NodeKind::QualifiedName && head->children.size() == 2 && !head->resolved_decl
+        ? head->children[0].get() : nullptr;
+    if (owner && template_id_names_alias_template(*owner) && instantiate_internal::args_are_concrete(*owner))
+        return !try_reduce_alias_template_id_decided(*owner, st);
     return path_over_member_type(tid)
         && (!instantiate_internal::args_are_concrete(*tid.children[0]->children[0])
             || !instantiate_internal::name_the_owner(*deep_copy(*tid.children[0]), st));
@@ -514,7 +527,7 @@ NodePtr expand_member_alias_template(const Node& tid, SymbolTable& st) {
     const NodePtr copy = deep_copy(tid);
     DefaultFillScratch scratch{copy.get()};
     const Node& path = *copy->children[0];
-    const AliasOwner around = alias_owner(path);
+    const AliasOwner around = alias_owner(path, st);
     const NodePtr owner_copy = deep_copy(*around.id);
     DefaultFillScratch owner_scratch{owner_copy.get()};
     const Node& owner = *owner_copy;
@@ -1655,11 +1668,15 @@ NodePtr try_reduce_alias_template_id_impl(const Node& tid,
     // #2171 (N1) — a class template-id the reduction produced is keyed
     // by the VALUES its non-type arguments evaluate to (the pick's).
     if (depth == 0) semantics::evaluate_nttp_args_for_key_in(*sub.tree, st);
-    if (!allow_partial && !tree_is_fully_reduced(*sub.tree, expanded ? &st : nullptr)) {
+    // `List<>::front<int>`, a class template of an instance: an id of its own, not a member to be read.
+    const Node* const path = sub.tree->kind == NodeKind::TemplateId && !sub.tree->children.empty() ? sub.tree->children[0].get() : nullptr;
+    const bool of_instance = !allow_partial && path && path->kind == NodeKind::QualifiedName && names_type_of_instance(*path, st);
+    SymbolTable* const reducible = expanded || of_instance ? &st : nullptr;
+    if (!allow_partial && !tree_is_fully_reduced(*sub.tree, reducible)) {
         // `D<plus(D<1>::l, 3)>`: a call that the folder evaluates wants no evaluation, and is no value either.
         if (depth != 0) return nullptr;
         semantics::fold_template_arg_constants(*sub.tree, st);
-        if (!tree_is_fully_reduced(*sub.tree, expanded ? &st : nullptr)) return nullptr;
+        if (!tree_is_fully_reduced(*sub.tree, reducible)) return nullptr;
     }
     if (!key.empty() && g_undecided_alias_picks == undecided_before && !g_alias_tid_depth_cut
         && st.reduced_alias_ids_instances == registry->entries().size()
@@ -2425,8 +2442,9 @@ NodePtr try_reduce_decltype_arg(const Node& a, SymbolTable& st,
     const long cuts = cut_evaluation_count(), waits = class_requests_waited_for();
     const long guesses = undecided_alias_pick_count();
     NodePtr type = decltype_arg_now(a, st, scope);
-    if (type && !key.empty() && cuts == cut_evaluation_count() && waits == class_requests_waited_for()
-        && guesses == undecided_alias_pick_count() && st.reduced_member_names_instances == registry->entries().size()
+    // `decltype(r)::size` with `If<List<>::has<int>(), A, B>::type r;` while the call has no value: `A` is a guess.
+    if (guesses != undecided_alias_pick_count()) return nullptr;
+    if (type && !key.empty() && cuts == cut_evaluation_count() && waits == class_requests_waited_for() && st.reduced_member_names_instances == registry->entries().size()
         && tree_is_fully_reduced(*type, &st) && !holds_pending_ctad_name(*type))
         st.reduced_member_names[std::move(key)] = {deep_copy(*type)};
     return type;

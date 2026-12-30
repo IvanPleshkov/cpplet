@@ -404,6 +404,11 @@ AliasReading read_aliases(NodePtr& t, SymbolTable& st, int depth = 0);
 // is an instance); null for any other shape. Read from the primary.
 const Declaration* member_alias_template_of_class_template(const Node& tid, const SymbolTable& st);
 
+// Of the tree made of the name of a type; one with more that names no type yet is given up for the name.
+constexpr int kMaxNodesOfUndecidedType = 60;
+// Are there more than `limit` nodes in `n`? `limit` is what is left of it after the walk.
+bool has_more_nodes_than(const Node& n, int& limit);
+
 // The type such a template-id names, read from the specialisation of `H` its
 // arguments select. Null while they do not decide one.
 NodePtr expand_member_alias_template(const Node& tid, SymbolTable& st);

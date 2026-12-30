@@ -216,7 +216,12 @@ NodePtr expand_alias_template_pattern(const Node& pattern,
         || ad->children.size() < 2 || !ad->children[1]) {
         return nullptr;
     }
-    return expand_over_template_params(pattern, alias_decl, *ad->children[1]);
+    NodePtr target = expand_over_template_params(pattern, alias_decl, *ad->children[1]);
+    // `using front_t = List<U, T...>;` of `List` for `M_t<L>::front_t<int>`: nothing here says what `T` of `List` is.
+    const Scope* in = alias_decl.owning_scope;
+    while (in && in->kind == ScopeKind::TemplateParams) in = in->parent;
+    if (target && in && in->kind == ScopeKind::Class && tree_has_dependent_name_ref(*target) && !tree_has_dependent_name_ref(pattern)) return nullptr;
+    return target;
 }
 
 // Declared in deduce.h.
@@ -257,6 +262,9 @@ const Node* unwrap_alias_step(const Node* n) {
     if (decl.kind == NodeKind::UsingAliasDecl) {
         if (decl.children.size() < 2) return n;
         const Node* target = decl.children[1].get();
+        // `List<>::back<int>::type` pinned to the `using type = List<T..., U>;` of the template: `U` is no type here.
+        if (target && n->kind == NodeKind::QualifiedName && !d->is_template && tree_has_dependent_name_ref(*target)
+            && !tree_has_dependent_name_ref(*n)) return n;
         return target ? target : n;
     }
     // `typedef Y X;` — target type is children[0] (before the name).
@@ -514,6 +522,42 @@ bool written_matches_registered(const Node& w0, const Node& r0,
                                 SymbolTable& st, const Scope* scope,
                                 int depth = 0);
 
+// A type that says which one it is: nothing in it is left to look up or to compute.
+bool is_type_read_to_the_end(const Node& n) {
+    if (n.kind == NodeKind::DecltypeExpr || n.kind == NodeKind::QualifiedName || n.kind == NodeKind::CallExpr) return false;
+    if (n.kind == NodeKind::NameRef)
+        return n.resolved_decl && n.resolved_decl->ast_node
+            && (n.resolved_decl->ast_node->kind == NodeKind::ClassDecl || n.resolved_decl->ast_node->kind == NodeKind::EnumDecl);
+    return std::all_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return !c || is_type_read_to_the_end(*c); });
+}
+
+// Are the arguments of an instance, `registered` from the index `from` on, the defaults of what the id `written` leaves
+// out? `List<int>` is no `List<int, int>`, and `Vec<int>` is no `Vec<int, Other>`. Where the default is not known yet it
+// is taken for the argument.
+bool rest_are_the_defaults(const Node& written, const ChildList& registered, std::size_t from,
+                           SymbolTable& st, const Scope* scope, int depth) {
+    if (from >= registered.size()) return true;
+    const Declaration* const primary = class_template_primary(*written.children[0]);
+    const Node* const params = primary && primary->template_decl_node && !primary->template_decl_node->children.empty()
+        ? primary->template_decl_node->children[0].get() : nullptr;
+    if (!params || params->children.empty()) return true;
+    for (std::size_t i = from; i < registered.size(); ++i) {
+        const Node* const param = params->children[std::min(i, params->children.size() - 1)].get();
+        if (param && param->is_pack) return false;
+    }
+    const NodePtr full = complete_defaulted_template_args(written, st.target_info());
+    if (!full || full->children.size() < 2 || !full->children[1]) return true;
+    ChildList& all = full->children[1]->children;
+    for (std::size_t i = from; i < registered.size() && i < all.size(); ++i) {
+        if (!all[i] || !registered[i] || binds_non_type_parameter(primary->template_decl_node, i)
+            || written_matches_registered(*all[i], *registered[i], st, scope, depth + 1)) continue;
+        reduce_inferred_alias_ids(all[i], st);
+        if (all[i] && is_type_read_to_the_end(*all[i])
+            && !written_matches_registered(*all[i], *registered[i], st, scope, depth + 1)) return false;
+    }
+    return true;
+}
+
 bool written_matches_registered(const Node& w0, const Node& r0,
                                 SymbolTable& st, const Scope* scope,
                                 int depth) {
@@ -542,8 +586,7 @@ bool written_matches_registered(const Node& w0, const Node& r0,
         // default-filled IN PLACE by build_mapping (instantiation
         // mutates the input AST) after the registry keyed the shorter
         // as-written spelling. Written extras must carry the
-        // default-filled mark; registered extras are accepted as the
-        // defaults they are.
+        // default-filled mark, registered extras be the defaults.
         const std::size_t common = wa.size() < ra.size() ? wa.size()
                                                          : ra.size();
         for (std::size_t i = 0; i < common; ++i) {
@@ -556,7 +599,7 @@ bool written_matches_registered(const Node& w0, const Node& r0,
         for (std::size_t i = common; i < wa.size(); ++i) {
             if (!wa[i] || !wa[i]->is_default_filled_arg) return false;
         }
-        return true;
+        return rest_are_the_defaults(*w, ra, common, st, scope, depth);
     }
     // Leaf name forms: compare by (leaf) text so `Node` matches both
     // a bare NameRef and the trailing component of a QualifiedName.
@@ -618,7 +661,7 @@ const Declaration* find_instance_structural(const Node& receiver_tid,
                 ok = wa[i] && ra[i]
                   && written_matches_registered(*wa[i], *ra[i], st, scope);
             }
-            if (!ok) continue;
+            if (!ok || !rest_are_the_defaults(receiver_tid, ra, wa.size(), st, scope, 0)) continue;
         } else {
             continue;
         }
@@ -842,7 +885,8 @@ const Declaration* resolve_class_decl_for_type(
     // D<R>;`, reached through `using DL = AD<long>;` (the alias peel
     // above stops at the target as written). Its key spells the alias,
     // which no class is filed under; the reduced id is the class.
-    if (template_id_names_alias_template(*t)) {
+    // So does `rest::template front_t<int>` with a member `front_t` of the class that `rest` names, which no pin says.
+    if (template_id_names_alias_template(*t) || member_alias_template_of_class_template(*t, st)) {
         if (NodePtr reduced = try_reduce_alias_template_id(*t, st)) {
             return resolve_class_decl_for_type(reduced.get(), st, scope,
                                                registry);

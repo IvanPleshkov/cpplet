@@ -33,6 +33,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <set>
 #include <limits>
 #include <memory>
 #include <string>
@@ -40,6 +41,10 @@
 #include <unordered_set>
 #include <unordered_map>
 #include <utility>
+
+namespace instantiate_internal {
+void append_decltype_contexts(const Node& n, std::string& out);   // instantiate_members.cpp
+}
 
 namespace semantics {
 
@@ -1119,6 +1124,9 @@ struct TargetMaps {
         NodePtr list;
     };
     mutable std::unordered_map<std::string, PatternValues> pattern_values;
+    // The type that an argument of a step of a chain names (`read_step_of_chain`), null while it names none: each step
+    // asks for the same few.
+    mutable std::unordered_map<std::string, NodePtr> step_arguments;
     mutable std::unordered_map<std::string, Settled> settled_picks;
     // #2058 (round 3, G2) — every CUT counted (a slot whose fold the
     // depth bound or the retry cap stopped, a pick answered past the
@@ -1783,13 +1791,6 @@ const Node* type_alias_template_for_use(const Node& tid,
 // the pre-#2058 rule a CUT pick answers by (`pre_2058_pick`).
 bool any_dependent_name_ref(const Node& n);  // defined below
 using ast_helpers::holds_call;
-// Is there the size or the alignment of a class in `a` that has no layout yet?
-bool holds_size_not_known_yet(const Node& a, const TargetMaps& maps) {
-    if (a.kind == NodeKind::SizeofType || a.kind == NodeKind::SizeofExpr)
-        return !any_dependent_name_ref(a) && !fold_template_arg(a, *maps.ti);
-    return std::any_of(a.children.begin(), a.children.end(),
-                       [&](const NodePtr& c) { return c && holds_size_not_known_yet(*c, maps); });
-}
 
 bool names_class(const Node* type);   // below
 
@@ -2388,6 +2389,20 @@ bool names_what_hangs_on_a_call(NodePtr& type, SymbolTable& st, bool& shown, int
         }
         return hangs;
     }
+    // `S_t<5>` with `template <int N> using S_t = typename S<N>::type;`.
+    if (type->kind == NodeKind::TemplateId && !any_dependent_name_ref(*type)) {
+        const bool of_class_template = member_alias_template_of_class_template(*type, st) != nullptr;
+        const Declaration* const alias = of_class_template ? nullptr : alias_template_of(*type);
+        NodePtr copy = alias ? expand_alias_template_pattern(*type, *alias)
+            : of_class_template ? expand_member_alias_template(*type, st) : nullptr;
+        bool in_the_copy = false;
+        if (copy && hangs_on_a_call(copy, st, in_the_copy, hops + 1)) return true;
+        if (copy && in_the_copy) {   // the call has a value
+            type = std::move(copy);
+            shown = true;
+            return false;
+        }
+    }
     // `S<5>::type` with a `using type = conditional_t<(g(N) > 3), int*, A>;` in `S`.
     if (type->kind == NodeKind::QualifiedName && type->children.size() == 2 && type->children[0] && type->children[1]
         && type->children[0]->kind == NodeKind::TemplateId && !type->children[0]->children.empty()
@@ -2973,17 +2988,10 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
         return FoldSpecPick::Undecided;
     }
     auto as_written = [&]() -> FoldSpecPick {
-        // `If<(sizeof(B<int>) > 4), T, int>::type` waits for the class `B<int>`: the
-        // fold after the instantiator knows the size. So does an alias whose specialization
-        // is chosen by what `B<int>` can do.
+        // Before the instances a guess is no type: `If<(sizeof(B<int>) > 4), T, int>::type` waits for the class
+        // `B<int>`, `Same<Drop_t<L>, L>::v` for the condition in `Drop`. The fold after the instantiator knows them.
         const InstanceRegistry* reg = maps.st->instance_registry();
-        if (reg && !reg->root_ast()
-            && (class_requests_waited_for() != classes_waited_for || std::any_of(requested.begin(), requested.end(),
-                           [&](const Node* r) {
-                               // `S<Tu<>>::t` with `U = In<sizeof(T)>` too.
-                               const NodePtr full = r ? complete_defaulted_template_args(*r, *maps.ti) : nullptr;
-                               return r && holds_size_not_known_yet(full ? *full : *r, maps);
-                           }))) {
+        if (reg && !reg->root_ast()) {
             spec_match = SpecMatch{};
             if (decided) *decided = false;
             return FoldSpecPick::Undecided;
@@ -3063,8 +3071,9 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
             if (decided) *decided = false;
             if (before_the_instances) return FoldSpecPick::Undecided;
         }
-        // `same<F<int>::Pre<List<char>>::type, List<char>>`.
-        if (before_the_instances && a_member_type_is_not_known(requested)) {
+        // `same<F<int>::Pre<List<char>>::type, List<char>>`. Still so once there are instances: the primary is no answer.
+        if (a_member_type_is_not_known(requested)) {
+            if (!before_the_instances) ++g_arguments_without_a_type;
             if (decided) *decided = false;
             return FoldSpecPick::Undecided;
         }
@@ -6837,6 +6846,14 @@ bool has_unresolved_decltype_argument(const Node& n, SymbolTable* st,
         return holds_open_type(*answer);
     }
     static thread_local std::vector<const Declaration*> active;
+    // The aliases that the outermost question has read to the end: `type` of each class of a chain leads to the next
+    // one by the path, by its last name and by the arguments, and a chain of n classes would be read 4^n times.
+    static thread_local std::set<std::pair<const Declaration*, bool>> read;
+    static thread_local int questions = 0;
+    const struct Question {
+        Question() { ++questions; }
+        ~Question() { if (--questions == 0) read.clear(); }
+    } question;
     const Declaration* decl = n.resolved_decl;
     // `R` of `using R = decltype(t);` in an instance whose names are not bound yet. (`M` in a member
     // alias `using p = P<M>;` may be a type that the class inherits from an instance.)
@@ -6858,7 +6875,7 @@ bool has_unresolved_decltype_argument(const Node& n, SymbolTable* st,
             if (unresolved) return true;
         }
     }
-    if (decl && decl->ast_node && !decl->is_template) {
+    if (decl && decl->ast_node && !decl->is_template && !read.count({decl, nested})) {
         if (const Node* target = ast_helpers::alias_target_of(*decl->ast_node)) {
             if (std::find(active.begin(), active.end(), decl) != active.end()) return true;
             active.push_back(decl);
@@ -6866,6 +6883,8 @@ bool has_unresolved_decltype_argument(const Node& n, SymbolTable* st,
                 has_unresolved_decltype_argument(*target, st, nested, decl->owning_scope);
             active.pop_back();
             if (unresolved) return true;
+            // Within an alias template its other ids are not looked into.
+            if (std::none_of(active.begin(), active.end(), [](const Declaration* d) { return d->is_template; })) read.insert({decl, nested});
         }
     }
     // A member alias of a class-template specialisation (`W<int>::type`)
@@ -7363,6 +7382,7 @@ NodePtr try_inline_alias_template(const Node& tid, const TargetMaps& maps) {
     return std::move(sub.tree);
 }
 
+bool read_step_of_chain(Node& type, const TargetMaps& maps);
 // Try to recognise `<head>::type` where head is a TemplateId (or a
 // `using` alias onto one) for a class template that has a `using type
 // = X;` member. On match, returns X with template parameters
@@ -7391,7 +7411,7 @@ NodePtr try_inline_type_alias(const Node& qname, const TargetMaps& maps,
     NodePtr res = inline_type_alias_target(*head, qname, maps, leaf.text);
     // `using type = ratio<A::num, g>;` with a member `g` of the same class: the class has to be asked.
     if (res && any_dependent_name_ref(*res) && !any_dependent_name_ref(qname)) return nullptr;
-    return res;
+    return res && read_step_of_chain(*res, maps) ? std::move(res) : nullptr;
 }
 
 // `T()` where `T` is a value-alias class (or a `using` alias onto
@@ -8677,7 +8697,7 @@ std::string slot_fold_key(const Node& child, const TargetMaps& maps,
         if (!head || head->kind != NodeKind::TemplateId) return std::string();
     } else if (child.kind == NodeKind::TemplateId) {
         if (child.children.size() < 2
-            || !maps.collected->var_templates.count(template_id_name(child))) {
+            || (!maps.collected->var_templates.count(template_id_name(child)) && !alias_template_of(child))) {
             return std::string();
         }
     } else {
@@ -8699,6 +8719,87 @@ std::string slot_fold_key(const Node& child, const TargetMaps& maps,
     key += '|';
     append_slot_fingerprint(child, key);
     return key;
+}
+
+// A type with nothing in it left to look up or to compute: `List<int, C*>`.
+bool names_one_type(const Node& n) {
+    if (n.is_dependent) return false;
+    switch (n.kind) {
+    case NodeKind::BuiltinType: return n.keyword_id != KeywordId::Auto;
+    case NodeKind::NameRef:
+        return n.resolved_decl && !n.resolved_decl->is_template && n.resolved_decl->ast_node
+            && (n.resolved_decl->ast_node->kind == NodeKind::ClassDecl || n.resolved_decl->ast_node->kind == NodeKind::EnumDecl);
+    case NodeKind::PointerType: case NodeKind::ReferenceType: case NodeKind::QualifiedType:
+        return n.children.size() == 1 && n.children[0] && names_one_type(*n.children[0]);
+    case NodeKind::TemplateId:
+        return n.children.size() == 2 && n.children[0] && n.children[0]->kind == NodeKind::NameRef && n.children[1]
+            && class_template_primary(*n.children[0])
+            && std::all_of(n.children[1]->children.begin(), n.children[1]->children.end(),
+                           [](const NodePtr& a) { return a && (is_template_arg_literal(*a) || names_one_type(*a)); });
+    default: return false;
+    }
+}
+
+// `If<false, Id<rest>, typename rest::template front<H>>::type::type`, where the folds above stop: the type it names,
+// if the text of the templates says which. Each use of `rest` in the next list would copy the path otherwise.
+void read_type_path(NodePtr& slot, const TargetMaps& maps) {
+    if (!maps.st || slot->kind != NodeKind::QualifiedName || slot->children.size() < 2 || !slot->children[0]
+        || slot->children[0]->kind != NodeKind::TemplateId || any_dependent_name_ref(*slot)) return;
+    const UndecidedAliasPicksApart apart;
+    const long guesses = undecided_alias_pick_count(), waits = class_requests_waited_for();
+    NodePtr type = reduce_member_alias_for_key(*slot, *maps.st);
+    if (!type || undecided_alias_pick_count() != guesses || class_requests_waited_for() != waits
+        || !names_one_type(*type)) return;
+    type->start_loc = slot->start_loc;
+    type->end_loc = slot->end_loc;
+    slot = std::move(type);
+}
+
+// `type` is the next step of a chain, `typename F<L<T...>, std::conditional_t<C, typename A::template push<H>, A>>::type`:
+// puts the types in it that its arguments name. As written, `A` stands in it twice, and each step would be twice as long
+// as the one before. False when it is that long and an argument names no type yet, before there are instances.
+bool read_step_of_chain(Node& type, const TargetMaps& maps) {
+    // Or `F_t<L<T...>, …>`.
+    Node* const id = type.kind == NodeKind::QualifiedName && type.children.size() > 1 ? type.children[0].get()
+        : alias_template_of(type) ? &type : nullptr;
+    if (!maps.st || !id || id->kind != NodeKind::TemplateId || id->children.size() != 2 || !id->children[1]
+        || any_dependent_name_ref(type)) return true;
+    bool all = true;
+    const UndecidedAliasPicksApart apart;
+    for (NodePtr& a : id->children[1]->children) {
+        if (!a || is_template_arg_literal(*a) || names_one_type(*a)) continue;
+        std::string key;
+        instantiate_internal::append_decltype_contexts(*a, key);
+        append_pick_fingerprint(*a, key);
+        if (const auto hit = maps.step_arguments.find(key); hit != maps.step_arguments.end()) {
+            if (hit->second) a = deep_copy(*hit->second);
+            else all = false;
+            continue;
+        }
+        Node holder;
+        holder.kind = NodeKind::TemplateArgList;
+        holder.children.push_back(deep_copy(*a));
+        const long untrusted = maps.untrusted_reads, cuts = maps.bound_cuts, cut_picks = maps.cut_picks,
+                   guessed = maps.guessed_primary_picks, guesses = undecided_alias_pick_count();
+        evaluate_arg_copies(maps, holder, nullptr, maps.cur_inline_depth, [](const std::vector<const Node*>&) { return false; });
+        // `L<int>::push<char>`: the pass has no place for it.
+        if (holder.children.size() == 1 && holder.children[0] && !names_one_type(*holder.children[0]))
+            reduce_inferred_alias_ids(holder.children[0], *maps.st);
+        const bool known = holder.children.size() == 1 && holder.children[0] && names_one_type(*holder.children[0])
+            && maps.untrusted_reads == untrusted && maps.bound_cuts == cuts && maps.cut_picks == cut_picks
+            && maps.guessed_primary_picks == guessed && undecided_alias_pick_count() == guesses;
+        // A guess in here is this question's: the step has the argument as written.
+        maps.untrusted_reads = untrusted;
+        maps.bound_cuts = cuts;
+        maps.cut_picks = cut_picks;
+        maps.guessed_primary_picks = guessed;
+        maps.step_arguments[std::move(key)] = known ? deep_copy(*holder.children[0]) : nullptr;
+        if (known) a = std::move(holder.children[0]);
+        else all = false;
+    }
+    int nodes = kMaxNodesOfUndecidedType;
+    const InstanceRegistry* const registry = maps.st->instance_registry();
+    return all || (registry && registry->root_ast()) || !has_more_nodes_than(type, nodes);
 }
 
 // wave-d10 — `folded` (a slot's fold, no cut in it) as one constant of
@@ -9328,6 +9429,7 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
         bool slot_inlined = false;
         std::vector<Node*> pinned;
         NodePtr written;   // the slot at `kMaxExpressionInlineDepth`
+        NodePtr type_as_written;   // the name of a type, when a fold replaces it
         int retries = 0;
         // wave-d10 — a request this pass already folded in the same
         // context (`TargetMaps::slot_folds`): its constant, or, when its
@@ -9434,6 +9536,7 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
                 && child->children.size() >= 2) {
                 if (auto inlined = try_inline_alias_template(*child, maps)) {
                     if (maps.ti) semantics::fold_array_bounds(*inlined, *maps.ti);
+                    if (!slot_inlined) type_as_written = std::move(n.children[i]);
                     n.children[i] = std::move(inlined);
                     changed = true;
                     slot_inlined = true;
@@ -9468,6 +9571,7 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
                 if (auto inlined =
                         try_inline_type_alias(*child, maps, size_operand)) {
                     if (maps.ti) semantics::fold_array_bounds(*inlined, *maps.ti);
+                    if (!slot_inlined) type_as_written = std::move(n.children[i]);
                     n.children[i] = std::move(inlined);
                     changed = true;
                     slot_inlined = true;
@@ -9522,6 +9626,15 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
         }
         if (slot_inlined && written && maps.bound_cuts != slot_cuts)
             n.children[i] = std::move(written);
+        if (slot_inlined && n.children[i]) read_type_path(n.children[i], maps);
+        // `using type = typename If<rest::template has<H>(), Id<rest>, typename rest::template front<H>>::type::type;`: the
+        // call has no value here, and each list would have three copies of the one after it.
+        bool stays_as_written = false;
+        if (int nodes = kMaxNodesOfUndecidedType; type_as_written && maps.st && n.children[i]
+            && has_more_nodes_than(*n.children[i], nodes) && !names_one_type(*n.children[i])) {
+            n.children[i] = std::move(type_as_written);
+            stays_as_written = true;
+        }
         // `const Ref<G>` with `using Ref = T&;` is `G&` ([dcl.ref]/1, #3250).
         if (Node* const q = n.children[i].get(); q && q->kind == NodeKind::QualifiedType && q->children.size() == 1
             && q->children[0] && q->children[0]->kind == NodeKind::ReferenceType) {
@@ -9537,10 +9650,13 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
                     f.depth = inline_depth;
                     f.value.reset();
                 }
-            } else if (maps.untrusted_reads == slot_untrusted
-                       && maps.cut_picks == slot_cut_picks
-                       && maps.guessed_primary_picks == slot_guesses) {
-                if (NodePtr c = slot_constant(*n.children[i], maps)) {
+            } else if (stays_as_written
+                       || (maps.untrusted_reads == slot_untrusted
+                           && maps.cut_picks == slot_cut_picks
+                           && maps.guessed_primary_picks == slot_guesses)) {
+                NodePtr c = stays_as_written ? nullptr : slot_constant(*n.children[i], maps);
+                if (!c && (stays_as_written || names_one_type(*n.children[i]))) c = deep_copy(*n.children[i]);
+                if (c) {
                     auto& f = maps.slot_folds[slot_key];
                     f.cut = false;
                     f.depth = 0;
@@ -10026,6 +10142,9 @@ bool fold_variable_templates(Node& root, SymbolTable* st) {
 void fold_variable_templates_in(Node& subtree,
                                  const std::vector<const Node*>& decl_sources,
                                  SymbolTable* st) {
+    // The paths in the body ask for the same few members of the same classes; what the fold puts in place of one names
+    // the same type.
+    const DecltypeAnswersKept one_question;
     NttpArgEvaluationGuard own_evaluation;   // #2171 — see above
     // The live TU root, as opposed to a few declarations of a constraint.
     const bool whole_tu = decl_sources.size() == 1 && decl_sources[0] && st->tu_root() == decl_sources[0];
