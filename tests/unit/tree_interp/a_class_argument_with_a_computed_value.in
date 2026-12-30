@@ -1,0 +1,102 @@
+// A template argument of class type whose value is not made of literals, but by a constexpr function with statements
+// (#3492). Two of them are one argument when their values are equal ([temp.type]/2).
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+
+struct P {
+    int a;
+    static constexpr P loop(int n) { int s = 0; for (int i = 0; i < n; ++i) s += i; return {s}; }
+    constexpr P next() const { int k = a; ++k; return {k}; }
+};
+constexpr P make(int n) { P x{0}; for (int i = 0; i < n; ++i) x.a += 2; return x; }
+template <P V> struct B { static constexpr int v = V.a; };
+
+constexpr P p{3};
+inline constexpr P q = p.next();
+inline constexpr P r = P{3}.next();
+static_assert(B<P::loop(4)>::v == 6);
+static_assert(same<B<q>, B<r>> && same<B<p.next()>, B<P{4}>> && !same<B<q>, B<make(1)>>);
+
+namespace n {
+constexpr P twice(int k) { P x{k}; x.a *= 2; return x; }
+template <P V> constexpr int get = V.a;
+}
+
+// All kinds of members. A floating value counts by its sign, too.
+struct Base { int z; bool operator==(const Base&) const = default; };
+enum class E : unsigned char { a, b };
+struct All : Base { E e; double d; unsigned long long u; int bits : 5; int arr[2][2]; Base in; int* null; };
+constexpr All all(int i, double d) { All x{{i}, E::b, d, ~0ull, -3, {{1, 2}, {3, 4}}, {5}, nullptr}; x.arr[1][0] += i; return x; }
+template <All V> struct Of { static constexpr int v = V.z + V.arr[1][0] + V.bits + V.in.z + static_cast<int>(V.e); };
+
+template <unsigned long N> struct Text {
+    char s[N];
+    constexpr Text(const char (&t)[N]) : s{} { for (unsigned long i = 0; i < N; ++i) s[i] = t[i]; }
+    constexpr Text up() const { Text t = *this; for (char& c : t.s) if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A'); return t; }
+};
+template <Text V> struct Tag { static constexpr char first = V.s[0]; };
+
+// An object that a constructor makes of the argument.
+struct Ten { int a; constexpr Ten(P x) : a(x.a * 10) { a += 1; } constexpr Ten(int x) : a(x) { ++a; } };
+template <Ten V> struct C { static constexpr int v = V.a; };
+constexpr int three = 3;
+
+template <P V, P W> struct Two { static constexpr int v = V.a * 10 + W.a; };
+template <P... V> struct Pack { static constexpr int v = (V.a + ... + 0); };
+template <auto V> struct Any { static constexpr int v = V.a; };
+template <P V = P::loop(3)> struct Default { static constexpr int v = V.a; };
+template <P V> struct Special { static constexpr int v = 1; };
+template <> struct Special<P::loop(4)> { static constexpr int v = 2; };
+template <class T> struct Inside { using t = B<make(2)>; T x; };
+template <P V> requires (V.a > 3) constexpr int big() { return 1; }
+template <P V> requires (V.a <= 3) constexpr int big() { return 2; }
+struct Class { static constexpr P k{2}; using X = B<k.next()>; static int f() { constexpr int m = 5; return B<P::loop(m)>::v; } };
+
+// `P{4}` is no value for an `int`, a pointer or an object that no constructor makes of it.
+template <int N> constexpr int which() { return N; }
+template <P V> constexpr int which() { return V.a * 10; }
+template <int* N> constexpr int that() { return 1; }
+template <P V> constexpr int that() { return V.a; }
+template <Ten V> constexpr int small() { return V.a; }
+struct Other { long b; };
+template <Other V> constexpr int small() { return static_cast<int>(V.b) + 100; }
+
+// An enumeration behind a `decltype` is no class.
+enum Plain { K0, K1 }; enum { no_name = 5 }; enum class Scoped : char { a, b }; struct Owner { enum In { one = 1, two }; template <decltype(one) V> int get() { return V; } };
+template <decltype(K0) V> int plain() { return V * 42; }
+template <decltype(no_name) V, class T = int> int unnamed() { return V; }
+template <decltype(Scoped::a) V> int scoped() { return V == Scoped::b; }
+template <decltype(p) V> int const_of() { return V.a; }
+int main() {
+    if (B<P::loop(4)>::v != 6 || B<p.next()>::v + B<P{1}.next()>::v != 6) return 50;
+    if (n::get<make(3)> != 6 || n::get<n::twice(3)> != 6) return 51;
+    if (!same<B<n::twice(2)>, B<make(2)>> || same<B<make(1)>, B<make(2)>>) return 52;
+    if (Of<all(3, 0.5)>::v != 12) return 53;
+    if (!same<Of<all(3, 0.5)>, Of<all(3, 0.5)>> || same<Of<all(3, 0.5)>, Of<all(2, 0.5)>>) return 54;
+    if (same<Of<all(3, 0.0)>, Of<all(3, -0.0)>>) return 55;
+    if (Tag<Text("abc").up()>::first != 'A' || !same<Tag<Text("abc").up()>, Tag<"ABC">>) return 56;
+    if (C<p>::v != 31 || C<make(2)>::v != 41 || C<three>::v != 4 || !same<C<three>, C<3>>) return 57;
+    if (Two<P::loop(4), p>::v != 63 || !same<Two<q, p>, Two<r, P{3}>> || same<Two<q, p>, Two<p, q>>) return 58;
+    if (Pack<make(1), make(2), P{3}>::v != 9 || !same<Pack<make(1), make(2)>, Pack<P{2}, P{4}>>) return 59;
+    if (Any<P::loop(4)>::v != 6 || !same<Any<q>, Any<r>> || !same<Any<make(3)>, Any<P{6}>>) return 60;
+    if (Default<>::v != 3 || !same<Default<>, Default<p>>) return 61;
+    if (Special<make(3)>::v != 2 || Special<p>::v != 1) return 62;
+    if (Inside<int>::t::v != 4 || Class::X::v != 3 || Class::f() != 10) return 63;
+    if (big<P::loop(4)>() != 1 || big<P::loop(3)>() != 2) return 64;
+    constexpr int four = 4;   // constants of the function
+    constexpr P l = P::loop(four);
+    constexpr P m = l.next();
+    if (B<m>::v != 7 || !same<B<m>, B<P{7}>>) return 65;
+    { constexpr P p{8}; if (B<p.next()>::v != 9) return 66; }
+    if constexpr (!same<B<make(3)>, B<P{6}>>) return 67;
+    int array[B<make(3)>::v];
+    if (sizeof(array) != 6 * sizeof(int)) return 68;
+    B<make(3)> object;
+    if ([]<P V>(B<V>) { return V.a; }(object) != 6) return 69;
+    if (which<make(2)>() != 40 || which<P{4}>() != 40 || which<p>() != 30 || which<5>() != 5) return 70;
+    if (that<P{4}>() != 4 || that<p>() != 3 || that<nullptr>() != 1) return 71;
+    if (small<Other{4}>() != 104) return 72;
+    if (plain<K1>() != 42 || unnamed<no_name>() != 5 || scoped<Scoped::b>() != 1 || Owner().get<Owner::two>() != 2) return 73;
+    if (const_of<p>() != 3) return 74;
+    return 42;
+}

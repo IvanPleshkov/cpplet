@@ -202,6 +202,20 @@ bool constant_does_not_convert(const Node& value, const Node& type, SymbolTable&
     if (!of || tree_has_dependent_name_ref(*of) || type_contains_auto_anchor(*of)) return false;
     const ScalarFamily to = scalar_family(&type, st, type_scope), from = scalar_family(of.get(), st, scope);
     const bool from_null = names_nullptr_type(*peel_ref_cv(*of).core, st, scope);
+    if (ast_helpers::peel_cv(&type)->kind != NodeKind::ReferenceType) {
+        // Not an enumeration, which has a declaration as well and no family behind a `decltype(e)`.
+        const auto class_of = [&](const Node& t, const Scope* in) -> const Declaration* {
+            const Declaration* const d = class_decl_for_type(t, st, in, st.instance_registry());
+            return d && d->ast_node && d->ast_node->kind != NodeKind::EnumDecl ? d : nullptr;
+        };
+        const Declaration* const given = from.kind != ScalarFamily::None ? nullptr : class_of(*peel_ref_cv(*of).core, scope);
+        const Declaration* const made = to.kind != ScalarFamily::None ? nullptr : class_of(type, type_scope);
+        if (given && to.kind != ScalarFamily::None) return class_provably_has_no_conversion_function(*given, st);   // `P{4}` for an `int`
+        const bool other = made && !made->is_template && (given ? !given->is_template && given->ast_node != made->ast_node
+            && !derives_from(given, made, st) && class_provably_has_no_conversion_function(*given, st)
+            : from.kind != ScalarFamily::None);
+        if (other) return converting_constructor_takes(value, type, st, scope, type_scope) == false;
+    }
     if (ast_helpers::peel_cv(&type)->kind == NodeKind::ReferenceType
         || (to.kind == ScalarFamily::None && !names_nullptr_type(type, st, type_scope))
         || (from.kind == ScalarFamily::None && !from_null && of->kind != NodeKind::ArrayType)) return false;

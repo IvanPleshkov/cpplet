@@ -15,7 +15,9 @@
 
 #include "parser/ast.h"
 #include "parser/literal_value.h"
+#include "semantics/argument_values.h"
 #include "semantics/builtin_kinds.h"
+#include "semantics/deduce.h"
 #include "semantics/scope_builder.h"
 #include "semantics/symbol_table.h"
 
@@ -60,6 +62,7 @@ struct ClassParam {
     bool pack = false;
     const NamedClass* cls = nullptr;
     const Node* type = nullptr;   // as written: `FixedString`, `n::FixedString`, `FixedString<4>`
+    bool certain = false;         // every template of the name has this parameter
 };
 
 // A piece of an initializer made of literals: a bracket, the name of a member ('.'), a type ('t'), an
@@ -82,6 +85,7 @@ struct Maker {
     const Node* params = nullptr;
     const Node* value = nullptr;
     bool of_class = false;
+    bool in_template = false;
 };
 
 struct Object {
@@ -162,8 +166,17 @@ private:
     SymbolTable& st_;
     std::unordered_map<std::string_view, std::vector<std::unique_ptr<NamedClass>>> classes_;
     std::unordered_map<std::string_view, std::vector<ClassParam>> templates_;
+    std::unordered_map<std::string_view, std::size_t> templates_named_;   // how many
     std::unordered_map<std::string_view, std::vector<ClassParam>> autos_;   // the parameters `auto` of a template, without a class
     std::size_t closures_ = 0;
+    std::size_t arguments_ = 0;                                  // that the backend has to compute
+    std::size_t outsides_ = 0;                                   // constants of blocks with a copy in the namespace
+    const Node* around_ = nullptr;                               // the current declaration of a namespace
+    std::optional<std::unordered_set<std::string_view>> unlisted_;       // `add_unlisted_names` of it, once they are asked for
+    bool using_inside_ = false;                                  // it has a using-directive
+    std::unordered_set<std::string_view> member_names_;                  // of the classes
+    std::vector<std::pair<const Node*, std::size_t>> classes_open_;      // the classes around, null for that of `int C::f()`, and how many `locals_` are outside
+    std::unordered_map<const Node*, std::pair<NodePtr, const Node*>> outside_;   // constants of blocks and their copies in front of a declaration
     std::unordered_map<std::string_view, std::size_t> inner_names_;   // declared in a function, a class or a template, how often
     std::unordered_set<std::string_view> inner_types_;                // those that may name a type or a namespace
     std::vector<std::unique_ptr<Enumeration>> enumerations_;
@@ -192,7 +205,7 @@ private:
         List& list;
         std::size_t size;
         explicit Inside(List& l) : list(l), size(l.size()) {}
-        ~Inside() { list.resize(size); }
+        ~Inside() { list.erase(list.begin() + static_cast<std::ptrdiff_t>(size), list.end()); }
         Inside(const Inside&) = delete;
         Inside& operator=(const Inside&) = delete;
     };
@@ -257,6 +270,7 @@ private:
         };
         Maker m{in};
         m.of_class = !classes_around_.empty();
+        m.in_template = in_template;
         m.in.insert(m.in.end(), classes_around_.begin(), classes_around_.end());
         m.type = f->children[0].get();
         const Node* body = nullptr;
@@ -457,6 +471,7 @@ private:
         if (!slot || slot->kind == NodeKind::TemplateId) return;   // a specialization has parameters of its own
         const std::string_view name = declared_name_of(*last_name(slot), st_);
         if (name.empty()) return;
+        ++templates_named_[name];
         const auto autos = auto_params(params);
         if (!autos.empty()) autos_[name].insert(autos_[name].end(), autos.begin(), autos.end());
         auto found = class_params(params, in);
@@ -465,19 +480,25 @@ private:
         known.insert(known.end(), found.begin(), found.end());
     }
 
-    void collect_inner_names(const Node& n, bool inner) {
+    // `member`: `n` is declared in a class, or is an enumeration or a template there.
+    void collect_inner_names(const Node& n, bool inner, bool member = false) {
+        const bool is_member = member;
+        if (member && n.kind == NodeKind::UsingDecl && !n.children.empty()) member_names_.insert(last_name_text(n.children[0].get()));
         inner = inner || n.kind == NodeKind::TemplateParamList || n.kind == NodeKind::ParamList
             || n.kind == NodeKind::ClassBody || n.kind == NodeKind::Block;
+        if (n.kind == NodeKind::ClassBody) member = true;
+        else if (n.kind != NodeKind::DeclModifierList && n.kind != NodeKind::TemplateDecl && n.kind != NodeKind::EnumDecl) member = false;
         if (inner)
             for (std::size_t i = first_name(n.kind); i < n.children.size(); ++i) {
                 if (n.children[i] && n.children[i]->kind == NodeKind::NameRef) {
                     ++inner_names_[n.children[i]->text];
+                    if (is_member) member_names_.insert(n.children[i]->text);
                     if (!names_a_value(n.kind)) inner_types_.insert(n.children[i]->text);
                 }
                 if (n.kind != NodeKind::StructuredBindingDecl) break;
             }
         for (const auto& c : n.children)
-            if (c) collect_inner_names(*c, inner);
+            if (c) collect_inner_names(*c, inner, member);
     }
 
     static bool names_a_value(NodeKind k) {
@@ -1313,21 +1334,25 @@ private:
         const NamedClass& cls = *param.cls;
         if (last_name_text(&arg).substr(0, 9) == "__object_") return nullptr;   // done for another template of the name
         std::optional<Object> value;
-        if (arg.kind == NodeKind::NameRef || arg.kind == NodeKind::QualifiedName || (arg.kind == NodeKind::TemplateId && !shared)) {
+        if (arg.kind == NodeKind::NameRef || arg.kind == NodeKind::QualifiedName || (arg.kind == NodeKind::TemplateId && (!shared || param.certain))) {
             const Declared* d = meaning(arg);
             if (d && d->decl->kind == NodeKind::UsingDecl) d = meaning(*d->decl->children[0]);
             if (d && d->decl->kind == NodeKind::UsingDecl) d = nullptr;
-            if (d ? d->decl->kind != NodeKind::VarDecl && d->decl->kind != NodeKind::ParamDecl : shared && classes_.count(last_name_text(&arg)) != 0) return nullptr;   // a type
+            if (d ? d->decl->kind != NodeKind::VarDecl && d->decl->kind != NodeKind::ParamDecl : shared && !param.certain && classes_.count(last_name_text(&arg)) != 0) return nullptr;   // a type
             const Node& declared = d ? *d->decl->children[0] : arg;
             const bool deduced = d && param.type->kind == NodeKind::TemplateId && d->decl->children[0]->kind != NodeKind::TemplateId && d->decl->children[0]->kind != NodeKind::BuiltinType;
             const Node& type = deduced ? *param.type : declared;
-            if (type.kind == NodeKind::BuiltinType && type.keyword_id != KeywordId::Auto) return nullptr;
+            if (type.kind == NodeKind::BuiltinType && type.keyword_id != KeywordId::Auto) return d && (!shared || param.certain) ? object_by_value(arg, nullptr, param, false, d, true) : nullptr;
             if (d && d->constant) {
                 const View from = view_of(*d);
                 if (type.kind == NodeKind::BuiltinType || ((!d->local || !hidden(declared)) && class_named(declared, *from.in) == &cls))
                     value = value_of(*d->decl->children[2], type, cls, from);
             }
+            if (d || !shared || param.certain)
+                if (NodePtr name = object_by_value(arg, value ? &*value : nullptr, param, false, d,
+                                                   d && type.kind != NodeKind::BuiltinType && class_named(type, *view_of(*d).in) != &cls)) return name;
             if (declaring_ && (spelled_.count(&cls) || (!value && families_.count(&cls))) && (d || !shared)) refuse(arg, cls);
+            if (!value && shared && arg.kind == NodeKind::TemplateId) return nullptr;
             if (!value) unclear_.emplace(&cls, arg.start_loc);   // is known by its name only
         } else if (arg.kind != NodeKind::CallExpr || !class_hidden(arg)) {
             value = value_of(arg, *param.type, cls, {&here_, View::Here});
@@ -1337,6 +1362,14 @@ private:
             list->children.push_back(deep_copy(arg));
             value = value_of(*kept_.emplace_back(std::move(list)), *param.type, cls, {&here_, View::Here});
             if (value && std::none_of(value->parts.begin(), value->parts.end(), [](const Part& p) { return p.what == 'c'; })) value.reset();
+        }
+        const bool sure = !shared || param.certain || (arg.kind == NodeKind::CallExpr && class_returned(arg) == &cls);
+        const bool expression = is_value(arg, param, !sure);
+        if (expression && depends(arg)) {
+            by_backend_[&cls].open = true;
+        } else if (arg.kind != NodeKind::NameRef && arg.kind != NodeKind::QualifiedName && arg.kind != NodeKind::TemplateId
+                   && (value || expression || (sure && is_number(arg)))) {
+            if (NodePtr name = object_by_value(arg, value ? &*value : nullptr, param, expression)) return name;
         }
         if (!value && is_value(arg, param, shared) && depends(arg))
             if (NodePtr parts = parts_of(arg, cls)) return member_of_family(std::move(parts), cls, arg);
@@ -1350,7 +1383,10 @@ private:
         auto same = objects.end();
         for (auto o = objects.begin(); o != objects.end(); ++o) {
             const Same s = same_value(*o, *value, cls.lists);
-            if (s == Same::Unclear) unclear_.emplace(&cls, arg.start_loc);
+            if (s == Same::Unclear) {
+                unclear_.emplace(&cls, arg.start_loc);
+                by_backend_[&cls].needed = true;
+            }
             if (s == Same::Yes) same = o;
         }
         if (same == objects.end()) {
@@ -1365,6 +1401,207 @@ private:
         }
         if (same->name.empty()) declare(*same, cls, arg);
         return global_name(same->in, same->name, arg);
+    }
+
+    // ---- the objects of an argument whose value only the backend computes (argument_values.h) ----
+
+    // The arguments of a class that are looked at by their values: `P::loop(4)`, a constant that is `P::loop(4)`.
+    struct ByBackend {
+        bool needed = false;       // there is one that nothing else tells from the others
+        bool open = false;         // one of them has no place in a constant of the namespace: they are as they were before
+        bool named = false;        // there is a constant without a known value
+        std::unordered_set<std::string> looks = {};   // the arguments that do not look the same
+    };
+    std::unordered_map<const NamedClass*, ByBackend> by_backend_;
+
+    // The name of the constant with the value of `arg`; null when the arguments of its class are told apart without that.
+    // `named`: the constant whose name `arg` is. `expression`: `arg` is neither a name nor a number. `converted`: the
+    // constant may be of another type, and the object is what a constructor makes of it.
+    NodePtr object_by_value(const Node& arg, const Object* value, const ClassParam& param, bool expression, const Declared* named = nullptr,
+                            bool converted = false) {
+        if (!semantics::notes_arguments()) return nullptr;
+        const NamedClass& cls = *param.cls;
+        ByBackend& all = by_backend_[&cls];
+        std::string look;   // of two that look the same it is taken for granted, until the backend has their values, that they are
+        if (value) look = pieces_of(*value);
+        else if (named) look = '@' + std::to_string(reinterpret_cast<std::uintptr_t>(named->decl));
+        else append_node_shape(arg, look);
+        if (!declaring_) {
+            all.looks.insert(std::move(look));
+            if (value) return nullptr;
+            if (!can_stand_in_the_namespace(param) || !copy_for_the_namespace(arg)) all.open = true;
+            all.needed = all.needed || expression || converted;
+            all.named = true;
+            return nullptr;
+        }
+        if (all.open || !(all.needed || (all.named && all.looks.size() > 1))) return nullptr;
+        semantics::NotedArgument noted;
+        noted.variable = st_.intern("__object_argument_" + std::to_string(++arguments_));
+        noted.in = here_;
+        noted.of_class = path_text(cls);
+        noted.look = std::move(look);
+        noted.at = arg.start_loc;
+        noted.tu_index = arg.tu_index;
+        noted.is_expression = expression;
+        if (value) {
+            declare_object(*value, cls, noted.variable, arg);
+        } else {
+            const Node* init = &arg;
+            while (init->kind == NodeKind::ParenExpr && init->children.size() == 1) init = init->children[0].get();
+            NodePtr copy = copy_for_the_namespace(*init);
+            declare_constant(noted.variable, type_of_argument(param, arg), std::move(copy), arg);
+        }
+        noted.user = declare_user(noted.variable, arg);
+        const semantics::NotedArgument* const equal = semantics::note_argument(std::move(noted));
+        return global_name(equal->in, equal->variable, arg);
+    }
+
+    // `FixedString`, `n::FixedString`, `FixedString<4>`, `auto`, as the constant of the namespace names it.
+    NodePtr type_of_argument(const ClassParam& param, const Node& at) const {
+        if (param.type->kind == NodeKind::BuiltinType) return deep_copy(*param.type);
+        NodePtr type = global_name(param.cls->in, param.cls->name, at);
+        if (param.type->kind != NodeKind::TemplateId) return type;
+        auto id = make_node(NodeKind::TemplateId, at);
+        id->children.push_back(std::move(type));
+        id->children.push_back(deep_copy(*param.type->children[1]));
+        return id;
+    }
+
+    bool can_stand_in_the_namespace(const ClassParam& param) const {
+        std::vector<Part> parts;
+        return param.type->kind != NodeKind::TemplateId || (param.type->children.size() > 1 && add_parts(*param.type->children[1], parts));
+    }
+
+    // A copy of `n` that means in front of the declaration around it what `n` means here; null when there may be none. A
+    // constant of a block or a class becomes one of the namespace: `constexpr P l{5}; Grid<l.next()> g;`.
+    NodePtr copy_for_the_namespace(const Node& n) {
+        if (!unlisted_) {
+            unlisted_.emplace();
+            using_inside_ = false;
+            add_unlisted_names(*around_);
+        }
+        NodePtr copy = using_inside_ ? nullptr : deep_copy(n);
+        return copy && move_outside(copy, locals_.size()) ? std::move(copy) : nullptr;
+    }
+
+    // The names that `n` declares for more than the node that they stand in: `locals_` has them no longer when they are used.
+    void add_unlisted_names(const Node& n) {
+        const auto add = [&](const Node* c) { if (c && c->kind == NodeKind::NameRef) unlisted_->insert(c->text); };
+        if (n.kind == NodeKind::UsingDirective) using_inside_ = true;
+        if ((n.kind == NodeKind::Enumerator || n.kind == NodeKind::Capture) && !n.children.empty()) add(n.children[0].get());
+        const bool loop = n.kind == NodeKind::RangeForStmt || n.kind == NodeKind::TemplateForStmt;
+        for (const auto& c : n.children) {
+            if (loop) add(c.get());
+            if (loop && c && c->kind == NodeKind::StructuredBindingDecl)
+                for (const auto& name : c->children) add(name.get());
+            if (n.kind == NodeKind::ForStmt && c && c->kind == NodeKind::Block && c == n.children[0])   // `for (int i = 0, k = 1;;)`
+                for (const auto& d : c->children)
+                    if (d) each_name(*d, [&](std::string_view name, const Node*, bool) { unlisted_->insert(name); });
+            if (c) add_unlisted_names(*c);
+        }
+    }
+
+    // `visible`: how many of `locals_` are declared where `slot` stands.
+    bool move_outside(NodePtr& slot, std::size_t visible) {
+        Node& n = *slot;
+        if (n.kind == NodeKind::ThisExpr || n.kind == NodeKind::LambdaExpr || n.kind == NodeKind::RequiresExpr || n.kind == NodeKind::Block) return false;
+        if (n.kind == NodeKind::NameRef) {
+            if (n.is_global_qualified) return true;
+            if (unlisted_->count(n.text)) return false;
+            std::size_t at = visible;
+            while (at > 0 && locals_[at - 1].first != n.text) --at;
+            if (may_be_a_member(n.text, at)) return false;
+            if (at == 0) return true;
+            NodePtr outside = constant_outside(at - 1, n);
+            if (!outside) return false;
+            slot = std::move(outside);
+            return true;
+        }
+        const bool members_follow = n.kind == NodeKind::MemberAccess || n.kind == NodeKind::QualifiedName;
+        for (std::size_t i = n.kind == NodeKind::DesignatedInit ? 1 : 0; i < n.children.size(); ++i) {
+            NodePtr& c = n.children[i];
+            const bool member = i > 0 ? members_follow : n.kind == NodeKind::QualifiedName && n.is_global_qualified;
+            if (!c || (member && c->kind == NodeKind::NameRef)) continue;
+            const bool with_arguments = member && c->kind == NodeKind::TemplateId && c->children.size() > 1 && c->children[1];
+            if (!move_outside(with_arguments ? c->children[1] : c, visible)) return false;
+        }
+        return true;
+    }
+
+    // Does a class around that is further inside than `locals_[at - 1]` have a member `name`? It may be declared behind the
+    // use, or in a base, or the class is not to be seen: `int C::f() { … }`.
+    bool may_be_a_member(std::string_view name, std::size_t at) const {
+        return member_names_.count(name) != 0 && std::any_of(classes_open_.begin(), classes_open_.end(), [&](const auto& c) {
+            const auto& [decl, begin] = c;
+            if (at > begin) return false;
+            return !decl || std::any_of(decl->children.begin(), decl->children.end(), [&](const NodePtr& part) {
+                return part && (part->kind == NodeKind::BaseSpec || (part->kind == NodeKind::ClassBody && declares_member(*part, name))); });
+        });
+    }
+
+    static bool declares_member(const Node& n, std::string_view name) {
+        bool found = false;
+        each_name(n, [&](std::string_view of, const Node*, bool) { found = found || of == name; });
+        if (n.kind == NodeKind::UsingDecl && !n.children.empty()) found = found || last_name_text(n.children[0].get()) == name;
+        return found || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && declares_member(*c, name); });
+    }
+
+    // The name of a constant of the namespace that has the value of the constant `locals_[index]` of a block or a class.
+    NodePtr constant_outside(std::size_t index, const Node& at) {
+        const Declared d = locals_[index].second;
+        const Node* const type = d.decl->kind == NodeKind::VarDecl && d.decl->children.size() == 3 && d.decl->children[2] ? d.decl->children[0].get() : nullptr;
+        const bool number = type && type->kind == NodeKind::QualifiedType && !type->children.empty() && type->children[0]
+            && type->children[0]->kind == NodeKind::BuiltinType && type->keyword_id == KeywordId::Const;   // `const int n = 4;`
+        if (!type || !(d.constant || number)) return nullptr;
+        const auto known = outside_.find(d.decl);
+        if (known != outside_.end() && known->second.second == around_) return deep_copy(*known->second.first);
+        NodePtr copy = deep_copy(*type), init = deep_copy(*d.decl->children[2]);
+        if (!move_outside(copy, index) || !move_outside(init, index)) return nullptr;
+        if (!declaring_) return deep_copy(at);
+        const std::string_view name = st_.intern("__object_outside_" + std::to_string(++outsides_));
+        declare_constant(name, std::move(copy), std::move(init), at);
+        NodePtr outside = global_name(here_, name, at);
+        outside_[d.decl] = {deep_copy(*outside), around_};
+        return outside;
+    }
+
+    // `inline void __object_user_1() { __object_argument_1; }`
+    const Node* declare_user(std::string_view constant, const Node& at) {
+        const auto name = [&](std::string_view text) {
+            auto n = make_node(NodeKind::NameRef, at);
+            n->text = text;
+            return n;
+        };
+        auto statement = make_node(NodeKind::ExprStmt, at);
+        statement->children.push_back(name(constant));
+        auto body = make_node(NodeKind::Block, at);
+        body->children.push_back(std::move(statement));
+        auto type = make_node(NodeKind::BuiltinType, at);
+        type->keyword_id = KeywordId::Void;
+        auto function = make_node(NodeKind::FuncDef, at);
+        function->children.push_back(std::move(type));
+        function->children.push_back(name(st_.intern("__object_user_" + std::to_string(arguments_))));
+        function->children.push_back(make_node(NodeKind::ParamList, at));
+        function->children.push_back(std::move(body));
+        const Node* const made = function.get();
+        auto decl = make_node(NodeKind::DeclModifierList, at);
+        decl->children.push_back(make_node(NodeKind::TokenKw, at));
+        decl->children.back()->keyword_id = KeywordId::Inline;
+        decl->children.push_back(std::move(function));
+        pending_.push_back(std::move(decl));
+        return made;
+    }
+
+    static std::string path_text(const NamedClass& cls) {
+        std::string text(cls.name);
+        for (const std::string_view part : cls.in) text.append("::").append(part);
+        return text;
+    }
+
+    static std::string pieces_of(const Object& object) {
+        std::string text;
+        for (const Part& p : object.parts) text += p.what + p.text + '/' + std::to_string(p.integer);
+        return text;
     }
 
     // ---- the objects of an argument whose value depends on a parameter ----
@@ -1474,15 +1711,16 @@ private:
             NodePtr parts = cls && !unclear_.count(cls) ? parts_of(arg, *cls) : nullptr;
             return parts ? member_of_family(std::move(parts), *cls, arg) : nullptr;
         }
-        if (!declaring_) return nullptr;
-        if (arg.kind == NodeKind::LambdaExpr) return object_of_closure(arg, *param.type);
+        if (arg.kind == NodeKind::LambdaExpr) return declaring_ ? object_of_closure(arg, *param.type) : nullptr;
         const Node* type = param.type;
         const Node* init = &arg;
         View from{&here_, View::Here};
+        const Declared* named = nullptr;
         if (arg.kind == NodeKind::NameRef || arg.kind == NodeKind::QualifiedName) {
             const Declared* d = meaning(arg);
             if (d && d->decl->kind == NodeKind::UsingDecl) d = meaning(*d->decl->children[0]);
             if (!d || !d->constant) return nullptr;
+            named = d;
             type = d->decl->children[0].get();
             init = d->decl->children[2].get();
             if (d->local && hidden(*type)) return nullptr;
@@ -1491,12 +1729,31 @@ private:
         const Node* const names = type->kind != NodeKind::BuiltinType ? type
             : type->keyword_id == KeywordId::Auto && init->kind == NodeKind::CallExpr ? init->children[0].get() : nullptr;
         if (!names || (init == &arg && hidden(*names))) return nullptr;
-        const NamedClass* const cls = class_named(*names, *from.in);
-        const std::optional<Object> value = cls && !unclear_.count(cls) ? value_of(*init, *type, *cls, from) : std::nullopt;
-        if (!value) return nullptr;
+        const NamedClass* cls = class_named(*names, *from.in);
+        if (!cls && init == &arg) cls = class_returned(arg);
+        const std::optional<Object> value = cls ? value_of(*init, *type, *cls, from) : std::nullopt;
+        if (cls && !depends(arg))
+            if (NodePtr name = object_by_value(arg, value ? &*value : nullptr, {param.index, param.pack, cls, param.type}, false, named)) return name;
+        if (!value || !declaring_ || unclear_.count(cls)) return nullptr;
         for (const Object& o : objects_[cls])
             if (same_value(o, *value, cls->lists) == Same::Unclear) return nullptr;
         return object_for(arg, {param.index, param.pack, cls, param.type}, true);
+    }
+
+    // The class that every function of the name returns, `P::loop(4)`, `p.next()`; null when there is none.
+    const NamedClass* class_returned(const Node& call) const {
+        const Node* const callee = call.children[0].get();
+        const bool member = callee->kind == NodeKind::MemberAccess && callee->children.size() == 2 && callee->children[1];
+        const auto known = makers_.find(last_name_text(member ? callee->children[1].get() : callee));
+        const Declared* const d = member ? nullptr : meaning(*callee);
+        if (known == makers_.end() || (d && (d->decl->kind == NodeKind::VarDecl || d->decl->kind == NodeKind::ParamDecl))) return nullptr;
+        const NamedClass* cls = nullptr;
+        for (const Maker& m : known->second) {
+            const NamedClass* const returned = m.type && !m.in_template ? class_named(*m.type, m.in) : nullptr;
+            if (!returned || (cls && cls != returned)) return nullptr;
+            cls = returned;
+        }
+        return cls;
     }
 
     // `[](int a, int b) { return a < b; }`: an object of its own for each lambda expression.
@@ -1539,11 +1796,12 @@ private:
     }
 
     void declare(Object& object, const NamedClass& cls, const Node& at) {
-        std::string key(cls.name);
-        for (const std::string_view part : cls.in) key.append("::").append(part);
-        for (const Part& p : object.parts) key += p.what + p.text + '/' + std::to_string(p.integer);
-        object.name = st_.intern("__object_" + std::string(cls.name) + "_" + std::to_string(fnv1a(key)));
+        object.name = st_.intern("__object_" + std::string(cls.name) + "_" + std::to_string(fnv1a(path_text(cls) + pieces_of(object))));
         object.in = here_;
+        declare_object(object, cls, object.name, at);
+    }
+
+    void declare_object(const Object& object, const NamedClass& cls, std::string_view name, const Node& at) {
         NodePtr type = global_name(cls.in, cls.name, at);
         if (object.type->kind == NodeKind::TemplateId) {
             auto id = make_node(NodeKind::TemplateId, at);
@@ -1563,7 +1821,7 @@ private:
             value->is_pack = true;
             value->children.push_back(deep_copy(init));
         }
-        declare_constant(object.name, std::move(type), std::move(value), at);
+        declare_constant(name, std::move(type), std::move(value), at);
     }
 
     // `inline constexpr <type> <name> = <value>;` in front of the current declaration.
@@ -1597,6 +1855,8 @@ private:
                 continue;
             }
             here_ = in;
+            around_ = c;
+            unlisted_.reset();
             rewrite(body.children[i]);
             for (NodePtr& object : std::exchange(pending_, {})) {
                 body.children.insert(body.children.begin() + static_cast<std::ptrdiff_t>(i), std::move(object));
@@ -1628,6 +1888,9 @@ private:
         const Node* const declared = declared_name_slot(*slot);
         const bool outer = std::exchange(in_class_, in_class_ || slot->kind == NodeKind::ClassBody || (declared && declared->kind == NodeKind::QualifiedName));
         {
+            const Inside classes_of_the_node(classes_open_);
+            if (slot->kind == NodeKind::ClassDecl) classes_open_.push_back({slot.get(), locals_.size()});
+            else if (declared && declared->kind == NodeKind::QualifiedName) classes_open_.push_back({nullptr, locals_.size()});
             const Inside names_of_the_node(locals_);
             const bool one_scope = slot->kind != NodeKind::DeclModifierList && slot->kind != NodeKind::ParamList && slot->kind != NodeKind::TemplateParamList;
             if (one_scope)
@@ -1651,10 +1914,13 @@ private:
             const auto known = head ? templates_.find(name) : templates_.end();
             if (known == templates_.end()) return;
             const bool shared = others_.count(known->first) != 0;
-            for (const ClassParam& p : known->second)
+            for (ClassParam p : known->second) {
+                const auto same = [&](const ClassParam& o) { return o.index == p.index && o.cls == p.cls && o.pack == p.pack; };
+                p.certain = static_cast<std::size_t>(std::count_if(known->second.begin(), known->second.end(), same)) == templates_named_.find(known->first)->second;
                 for (std::size_t i = p.index; i < n.children[1]->children.size() && (p.pack || i == p.index); ++i)
                     if (!is_function_type(n.children[1]->children[i].get()))
                         replace(n.children[1]->children[i], p, shared || known->second.size() > 1);
+            }
         } else if (n.kind == NodeKind::TemplateParamList) {
             for (const ClassParam& p : class_params(n, here_))
                 if (n.children[p.index]->children.size() > 2) replace(n.children[p.index]->children[2], p, false);

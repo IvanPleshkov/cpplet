@@ -31,6 +31,7 @@
 #include "semantics/name_inherited_classes.h"
 #include "semantics/overload.h"
 #include "semantics/constraint.h"
+#include "semantics/argument_values.h"
 #include "semantics/constraint_values.h"
 #include "semantics/deduce.h"
 #include "semantics/value_category.h"
@@ -928,18 +929,23 @@ int Compiler::run_pipeline(Stage stop) {
     // made again (constraint_values.h). One that hangs on another takes a run more.
     const Diagnostics before = diagnostics_;
     semantics::forget_values_of_atoms();
+    semantics::forget_values_of_arguments();
+    const auto does_not_settle = [&](const SourceLocation& at, std::uint32_t tu_index, const char* what) {
+        DiagnosticLocation loc;
+        loc.line = at.line;
+        loc.column = at.column;
+        loc.tu_index = tu_index;
+        diagnostics_.error(loc, std::string("the value of this ") + what + " depends on what it chooses itself, and does not settle");
+        diagnostics_.emit_to(std::cerr);
+        return 1;
+    };
     for (;;) {
         if (const std::optional<int> result = run_once(stop)) return *result;
         diagnostics_ = before;
-        if (const auto atom = semantics::atom_that_does_not_settle()) {
-            DiagnosticLocation loc;
-            loc.line = atom->line;
-            loc.column = atom->column;
-            loc.tu_index = atom->tu_index;
-            diagnostics_.error(loc, "the value of this constraint depends on what it chooses itself, and does not settle");
-            diagnostics_.emit_to(std::cerr);
-            return 1;
-        }
+        if (const auto atom = semantics::atom_that_does_not_settle())
+            return does_not_settle({0, atom->line, atom->column}, atom->tu_index, "constraint");
+        if (const auto argument = semantics::argument_that_does_not_settle())
+            return does_not_settle(argument->at, argument->tu_index, "template argument");
     }
 }
 
@@ -959,6 +965,7 @@ std::optional<int> Compiler::run_once(Stage stop) {
     // n1-r2 — and for the enumerator fold's per-EnumDecl list memo.
     semantics::reset_fold_constants_process_state();
     semantics::forget_noted_atoms(/*note=*/stop >= Stage::TreeIr);
+    semantics::forget_noted_arguments(/*note=*/stop >= Stage::TreeIr);
     // #2723 — and for the unsatisfied-placeholder records drained after
     // the resolve fixpoint.
     reset_resolve_auto_process_state();
@@ -1432,8 +1439,9 @@ std::optional<int> Compiler::run_once(Stage stop) {
     // Is this the program's error, or that of a guess? A tree with errors is not lowered. When it has asked for an atom of a
     // constraint that only the backend computes, the functions of the atoms alone are: do they have the values assumed here?
     const auto errors_are_final = [&] {
-        if (!semantics::has_noted_atoms()) return true;
-        const std::vector<const Node*> functions = semantics::functions_of_noted_atoms(st);
+        std::vector<const Node*> functions = semantics::functions_of_noted_arguments();
+        if (!semantics::has_noted_atoms() && functions.empty()) return true;
+        for (const Node* const f : semantics::functions_of_noted_atoms(st)) functions.push_back(f);
         Diagnostics unheard;
         const std::unique_ptr<ir::Module> decide = ir::lower_to_ir(*root, st, unheard, registry, *target_, input_path_, &functions);
         decide->source_file_path = input_path_;
@@ -1441,7 +1449,8 @@ std::optional<int> Compiler::run_once(Stage stop) {
         ir::CpsInterpBackend interpreter;
         interpreter.set_symbol_table(&st);
         interpreter.load(*decide);
-        return !semantics::compute_noted_atoms(st, *decide, interpreter, semantics::AtomModule::OfRejected);
+        const bool others = semantics::compute_noted_arguments(*decide, interpreter, nullptr);
+        return !semantics::compute_noted_atoms(st, *decide, interpreter, semantics::AtomModule::OfRejected) && !others;
     };
 
     // ---- PRELUDE: ambiguity + dependent-name + reflection/splice folding ----
@@ -2084,7 +2093,8 @@ std::optional<int> Compiler::run_once(Stage stop) {
         if (semantics::compute_calls_left_to_the_backend(*module, evaluator)) any_folded = true;
         if (semantics::compute_noted_atoms(st, *module, evaluator, semantics::AtomModule::First)) return std::nullopt;
     }
-    if (semantics::compute_noted_atoms(st, *module, evaluator, semantics::AtomModule::Last)) return std::nullopt;
+    const bool others = semantics::compute_noted_arguments(*module, evaluator, &diagnostics_);
+    if (semantics::compute_noted_atoms(st, *module, evaluator, semantics::AtomModule::Last) || others) return std::nullopt;
 
     semantics::record_immediate_calls_in_instances(*root, st, *module);
 

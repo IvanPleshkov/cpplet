@@ -1,0 +1,2 @@
+<unknown>:9:15: error: this template argument is no constant expression
+<unknown>:10:15: error: this template argument is no constant expression: a call of `run`, which is not constexpr

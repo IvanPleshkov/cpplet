@@ -9,14 +9,16 @@ class SymbolTable;
 // FixedString <name> = "id";`, one for each value in the program: the template parameter object. So
 // `Grid<gs>` and `Grid<Size(3, 0x4)>` are one class ([temp.type]/1).
 //
-// A constant with another initializer stays an argument by its name, one with a template parameter in it
-// stays as written. Where that is not enough, the pass
-// throws a std::runtime_error with the place: for a value that is not made of literals (`Size{W, H}`),
-// and for a class with two arguments that may or may not be equal. What it takes for granted: a
-// constructor gives different objects for different arguments.
+// The value of `P::loop(4)`, of `p.next()` or of a constant made by one of them only the backend computes. Such an argument
+// becomes a constant of the namespace, too, and which of them are equal is found out at the end of the run
+// (argument_values.h). It has to mean there what it means in its place: a constant of a block goes with it, the name of a
+// member of a class or a using-directive in the function keeps it where it is. Then, and for a value with a template
+// parameter in it, a constant is an argument by its name and an expression stays as written. Where that is not enough, the
+// pass throws a std::runtime_error with the place: for a value that is not known, and for a class with two arguments that
+// may or may not be equal. What it takes for granted: a constructor gives different objects for different literals.
 //
 // For `template<auto C>` the class is the one that the argument names, `S<Less{}>`: the same objects, but
-// an argument whose value is not known stays as written. A lambda expression without captures,
+// an argument of a class that is not known stays as written. A lambda expression without captures,
 // `S<[](int a, int b) { return a < b; }>`, gets an object of its own.
 //
 // `"id"_name` with a literal operator template of such a parameter is `operator""_name<"id">()`

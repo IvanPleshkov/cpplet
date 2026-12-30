@@ -1,0 +1,12 @@
+// The value of a template argument of class type is a constant expression ([temp.arg.nontype]/2, #3492).
+struct P { int a; };
+constexpr P small(int n) { if (n > 2) throw 1; P x{n}; ++x.a; return x; }
+P run(int n) { P x{n}; ++x.a; return x; }
+template <P V> struct B { static constexpr int v = V.a; };
+int main() {
+    int n = 1;
+    int a = B<small(2)>::v;   // is one
+    int b = B<small(3)>::v;
+    int c = B<run(1)>::v;
+    return a + b + c + n;
+}
