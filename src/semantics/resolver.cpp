@@ -359,50 +359,102 @@ bool is_type_node(const Node& n) {
 // type-id is the only reading (and the one [temp.arg]/3 picks). One
 // VALUE operand (`Buf<T(n)>`, a functional-cast NTTP) keeps the call.
 //
-// Is `e` the parameter `T* p`, `T& p` or `T*& p` of a function type, folded as a product or a
-// bit-and? Its first name is a type.
-bool is_named_parameter(const Node& e, Scope* current, const SymbolTable& st) {
-    const auto is_ptr_operator = [](PunctuatorId id) {
-        return id == PunctuatorId::Star || id == PunctuatorId::Amp || id == PunctuatorId::LogicalAnd;
+bool operand_names_type(const Node& n, Scope* current, const SymbolTable& st);   // below
+NodePtr parameter_of_operand(NodePtr e, Scope* current, const SymbolTable& st);
+
+bool is_ptr_operator(PunctuatorId id) {
+    return id == PunctuatorId::Star || id == PunctuatorId::Amp || id == PunctuatorId::LogicalAnd;
+}
+
+NodePtr node_at(NodeKind kind, const Node& from) {
+    auto n = std::make_unique<Node>();
+    n->kind = kind;
+    n->start_loc = from.start_loc;
+    n->end_loc = from.end_loc;
+    n->tu_index = from.tu_index;
+    return n;
+}
+
+NodePtr type_around(NodePtr type, PunctuatorId by, const Node& from) {
+    auto outer = node_at(by == PunctuatorId::Star ? NodeKind::PointerType : NodeKind::ReferenceType, from);
+    if (by != PunctuatorId::Star) outer->punct_id = by;
+    outer->children.push_back(std::move(type));
+    return outer;
+}
+
+// A declarator that was folded as an expression: `p`, `*p`, `(&p)[3]`, `(*p)(int)`. `type` becomes the type of its
+// name with it. In `T (&p)[3]`, which reads as a call of `T`, the declarator is all but `base`.
+bool read_declarator(const Node& d, const Node* base, NodePtr& type, NodePtr& name, Scope* current, const SymbolTable& st) {
+    const auto inner = [&](const Node& n) { return read_declarator(n, base, type, name, current, st); };
+    if (&d == base) return read_declarator(*d.children[1]->children[0], nullptr, type, name, current, st);
+    switch (d.kind) {
+        case NodeKind::NameRef:
+            name = deep_copy(d);
+            return !base;
+        case NodeKind::ParenExpr: return d.children.size() == 1 && d.children[0] && inner(*d.children[0]);
+        case NodeKind::UnaryOp:
+            if (base || !is_ptr_operator(d.punct_id) || d.children.size() != 1 || !d.children[0]) return false;
+            type = type_around(std::move(type), d.punct_id, d);
+            return inner(*d.children[0]);
+        case NodeKind::SubscriptExpr: {
+            if (d.children.empty() || d.children.size() > 2 || !d.children[0]) return false;
+            auto array = node_at(NodeKind::ArrayType, d);
+            array->children.push_back(std::move(type));
+            if (d.children.size() == 2 && d.children[1]) array->children.push_back(deep_copy(*d.children[1]));
+            type = std::move(array);
+            return inner(*d.children[0]);
+        }
+        case NodeKind::CallExpr: {
+            if (d.children.size() != 2 || !d.children[0] || !d.children[1] || d.children[1]->kind != NodeKind::ArgList) return false;
+            auto list = node_at(NodeKind::ParamList, *d.children[1]);
+            for (const auto& a : d.children[1]->children) {
+                NodePtr parameter = a && operand_names_type(*a, current, st) ? parameter_of_operand(deep_copy(*a), current, st) : nullptr;
+                if (!parameter) return false;
+                list->children.push_back(std::move(parameter));
+            }
+            auto function = node_at(NodeKind::FunctionType, d);
+            function->children.push_back(std::move(type));
+            function->children.push_back(std::move(list));
+            type = std::move(function);
+            return inner(*d.children[0]);
+        }
+        default: return false;
+    }
+}
+
+// Is `e` a parameter with a name, `T* p`, `T*& p`, `T* p[3]`, `T&& (p)`, `T (&p)[3]` or `T* (*p)(int)`, folded as a
+// product, a bit-and or a call? Its first name is a type. Null for anything else.
+NodePtr named_parameter(const Node& e, Scope* current, const SymbolTable& st) {
+    const Node* base = &e;
+    const bool product = e.kind == NodeKind::BinaryOp && is_ptr_operator(e.punct_id) && e.children.size() == 2 && e.children[0] && e.children[1];
+    const auto names_type = [&](const Node& n) {
+        return (n.kind == NodeKind::NameRef || n.kind == NodeKind::QualifiedName || n.kind == NodeKind::TemplateId) && names_type_only(n, current, st);
     };
-    if (e.kind != NodeKind::BinaryOp || !is_ptr_operator(e.punct_id) || e.children.size() != 2 || !e.children[0]
-        || !e.children[1]) return false;
-    const Node* name = e.children[1].get();
-    while (name->kind == NodeKind::UnaryOp && is_ptr_operator(name->punct_id) && name->children.size() == 1
-           && name->children[0]) name = name->children[0].get();
-    return name->kind == NodeKind::NameRef && names_type_only(*e.children[0], current, st);
+    if (!product) {
+        while ((base->kind == NodeKind::SubscriptExpr || base->kind == NodeKind::CallExpr) && !base->children.empty() && base->children[0]
+               && base->children[0]->kind != NodeKind::NameRef && base->children[0]->kind != NodeKind::QualifiedName && base->children[0]->kind != NodeKind::TemplateId)
+            base = base->children[0].get();
+        if (base->kind != NodeKind::CallExpr || base->children.size() != 2 || !base->children[0] || !base->children[1]
+            || base->children[1]->kind != NodeKind::ArgList || base->children[1]->children.size() != 1 || !base->children[1]->children[0]) return nullptr;
+    }
+    const Node& first = product ? *e.children[0] : *base->children[0];
+    if (!names_type(first)) return nullptr;
+    NodePtr type = deep_copy(first);
+    if (product) type = type_around(std::move(type), e.punct_id, e);
+    NodePtr name;
+    if (!read_declarator(product ? *e.children[1] : e, product ? nullptr : base, type, name, current, st)) return nullptr;
+    auto parameter = node_at(NodeKind::ParamDecl, e);
+    parameter->children.push_back(std::move(type));
+    parameter->children.push_back(std::move(name));
+    return parameter;
 }
 
 // The parameter that the operand `e` of such a call is.
 NodePtr parameter_of_operand(NodePtr e, Scope* current, const SymbolTable& st) {
-    const auto at = [](NodeKind kind, const Node& from) {
-        auto n = std::make_unique<Node>();
-        n->kind = kind;
-        n->start_loc = from.start_loc;
-        n->end_loc = from.end_loc;
-        n->tu_index = from.tu_index;
-        return n;
-    };
-    auto parameter = at(NodeKind::ParamDecl, *e);
-    if (!is_named_parameter(*e, current, st)) {
-        parameter->children.push_back(rules::take_type_id(std::move(e)));
-        return parameter;
-    }
-    const auto add = [&](NodePtr type, PunctuatorId by, const Node& from) {
-        auto outer = at(by == PunctuatorId::Star ? NodeKind::PointerType : NodeKind::ReferenceType, from);
-        if (by != PunctuatorId::Star) outer->punct_id = by;
-        outer->children.push_back(std::move(type));
-        return outer;
-    };
-    NodePtr type = add(std::move(e->children[0]), e->punct_id, *e);
-    NodePtr name = std::move(e->children[1]);
-    while (name->kind == NodeKind::UnaryOp) {
-        type = add(std::move(type), name->punct_id, *name);
-        NodePtr inner = std::move(name->children[0]);
-        name = std::move(inner);
-    }
-    parameter->children.push_back(std::move(type));
-    parameter->children.push_back(std::move(name));
+    if (!operand_names_type(*e, current, st))
+        if (NodePtr named = named_parameter(*e, current, st)) return named;
+    auto parameter = node_at(NodeKind::ParamDecl, *e);
+    parameter->children.push_back(rules::take_type_id(std::move(e)));
     return parameter;
 }
 
@@ -431,7 +483,7 @@ bool try_ptr_functype_template_arg(Node& op, Scope* current,
     }
     if (!names_type_only(*op.children[0], current, st)) return false;
     for (const NodePtr* e : params) {
-        if (!is_type_node(**e) && !names_type_only(**e, current, st) && !is_named_parameter(**e, current, st)) return false;
+        if (!is_type_node(**e) && !names_type_only(**e, current, st) && !named_parameter(**e, current, st)) return false;
     }
     auto at = [](NodeKind kind, const Node& from) {
         auto n = std::make_unique<Node>();
@@ -508,7 +560,7 @@ bool try_functype_template_arg(Node& call, Scope* current,
     }
     for (const auto& c : args->children) {
         if (c && !operand_names_type(is_expansion(*c) ? *c->children[0] : *c, current, st)
-            && !is_named_parameter(*c, current, st)) return false;
+            && !named_parameter(*c, current, st)) return false;
     }
 
     // `CallExpr(Type, ArgList(A…))` -> `FunctionType(Type,

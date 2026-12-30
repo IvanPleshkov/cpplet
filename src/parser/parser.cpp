@@ -860,6 +860,97 @@ bool ends_template_parameters_of_lambda(const std::vector<NodePtr>& sibs) {
     return false;
 }
 
+bool is_type_keyword(const Node* n) {
+    if (!n || n->kind != NodeKind::TokenKw) return n && n->kind == NodeKind::BuiltinType && n->keyword_id != KeywordId::Auto;
+    switch (n->keyword_id) {
+        case KeywordId::Void: case KeywordId::Bool: case KeywordId::Char: case KeywordId::Char8T: case KeywordId::Char16T:
+        case KeywordId::Char32T: case KeywordId::WCharT: case KeywordId::Short: case KeywordId::Int: case KeywordId::Long:
+        case KeywordId::Signed: case KeywordId::Unsigned: case KeywordId::Float: case KeywordId::Double: case KeywordId::Float16:
+        case KeywordId::Float32: case KeywordId::Float64: case KeywordId::Float128: case KeywordId::BFloat16:
+        case KeywordId::GnuFloat128: case KeywordId::Int128: return true;
+        default: return false;
+    }
+}
+
+bool is_ptr_operator(const Node* n) {
+    return rules::is_punct(n, PunctuatorId::Star) || rules::is_punct(n, PunctuatorId::Amp) || rules::is_punct(n, PunctuatorId::LogicalAnd);
+}
+
+// What the tokens between two parentheses say about a list of parameters.
+struct ListOfTypes {
+    bool types = false;       // an element is a type and no expression: `int`, `const K&`, `int(int)`
+    bool function = false;    // one has a list of types of its own: `int(int)`, `K* (*p)(int)`
+    bool grouped = false;     // it has parentheses in it
+    bool named = false;       // an element is `S(S)` or `S(p)`: a parameter or a value, only lookup can tell
+    std::size_t elements = 0;
+};
+
+ListOfTypes read_as_types(const Node& group) {
+    std::vector<const Node*> all;
+    for (const auto& c : group.children)
+        if (c) all.push_back(c.get());
+    ListOfTypes out;
+    const auto at = [&](std::size_t i) { return i < all.size() ? all[i] : nullptr; };
+    const auto ends = [&](std::size_t i) { return i >= all.size() || rules::is_punct(all[i], PunctuatorId::Comma); };
+    bool begins = true;
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        const Node* const c = all[i];
+        if (begins) ++out.elements;
+        if (rules::is_punct(c, PunctuatorId::Less)) {   // a comma in `V<int, char>` ends no element
+            int open = 0;
+            for (; i < all.size(); ++i) {
+                open += rules::is_punct(all[i], PunctuatorId::Less) ? 1 : 0;
+                open -= rules::is_punct(all[i], PunctuatorId::Greater) ? 1 : rules::is_punct(all[i], PunctuatorId::RightShift) ? 2 : 0;
+                if (open <= 0) break;
+            }
+            if (i == all.size()) return {};
+            begins = false;
+            continue;
+        }
+        const bool grouped = c->kind == NodeKind::ParenGroup;
+        out.grouped |= grouped;
+        const Node* const next_one = begins && c->kind == NodeKind::TokenId ? at(i + 1) : nullptr;
+        out.named |= next_one && next_one->kind == NodeKind::ParenGroup
+            && (next_one->children.empty() || !is_ptr_operator(next_one->children[0].get()));
+        if (begins && (rules::is_kw(c, KeywordId::Const) || rules::is_kw(c, KeywordId::Volatile))) out.types = true;
+        if (i > 0 && is_ptr_operator(c) && ends(i + 1)) out.types = true;
+        const Node* const before = i ? at(i - 1) : nullptr;
+        // `int(int)`; `(*p)(int)` where nothing follows that a cast could have for its operand.
+        if (grouped && before && (is_type_keyword(before) || (before->kind == NodeKind::ParenGroup && ends(i + 1)))) {
+            const ListOfTypes inner = read_as_types(*c);
+            if (inner.types) out.types = out.function = true;
+        }
+        if (begins && is_type_keyword(c)) {
+            std::size_t next = i + 1;
+            while (is_type_keyword(at(next))) ++next;
+            const Node* const n = at(next);
+            if (ends(next) || is_ptr_operator(n) || n->kind == NodeKind::TokenId || n->kind == NodeKind::BracketGroup
+                || rules::is_punct(n, PunctuatorId::Ellipsis)) out.types = true;
+        }
+        begins = rules::is_punct(c, PunctuatorId::Comma);
+    }
+    return out;
+}
+
+// `int(int(int))`, `int(K&& (p), char)`, `F(int(int), int)`: is `group`, behind `siblings`, the parameter list of a
+// function type? No cast of a value has two operands or a type for one. Said of a list with parentheses in it only:
+// the rules read the others as they are.
+bool is_list_of_grouped_parameters(const std::vector<NodePtr>& siblings, const Node& group) {
+    std::size_t k = siblings.size();
+    const auto left = [&]() -> const Node* {
+        while (k-- > 0)
+            if (siblings[k]) return siblings[k].get();
+        return nullptr;
+    };
+    const Node* head = left();
+    if (!head) return false;
+    const bool named = head->kind == NodeKind::TokenId && head->text.substr(0, 2) != "__";
+    while (is_ptr_operator(head)) head = left();
+    if (!named && !is_type_keyword(head)) return false;
+    const ListOfTypes list = read_as_types(group);
+    return list.grouped && !list.named && (list.function || (!named && (list.types || list.elements > 1)));
+}
+
 // `f`, `C::f` or `C<T>::f` and nothing else.
 bool holds_one_id(const Node& group) {
     bool name_next = true;
@@ -2266,6 +2357,7 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
             }
             if (!initializer) decl_context = true;
         }
+        if (!decl_context && is_list_of_grouped_parameters(sibs, *group)) decl_context = true;
         // `T (f)(T a)`: what another list follows is the declarator-id in parentheses.
         if (decl_context && rules::is_punct(next, PunctuatorId::LeftParen) && holds_one_id(*group))
             decl_context = false;

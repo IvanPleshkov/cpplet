@@ -2522,12 +2522,18 @@ public:
             stamp_member_fn_suffix(*fnt, suffix);
             return {term_index - i, std::move(fnt), {}, {}};
         }
-        // `val<int(ar[2])>`, `X<int(S[2])>`: a cast until the resolver has
-        // looked the name up.
+        // `val<int(ar[2])>`, `X<int(S[2])>`, `X<int(S* p[3])>`: a cast until
+        // the resolver has looked the name up.
+        const auto names_or_values = [](const Node* e) {
+            return e && (e->kind == NodeKind::CallExpr || e->kind == NodeKind::SubscriptExpr
+                         || (e->kind == NodeKind::BinaryOp && e->children.size() == 2 && e->children[0]
+                             && (e->children[0]->kind == NodeKind::NameRef || e->children[0]->kind == NodeKind::QualifiedName)
+                             && (e->punct_id == PunctuatorId::Star || e->punct_id == PunctuatorId::Amp
+                                 || e->punct_id == PunctuatorId::LogicalAnd)));
+        };
         if (!strict_ && term_index == index_alive_offset(p, i, 2)
             && t->kind == NodeKind::BuiltinType && pg->kind == NodeKind::ParenExpr
-            && pg->children.size() == 1 && pg->children[0]
-            && (pg->children[0]->kind == NodeKind::CallExpr || pg->children[0]->kind == NodeKind::SubscriptExpr)) {
+            && pg->children.size() == 1 && names_or_values(pg->children[0].get())) {
             auto cast = fresh(NodeKind::CallExpr, *t, *pg);
             auto args = fresh(NodeKind::ArgList, *pg, *pg);
             args->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));

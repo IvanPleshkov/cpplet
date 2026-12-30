@@ -1,0 +1,34 @@
+// #3474: a function type as a template argument, or behind `using F =`, whose parameter is a function type or has its
+// name in a declarator with parentheses or brackets. A value may have the same shape: `int(n * t[1])`.
+template <class T> struct H { static constexpr int v = 0; };
+template <class R, class... A> struct H<R(A...)> { static constexpr int v = 10 + sizeof...(A); };
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+struct K {};
+
+using F1 = int(int(int), K);
+using F2 = int(K, int(int));
+using F3 = int(int x, int(y)(int));
+using F4 = int(const int (&)[3], int(int, int));
+
+template <int N> struct V { static constexpr int v = N; };
+constexpr int n = 4, m = 1;
+constexpr int t[3] = {1, 2, 3};
+constexpr int f(int x) { return x; }
+
+int main() {
+    if (H<int(K&& (p))>::v != 11 || !same<int(K&& (p)), int(K&&)>) return 50;
+    if (H<int(K* (*p)(int))>::v != 11 || !same<int(K* (*p)(int)), int(K* (*)(int))>) return 51;
+    if (H<int(K* p[3])>::v != 11 || !same<int(K* p[3]), int(K**)>) return 52;
+    if (H<int(K (&p)[3])>::v != 11 || !same<int(K (&p)[3]), int(K (&)[3])>) return 53;
+    if (H<int(int(int))>::v != 11 || !same<int(int(int)), int(int (*)(int))>) return 54;
+    if (H<int(int(int), K)>::v != 12 || H<int(K, int(int))>::v != 12) return 55;
+    if (H<int(int(int(int)))>::v != 11 || !same<int(int(int(int))), int(int (*)(int (*)(int)))>) return 56;
+    if (H<int(K (*p)[3], K (&&q)[2])>::v != 12 || !same<int(K (*p)[3], K (&&q)[2]), int(K (*)[3], K (&&)[2])>) return 57;
+    if (H<int(int x, int(y)(int))>::v != 12 || H<int(K (p))>::v != 11 || H<int(int(K&))>::v != 11) return 58;
+    if (H<F1>::v != 12 || H<F2>::v != 12 || H<F3>::v != 12 || H<F4>::v != 12) return 59;
+    if (!same<F1, int(int (*)(int), K)> || !same<F3, int(int, int (*)(int))>) return 60;
+    if (V<int(n * t[1])>::v != 8 || V<int(n * (m))>::v != 4 || V<int(n && (m))>::v != 1) return 61;
+    if (V<int(n & t[2])>::v != 0 || V<int(n * f(2))>::v != 8 || V<int((int)n)>::v != 4) return 62;
+    return 42;
+}

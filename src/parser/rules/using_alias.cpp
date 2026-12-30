@@ -95,10 +95,10 @@ public:
         // `using D = int(const S&(), int* [2]);`: a parameter that only its
         // place in the list made a type leaves the list beside its return type.
         std::size_t semi_off = target_off + 1;
-        const bool function_type = is_type_kind(t->kind) && s && s->kind == NodeKind::ParenGroup && !s->is_pack
+        const bool function_type = is_type_kind(t->kind) && s && s->kind == NodeKind::ParenGroup
             && !(t->kind == NodeKind::NameRef && is_intrinsic_callee_name(t->text))
             && s->children.size() == 1 && s->children[0]
-            && (s->children[0]->kind == NodeKind::ParamList || is_type_kind(s->children[0]->kind));
+            && (s->children[0]->kind == NodeKind::ParamList || (!s->is_pack && is_type_kind(s->children[0]->kind)));
         if (function_type) s = peek(p, i, ++semi_off);
         if (!is_punct(s, PunctuatorId::Semicolon)) return {};
 
