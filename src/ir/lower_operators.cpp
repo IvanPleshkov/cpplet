@@ -1807,9 +1807,22 @@ IrNodePtr Lowerer::lower_binary_operands(const Node& n) {
                         IrNodePtr res_arg = pass_arg(
                             std::move(call), zero_cmp->params[ci]->type,
                             n, InitCategory::Rvalue);
-                        IrNodePtr zero_arg = pass_arg(
-                            make_zero(), zero_cmp->params[1 - ci]->type,
-                            n, InitCategory::Rvalue);
+                        // The literal 0 of the rewritten expression, for a
+                        // parameter of class type too ([cmp.categories.pre]/3).
+                        auto lit = std::make_unique<Node>();
+                        lit->kind = NodeKind::IntegerLit;
+                        lit->text = "0";
+                        lit->start_loc = n.start_loc;
+                        lit->end_loc = n.end_loc;
+                        lit->tu_index = n.tu_index;
+                        const Node& zero_ast = own_synth_node(std::move(lit));
+                        const TypePtr zero_t = zero_cmp->params[1 - ci]->type;
+                        IrNodePtr zero_arg = lower_expr(zero_ast);
+                        maybe_convert_arg_via_ctor(zero_arg, zero_t, zero_ast, /*bind_reference=*/true,
+                                                   /*allow_class_arg=*/true, ConvInit::Copy, nullptr,
+                                                   InitCategory::AsWritten, zero_cmp, 1 - ci);
+                        zero_arg = pass_arg(std::move(zero_arg), zero_t, zero_ast,
+                                            InitCategory::AsWritten, zero_cmp, 1 - ci);
                         if (rev) {
                             zc->children.push_back(std::move(zero_arg));
                             zc->children.push_back(std::move(res_arg));

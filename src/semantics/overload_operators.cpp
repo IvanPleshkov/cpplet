@@ -3131,28 +3131,35 @@ void resolve_operator(SymbolTable& st,
 
     // [over.match.oper]/8 — the rewritten `r @ 0` (reversed: `0 @ r`)
     // is itself an operator expression over the spaceship's result `r`.
-    // For a comparison-category result it is the category's own free
-    // `operator@(C, int)` / `operator@(int, C)` ([cmp.categories]: for
-    // `partial_ordering::unordered` every one of them is false). Found
-    // HERE, at the producer — ordinary lookup at the operator plus ADL
-    // on the category class — and recorded on the node for the lowerer.
-    // Null for a scalar result (the built-in `@`) and for a shape this
-    // does not model (a member `operator@` on the category).
-    auto find_zero_compare = [&](const Declaration& spaceship,
-                                 bool rev) -> const Declaration* {
-        const Node* ret = spaceship.ast_node
+    // For a class result it is the function that overload resolution selects
+    // for the operands `r` and a literal 0: the category's own
+    // `operator@(C, unspecified)` ([cmp.categories]: for
+    // `partial_ordering::unordered` every one of them is false), or a better
+    // one of the program (#3450). Found HERE, at the producer — ordinary
+    // lookup at the operator plus ADL on the category class — and recorded
+    // on the node for the lowerer. Null for a scalar result (the built-in
+    // `@`) and for a shape this does not model (a member `operator@` on the
+    // category). `named_here`: only one that unqualified lookup finds.
+    auto find_zero_compare = [&](const Declaration& spaceship, bool rev,
+                                 bool named_here = false) -> const Declaration* {
+        const Node* const declared_return = spaceship.ast_node
             && (spaceship.ast_node->kind == NodeKind::FuncDef
                 || spaceship.ast_node->kind == NodeKind::FuncDecl)
             && !spaceship.ast_node->children.empty()
                 ? spaceship.ast_node->children[0].get() : nullptr;
-        const Node* declared_return = ret;
-        while (ret && (ret->kind == NodeKind::ReferenceType
-                       || ret->kind == NodeKind::QualifiedType)) {
-            ret = ret->children.empty() ? nullptr : ret->children[0].get();
-        }
-        if (!ret) return nullptr;
+        if (!declared_return) return nullptr;
         const Scope* ret_scope = spaceship.owning_scope
             ? spaceship.owning_scope : scope;
+        const auto named_type = [](Node* t) {
+            while (t && (t->kind == NodeKind::ReferenceType
+                         || t->kind == NodeKind::QualifiedType)) {
+                t = t->children.empty() ? nullptr : t->children[0].get();
+            }
+            return t;
+        };
+        NodePtr result_type = deep_copy(*declared_return);
+        const Node* ret = named_type(result_type.get());
+        if (!ret) return nullptr;
         const Declaration* cat =
             class_decl_for_type(*ret, st, ret_scope, &registry);
         // #2997 — a return type spelled through `decltype` or an alias
@@ -3184,6 +3191,7 @@ void resolve_operator(SymbolTable& st,
                                               &registry);
                 }
             }
+            if (cat) result_type = std::move(denoted);
         }
         if (!cat || !cat->owning_scope) return nullptr;
         const std::string_view zname = op_name_for_punct(op_node.punct_id);
@@ -3192,7 +3200,8 @@ void resolve_operator(SymbolTable& st,
         z_req.path = {zname};
         z_req.from_scope = scope;
         z_req.kind = LookupKind::Ordinary;
-        auto z_fns = filter_functions(lookup(st, z_req));
+        const std::vector<const Declaration*> unqualified = filter_functions(lookup(st, z_req));
+        if (named_here && unqualified.empty()) return nullptr;
         std::vector<Scope*> ns;
         for (Scope* sc = cat->owning_scope; sc; sc = sc->parent) {
             if (sc->kind == ScopeKind::Namespace
@@ -3202,64 +3211,37 @@ void resolve_operator(SymbolTable& st,
             }
         }
         auto adl = adl_lookup_functions(zname, ns, {cat}, scope);
-        z_fns = dedupe_by_ast_node(z_fns, adl);
+        auto z_fns = dedupe_by_ast_node(unqualified, adl);
         drop_forward_redeclarations(z_fns);
-        const std::size_t ci = rev ? 1 : 0;
-        const Declaration* found = nullptr;
-        std::vector<const Declaration*> direct_candidates;
-        for (const Declaration* f : z_fns) {
-            if (!f || f->is_template || param_count(*f) != 2) continue;
-            if (f->owning_scope && f->owning_scope->kind == ScopeKind::Class
-                && !f->ast_node) continue;
-            const Node* cp = param_type_at(*f, static_cast<int>(ci));
-            const Node* ip = param_type_at(*f, static_cast<int>(1 - ci));
-            if (!cp || !ip) continue;
-            while (cp && (cp->kind == NodeKind::ReferenceType
-                          || cp->kind == NodeKind::QualifiedType)) {
-                cp = cp->children.empty() ? nullptr : cp->children[0].get();
-            }
-            while (ip && ip->kind == NodeKind::QualifiedType) {
-                ip = ip->children.empty() ? nullptr : ip->children[0].get();
-            }
-            if (!cp || !ip || ip->kind != NodeKind::BuiltinType) continue;
-            const Scope* fs = f->owning_scope ? f->owning_scope : scope;
-            const Declaration* pc = class_decl_for_type(*cp, st, fs, &registry);
-            if (pc != cat) continue;
-            if (op_node.punct_id == PunctuatorId::Spaceship) {
-                direct_candidates.push_back(f);
-            } else {
-                if (found && found->ast_node != f->ast_node) return nullptr;
-                found = f;
-            }
-        }
-        if (op_node.punct_id == PunctuatorId::Spaceship && declared_return) {
-            // The synthesized result has the category/cv of the declared
-            // return type. Run the common picker; a shape match cannot
-            // prove that a prvalue binds R& or an lvalue binds R&&.
-            Node result;
-            result.kind = NodeKind::CastExpr;
-            const Node* type = peel_type_alias_chain(declared_return, st, ret_scope, &registry);
-            if (!type) return nullptr;
-            result.children.push_back(deep_copy(*type));
-            Node* core = result.children[0].get();
-            while (core && (core->kind == NodeKind::ReferenceType || core->kind == NodeKind::QualifiedType))
-                core = core->children.empty() ? nullptr : core->children[0].get();
-            if (core && core->kind == NodeKind::NameRef && !core->resolved_decl)
-                core->resolved_decl = cat;
-            auto dummy = std::make_unique<Node>();
-            dummy->kind = NodeKind::IntegerLit;
-            result.children.push_back(std::move(dummy));
-            Node zero;
-            zero.kind = NodeKind::IntegerLit;
-            zero.text = "0";
-            const std::vector<const Node*> operands = rev
-                ? std::vector<const Node*>{&zero, &result}
-                : std::vector<const Node*>{&result, &zero};
-            PickProbe probe;
-            PickResult pick = pick_best(direct_candidates, operands, st, scope, nullptr, &registry, &probe);
-            return pick.concrete && !pick.concrete->is_deleted ? pick.concrete : nullptr;
-        }
-        return found;
+        z_fns.erase(std::remove_if(z_fns.begin(), z_fns.end(),
+                                   [](const Declaration* f) { return !f || param_count(*f) != 2; }),
+                    z_fns.end());
+        // The synthesized result has the category/cv of the declared
+        // return type. Run the common picker; a shape match cannot
+        // prove that a prvalue binds R& or an lvalue binds R&&.
+        Node result;
+        result.kind = NodeKind::CastExpr;
+        const Node* type = peel_type_alias_chain(result_type.get(), st, ret_scope, &registry);
+        if (!type) return nullptr;
+        result.children.push_back(deep_copy(*type));
+        if (Node* core = named_type(result.children[0].get());
+            core && core->kind == NodeKind::NameRef && !core->resolved_decl)
+            core->resolved_decl = cat;
+        auto dummy = std::make_unique<Node>();
+        dummy->kind = NodeKind::IntegerLit;
+        result.children.push_back(std::move(dummy));
+        Node zero;
+        zero.kind = NodeKind::IntegerLit;
+        zero.text = "0";
+        const std::vector<const Node*> operands = rev
+            ? std::vector<const Node*>{&zero, &result}
+            : std::vector<const Node*>{&result, &zero};
+        PickResult pick = pick_best(z_fns, operands, st, scope, nullptr, &registry);
+        if (const Declaration* const p = pick.concrete ? pick.concrete : pick.template_decl;
+            named_here && std::none_of(unqualified.begin(), unqualified.end(), [&](const Declaration* d) {
+                return p && d->ast_node == p->ast_node; })) return nullptr;
+        const Declaration* const best = materialise_pick(pick, st, registry, diagnostics, scope);
+        return best && !best->is_deleted ? best : nullptr;
     };
 
     const auto template_of = [](const RewriteCand& c) { return c.member ? c.member_template : c.pick.template_decl; };
@@ -3553,7 +3535,13 @@ void resolve_operator(SymbolTable& st,
             op_node.is_reversed_operands = false;
             return true;
         }
-        if (choice.function) return !is_derived_from(in_order, *choice.function) && try_rewritten();
+        // What is made beside a `<=>` compares its result with 0 where the class is; here another
+        // `operator@` may be the best for that ([over.match.oper]/8).
+        if (choice.function)
+            return (!is_derived_from(in_order, *choice.function)
+                    || (punct != PunctuatorId::NotEqual
+                        && find_zero_compare(*choice.function, choice.reversed, /*named_here=*/true)))
+                && try_rewritten();
         if (choice.ill_formed || choice.built_in || in_ranks.size() != 2
             || (takes_operands_as_they_are(in_ranks) && !in_order.is_template)) return false;
         const std::string_view target = punct == PunctuatorId::NotEqual ? "operator==" : "operator<=>";

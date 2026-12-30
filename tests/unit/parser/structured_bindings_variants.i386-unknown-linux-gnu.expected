@@ -7698,6 +7698,18 @@
   (NamespaceDecl
     (NameRef std)
     (NamespaceBody
+      (ClassDecl struct
+        (NameRef __cmp_zero)
+        (ClassBody struct
+          (DeclModifierList
+            (TokenKw constexpr)
+            (CtorDef
+              (NameRef __cmp_zero)
+              (ParamList
+                (ParamDecl
+                  (PointerType
+                    (NameRef __cmp_zero))))
+              (Block)))))
       (ClassDecl class
         (NameRef partial_ordering))
       (ClassDecl class
@@ -7801,7 +7813,7 @@
                   (NameRef partial_ordering)
                   (NameRef v))
                 (ParamDecl
-                  (BuiltinType int)))
+                  (NameRef __cmp_zero)))
               (Block
                 (ReturnStmt
                   (BinaryOp &&
@@ -7824,7 +7836,7 @@
                   (NameRef partial_ordering)
                   (NameRef v))
                 (ParamDecl
-                  (BuiltinType int)))
+                  (NameRef __cmp_zero)))
               (Block
                 (ReturnStmt
                   (BinaryOp &&
@@ -7847,7 +7859,7 @@
                   (NameRef partial_ordering)
                   (NameRef v))
                 (ParamDecl
-                  (BuiltinType int)))
+                  (NameRef __cmp_zero)))
               (Block
                 (ReturnStmt
                   (BinaryOp &&
@@ -7870,7 +7882,7 @@
                   (NameRef partial_ordering)
                   (NameRef v))
                 (ParamDecl
-                  (BuiltinType int)))
+                  (NameRef __cmp_zero)))
               (Block
                 (ReturnStmt
                   (BinaryOp &&
@@ -7893,7 +7905,7 @@
                   (NameRef partial_ordering)
                   (NameRef v))
                 (ParamDecl
-                  (BuiltinType int)))
+                  (NameRef __cmp_zero)))
               (Block
                 (ReturnStmt
                   (BinaryOp &&
@@ -7913,7 +7925,7 @@
               (OperatorName operator<)
               (ParamList
                 (ParamDecl
-                  (BuiltinType int))
+                  (NameRef __cmp_zero))
                 (ParamDecl
                   (NameRef partial_ordering)
                   (NameRef v)))
@@ -7936,7 +7948,7 @@
               (OperatorName operator>)
               (ParamList
                 (ParamDecl
-                  (BuiltinType int))
+                  (NameRef __cmp_zero))
                 (ParamDecl
                   (NameRef partial_ordering)
                   (NameRef v)))
@@ -7959,7 +7971,7 @@
               (OperatorName operator<=)
               (ParamList
                 (ParamDecl
-                  (BuiltinType int))
+                  (NameRef __cmp_zero))
                 (ParamDecl
                   (NameRef partial_ordering)
                   (NameRef v)))
@@ -7982,7 +7994,7 @@
               (OperatorName operator>=)
               (ParamList
                 (ParamDecl
-                  (BuiltinType int))
+                  (NameRef __cmp_zero))
                 (ParamDecl
                   (NameRef partial_ordering)
                   (NameRef v)))
@@ -8008,7 +8020,7 @@
                   (NameRef partial_ordering)
                   (NameRef v))
                 (ParamDecl
-                  (BuiltinType int)))
+                  (NameRef __cmp_zero)))
               (Block
                 (ReturnStmt
                   (NameRef v)))))
@@ -8020,7 +8032,7 @@
               (OperatorName operator<=>)
               (ParamList
                 (ParamDecl
-                  (BuiltinType int))
+                  (NameRef __cmp_zero))
                 (ParamDecl
                   (NameRef partial_ordering)
                   (NameRef v)))
@@ -8173,7 +8185,7 @@
                   (NameRef weak_ordering)
                   (NameRef v))
                 (ParamDecl
-                  (BuiltinType int)))
+                  (NameRef __cmp_zero)))
               (Block
                 (ReturnStmt
                   (BinaryOp ==
@@ -8192,7 +8204,7 @@
                   (NameRef weak_ordering)
                   (NameRef v))
                 (ParamDecl
-                  (BuiltinType int)))
+                  (NameRef __cmp_zero)))
               (Block
                 (ReturnStmt
                   (BinaryOp <
@@ -8211,7 +8223,7 @@
                   (NameRef weak_ordering)
                   (NameRef v))
                 (ParamDecl
-                  (BuiltinType int)))
+                  (NameRef __cmp_zero)))
               (Block
                 (ReturnStmt
                   (BinaryOp >
@@ -8230,7 +8242,7 @@
                   (NameRef weak_ordering)
                   (NameRef v))
                 (ParamDecl
-                  (BuiltinType int)))
+                  (NameRef __cmp_zero)))
               (Block
                 (ReturnStmt
                   (BinaryOp <=
@@ -8249,7 +8261,7 @@
                   (NameRef weak_ordering)
                   (NameRef v))
                 (ParamDecl
-                  (BuiltinType int)))
+                  (NameRef __cmp_zero)))
               (Block
                 (ReturnStmt
                   (BinaryOp >=
@@ -8265,7 +8277,7 @@
               (OperatorName operator<)
               (ParamList
                 (ParamDecl
-                  (BuiltinType int))
+                  (NameRef __cmp_zero))
                 (ParamDecl
                   (NameRef weak_ordering)
                   (NameRef v)))
@@ -8284,7 +8296,7 @@
               (OperatorName operator>)
               (ParamList
                 (ParamDecl
-                  (BuiltinType int))
+                  (NameRef __cmp_zero))
                 (ParamDecl
                   (NameRef weak_ordering)
                   (NameRef v)))
@@ -8303,7 +8315,7 @@
               (OperatorName operator<=)
               (ParamList
                 (ParamDecl
-                  (BuiltinType int))
+                  (NameRef __cmp_zero))
                 (ParamDecl
                   (NameRef weak_ordering)
                   (NameRef v)))
@@ -8322,7 +8334,7 @@
               (OperatorName operator>=)
               (ParamList
                 (ParamDecl
-                  (BuiltinType int))
+                  (NameRef __cmp_zero))
                 (ParamDecl
                   (NameRef weak_ordering)
                   (NameRef v)))
@@ -8344,7 +8356,7 @@
                   (NameRef weak_ordering)
                   (NameRef v))
                 (ParamDecl
-                  (BuiltinType int)))
+                  (NameRef __cmp_zero)))
               (Block
                 (ReturnStmt
                   (NameRef v)))))
@@ -8356,7 +8368,7 @@
               (OperatorName operator<=>)
               (ParamList
                 (ParamDecl
-                  (BuiltinType int))
+                  (NameRef __cmp_zero))
                 (ParamDecl
                   (NameRef weak_ordering)
                   (NameRef v)))
@@ -8526,7 +8538,7 @@
                   (NameRef strong_ordering)
                   (NameRef v))
                 (ParamDecl
-                  (BuiltinType int)))
+                  (NameRef __cmp_zero)))
               (Block
                 (ReturnStmt
                   (BinaryOp ==
@@ -8545,7 +8557,7 @@
                   (NameRef strong_ordering)
                   (NameRef v))
                 (ParamDecl
-                  (BuiltinType int)))
+                  (NameRef __cmp_zero)))
               (Block
                 (ReturnStmt
                   (BinaryOp <
@@ -8564,7 +8576,7 @@
                   (NameRef strong_ordering)
                   (NameRef v))
                 (ParamDecl
-                  (BuiltinType int)))
+                  (NameRef __cmp_zero)))
               (Block
                 (ReturnStmt
                   (BinaryOp >
@@ -8583,7 +8595,7 @@
                   (NameRef strong_ordering)
                   (NameRef v))
                 (ParamDecl
-                  (BuiltinType int)))
+                  (NameRef __cmp_zero)))
               (Block
                 (ReturnStmt
                   (BinaryOp <=
@@ -8602,7 +8614,7 @@
                   (NameRef strong_ordering)
                   (NameRef v))
                 (ParamDecl
-                  (BuiltinType int)))
+                  (NameRef __cmp_zero)))
               (Block
                 (ReturnStmt
                   (BinaryOp >=
@@ -8618,7 +8630,7 @@
               (OperatorName operator<)
               (ParamList
                 (ParamDecl
-                  (BuiltinType int))
+                  (NameRef __cmp_zero))
                 (ParamDecl
                   (NameRef strong_ordering)
                   (NameRef v)))
@@ -8637,7 +8649,7 @@
               (OperatorName operator>)
               (ParamList
                 (ParamDecl
-                  (BuiltinType int))
+                  (NameRef __cmp_zero))
                 (ParamDecl
                   (NameRef strong_ordering)
                   (NameRef v)))
@@ -8656,7 +8668,7 @@
               (OperatorName operator<=)
               (ParamList
                 (ParamDecl
-                  (BuiltinType int))
+                  (NameRef __cmp_zero))
                 (ParamDecl
                   (NameRef strong_ordering)
                   (NameRef v)))
@@ -8675,7 +8687,7 @@
               (OperatorName operator>=)
               (ParamList
                 (ParamDecl
-                  (BuiltinType int))
+                  (NameRef __cmp_zero))
                 (ParamDecl
                   (NameRef strong_ordering)
                   (NameRef v)))
@@ -8697,7 +8709,7 @@
                   (NameRef strong_ordering)
                   (NameRef v))
                 (ParamDecl
-                  (BuiltinType int)))
+                  (NameRef __cmp_zero)))
               (Block
                 (ReturnStmt
                   (NameRef v)))))
@@ -8709,7 +8721,7 @@
               (OperatorName operator<=>)
               (ParamList
                 (ParamDecl
-                  (BuiltinType int))
+                  (NameRef __cmp_zero))
                 (ParamDecl
                   (NameRef strong_ordering)
                   (NameRef v)))

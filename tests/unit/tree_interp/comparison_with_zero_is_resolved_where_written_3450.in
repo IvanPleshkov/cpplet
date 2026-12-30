@@ -1,0 +1,41 @@
+// [over.match.oper]/8: `a < b` by a `<=>` is `(a <=> b) < 0`, and that is resolved where it is written: a template of the
+// program for (strong_ordering, int) is better than the function of <compare>, whose zero is a converted one (#3450).
+#include <compare>
+struct A { int v; }; struct B { int v; std::strong_ordering operator<=>(const A& a) const { return v <=> a.v; } };
+template <class T, class U> bool operator<(const T&, const U&) { return false; }
+struct P { double v; std::partial_ordering operator<=>(const P& a) const { return v <=> a.v; } };
+struct W { int v; friend std::weak_ordering operator<=>(const W& a, const W& b) { return a.v <=> b.v; } bool operator==(const W&) const = default; };
+struct I { int v; int operator<=>(const I& o) const { return v - o.v; } };
+struct S { int v; auto operator<=>(const S&) const = default; };
+struct Ref { int v; const std::strong_ordering& operator<=>(const Ref& o) const { return v < o.v ? std::strong_ordering::less : v > o.v ? std::strong_ordering::greater : std::strong_ordering::equal; } };
+template <class T> struct Tm { T v; auto operator<=>(const Tm& o) const { return v <=> o.v; } };
+struct Cat { int k; friend bool operator<(Cat c, int) { return c.k < 0; } friend bool operator>(int, Cat c) { return c.k < 0; } friend bool operator>(Cat c, int) { return c.k > 100; } };
+struct UC { int v; Cat operator<=>(const UC& o) const { return Cat{v - o.v}; } };
+int main() {
+  A a{1}; B b{0};
+  if (b < a) return 50;                       // the template takes (strong_ordering, int)
+  if ((b <=> a) < 0) return 51;
+  if (0 < (b <=> a)) return 52;
+  if (!(b <= a)) return 53;
+  if (!(a > b)) return 54;                    // 0 > (b <=> a)
+  if (b > a) return 55;
+  if (a <= b) return 56;
+  P p{1}, q{2}, n{__builtin_nan("")};
+  if (p <= n || p >= n || p > n) return 57;
+  if (!(p <= q) || p >= q || p > q) return 58;
+  W w{1}, x{2};
+  if (!(w <= x) || w > x || w == x || !(w != x)) return 59;
+  I i{1}, j{2};
+  if (!(i <= j) || i > j) return 60;
+  S s{1}, t{2};
+  if (!(s <= t) || s > t || s == t) return 61;
+  Ref r{1}, u{2};
+  if (!(r <= u) || r > u) return 62;
+  Tm<int> m{1}, o{2};
+  if (!(m <= o) || m > o) return 63;
+  Tm<double> md{1}, od{__builtin_nan("")};
+  if ((md <= od) || md > od) return 64;
+  UC c{1}, d{2}, e{300};
+  if (d > c || !(e > c)) return 65;
+  return 42;
+}

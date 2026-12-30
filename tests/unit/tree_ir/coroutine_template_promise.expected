@@ -2,6 +2,8 @@
   (Class std::max_align_t
     (Field __max_align_storage (Array (Int unsigned char) 32))
     (Methods ~max_align_t))
+  (Class std::__cmp_zero
+    (Methods __cmp_zero ~__cmp_zero))
   (Class std::partial_ordering
     (Field value (Int signed char))
     (Field is_ordered (Bool))
@@ -338,6 +340,13 @@
           (Block
             (Return
               (BoolConst false)))))))
+  (Function std::__cmp_zero::__cmp_zero constexpr
+    (Returns (Void))
+    (Param this (Pointer (Struct std::__cmp_zero)))
+    (Param  (Pointer (Struct std::__cmp_zero)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block)))
   (Function std::partial_ordering::partial_ordering constexpr
     (Returns (Void))
     (Param this (Pointer (Struct std::partial_ordering)))
@@ -385,7 +394,7 @@
   (Function operator== constexpr
     (Returns (Bool))
     (Param v (Struct std::partial_ordering))
-    (Param  (Int int))
+    (Param  (Struct std::__cmp_zero))
     (Body
       (Block
         (Return
@@ -401,7 +410,7 @@
   (Function operator< constexpr
     (Returns (Bool))
     (Param v (Struct std::partial_ordering))
-    (Param  (Int int))
+    (Param  (Struct std::__cmp_zero))
     (Body
       (Block
         (Return
@@ -417,7 +426,7 @@
   (Function operator> constexpr
     (Returns (Bool))
     (Param v (Struct std::partial_ordering))
-    (Param  (Int int))
+    (Param  (Struct std::__cmp_zero))
     (Body
       (Block
         (Return
@@ -433,7 +442,7 @@
   (Function operator<= constexpr
     (Returns (Bool))
     (Param v (Struct std::partial_ordering))
-    (Param  (Int int))
+    (Param  (Struct std::__cmp_zero))
     (Body
       (Block
         (Return
@@ -449,7 +458,7 @@
   (Function operator>= constexpr
     (Returns (Bool))
     (Param v (Struct std::partial_ordering))
-    (Param  (Int int))
+    (Param  (Struct std::__cmp_zero))
     (Body
       (Block
         (Return
@@ -464,7 +473,7 @@
               (IntConst 0)))))))
   (Function operator< constexpr
     (Returns (Bool))
-    (Param  (Int int))
+    (Param  (Struct std::__cmp_zero))
     (Param v (Struct std::partial_ordering))
     (Body
       (Block
@@ -480,7 +489,7 @@
               (IntConst 0)))))))
   (Function operator> constexpr
     (Returns (Bool))
-    (Param  (Int int))
+    (Param  (Struct std::__cmp_zero))
     (Param v (Struct std::partial_ordering))
     (Body
       (Block
@@ -496,7 +505,7 @@
               (IntConst 0)))))))
   (Function operator<= constexpr
     (Returns (Bool))
-    (Param  (Int int))
+    (Param  (Struct std::__cmp_zero))
     (Param v (Struct std::partial_ordering))
     (Body
       (Block
@@ -512,7 +521,7 @@
               (IntConst 0)))))))
   (Function operator>= constexpr
     (Returns (Bool))
-    (Param  (Int int))
+    (Param  (Struct std::__cmp_zero))
     (Param v (Struct std::partial_ordering))
     (Body
       (Block
@@ -529,7 +538,7 @@
   (Function operator<=> constexpr
     (Returns (Struct std::partial_ordering))
     (Param v (Struct std::partial_ordering))
-    (Param  (Int int))
+    (Param  (Struct std::__cmp_zero))
     (Body
       (Block
         (Return
@@ -537,7 +546,7 @@
             (VarRef v))))))
   (Function operator<=> constexpr
     (Returns (Struct std::partial_ordering))
-    (Param  (Int int))
+    (Param  (Struct std::__cmp_zero))
     (Param v (Struct std::partial_ordering))
     (Local __tmp_0 (Struct std::partial_ordering))
     (Body
@@ -604,7 +613,7 @@
   (Function operator== constexpr
     (Returns (Bool))
     (Param v (Struct std::weak_ordering))
-    (Param  (Int int))
+    (Param  (Struct std::__cmp_zero))
     (Body
       (Block
         (Return
@@ -616,7 +625,7 @@
   (Function operator< constexpr
     (Returns (Bool))
     (Param v (Struct std::weak_ordering))
-    (Param  (Int int))
+    (Param  (Struct std::__cmp_zero))
     (Body
       (Block
         (Return
@@ -628,7 +637,7 @@
   (Function operator> constexpr
     (Returns (Bool))
     (Param v (Struct std::weak_ordering))
-    (Param  (Int int))
+    (Param  (Struct std::__cmp_zero))
     (Body
       (Block
         (Return
@@ -640,7 +649,7 @@
   (Function operator<= constexpr
     (Returns (Bool))
     (Param v (Struct std::weak_ordering))
-    (Param  (Int int))
+    (Param  (Struct std::__cmp_zero))
     (Body
       (Block
         (Return
@@ -652,7 +661,7 @@
   (Function operator>= constexpr
     (Returns (Bool))
     (Param v (Struct std::weak_ordering))
-    (Param  (Int int))
+    (Param  (Struct std::__cmp_zero))
     (Body
       (Block
         (Return
@@ -663,7 +672,7 @@
             (IntConst 0))))))
   (Function operator< constexpr
     (Returns (Bool))
-    (Param  (Int int))
+    (Param  (Struct std::__cmp_zero))
     (Param v (Struct std::weak_ordering))
     (Body
       (Block
@@ -675,7 +684,7 @@
             (IntConst 0))))))
   (Function operator> constexpr
     (Returns (Bool))
-    (Param  (Int int))
+    (Param  (Struct std::__cmp_zero))
     (Param v (Struct std::weak_ordering))
     (Body
       (Block
@@ -687,7 +696,7 @@
             (IntConst 0))))))
   (Function operator<= constexpr
     (Returns (Bool))
-    (Param  (Int int))
+    (Param  (Struct std::__cmp_zero))
     (Param v (Struct std::weak_ordering))
     (Body
       (Block
@@ -699,7 +708,7 @@
             (IntConst 0))))))
   (Function operator>= constexpr
     (Returns (Bool))
-    (Param  (Int int))
+    (Param  (Struct std::__cmp_zero))
     (Param v (Struct std::weak_ordering))
     (Body
       (Block
@@ -712,7 +721,7 @@
   (Function operator<=> constexpr
     (Returns (Struct std::weak_ordering))
     (Param v (Struct std::weak_ordering))
-    (Param  (Int int))
+    (Param  (Struct std::__cmp_zero))
     (Body
       (Block
         (Return
@@ -720,7 +729,7 @@
             (VarRef v))))))
   (Function operator<=> constexpr
     (Returns (Struct std::weak_ordering))
-    (Param  (Int int))
+    (Param  (Struct std::__cmp_zero))
     (Param v (Struct std::weak_ordering))
     (Local __tmp_0 (Struct std::weak_ordering))
     (Body
@@ -812,7 +821,7 @@
   (Function operator== constexpr
     (Returns (Bool))
     (Param v (Struct std::strong_ordering))
-    (Param  (Int int))
+    (Param  (Struct std::__cmp_zero))
     (Body
       (Block
         (Return
@@ -824,7 +833,7 @@
   (Function operator< constexpr
     (Returns (Bool))
     (Param v (Struct std::strong_ordering))
-    (Param  (Int int))
+    (Param  (Struct std::__cmp_zero))
     (Body
       (Block
         (Return
@@ -836,7 +845,7 @@
   (Function operator> constexpr
     (Returns (Bool))
     (Param v (Struct std::strong_ordering))
-    (Param  (Int int))
+    (Param  (Struct std::__cmp_zero))
     (Body
       (Block
         (Return
@@ -848,7 +857,7 @@
   (Function operator<= constexpr
     (Returns (Bool))
     (Param v (Struct std::strong_ordering))
-    (Param  (Int int))
+    (Param  (Struct std::__cmp_zero))
     (Body
       (Block
         (Return
@@ -860,7 +869,7 @@
   (Function operator>= constexpr
     (Returns (Bool))
     (Param v (Struct std::strong_ordering))
-    (Param  (Int int))
+    (Param  (Struct std::__cmp_zero))
     (Body
       (Block
         (Return
@@ -871,7 +880,7 @@
             (IntConst 0))))))
   (Function operator< constexpr
     (Returns (Bool))
-    (Param  (Int int))
+    (Param  (Struct std::__cmp_zero))
     (Param v (Struct std::strong_ordering))
     (Body
       (Block
@@ -883,7 +892,7 @@
             (IntConst 0))))))
   (Function operator> constexpr
     (Returns (Bool))
-    (Param  (Int int))
+    (Param  (Struct std::__cmp_zero))
     (Param v (Struct std::strong_ordering))
     (Body
       (Block
@@ -895,7 +904,7 @@
             (IntConst 0))))))
   (Function operator<= constexpr
     (Returns (Bool))
-    (Param  (Int int))
+    (Param  (Struct std::__cmp_zero))
     (Param v (Struct std::strong_ordering))
     (Body
       (Block
@@ -907,7 +916,7 @@
             (IntConst 0))))))
   (Function operator>= constexpr
     (Returns (Bool))
-    (Param  (Int int))
+    (Param  (Struct std::__cmp_zero))
     (Param v (Struct std::strong_ordering))
     (Body
       (Block
@@ -920,7 +929,7 @@
   (Function operator<=> constexpr
     (Returns (Struct std::strong_ordering))
     (Param v (Struct std::strong_ordering))
-    (Param  (Int int))
+    (Param  (Struct std::__cmp_zero))
     (Body
       (Block
         (Return
@@ -928,7 +937,7 @@
             (VarRef v))))))
   (Function operator<=> constexpr
     (Returns (Struct std::strong_ordering))
-    (Param  (Int int))
+    (Param  (Struct std::__cmp_zero))
     (Param v (Struct std::strong_ordering))
     (Local __tmp_0 (Struct std::strong_ordering))
     (Body
@@ -950,64 +959,148 @@
   (Function is_eq constexpr
     (Returns (Bool))
     (Param c (Struct std::partial_ordering))
+    (Local __tmp_0 (Struct std::__cmp_zero))
     (Body
       (Block
-        (Return
-          (Call operator==
-            (LValueToRValue
-              (VarRef c))
-            (IntConst 0))))))
-  (Function is_neq constexpr
-    (Returns (Bool))
-    (Param c (Struct std::partial_ordering))
-    (Body
-      (Block
-        (Return
-          (UnaryOp LogicalNot
+        (Block
+          (Return
             (Call operator==
               (LValueToRValue
                 (VarRef c))
-              (IntConst 0)))))))
+              (ExprBlock
+                (VarDecl __tmp_0)
+                (ExprStmt
+                  (Call __cmp_zero
+                    (UnaryOp AddrOf
+                      (VarRef __tmp_0))
+                    (IntConst 0)))
+                (VarRef __tmp_0))))
+          (Cleanup
+            (ExprStmt
+              (Call ~__cmp_zero
+                (UnaryOp AddrOf
+                  (VarRef __tmp_0)))))))))
+  (Function is_neq constexpr
+    (Returns (Bool))
+    (Param c (Struct std::partial_ordering))
+    (Local __tmp_0 (Struct std::__cmp_zero))
+    (Body
+      (Block
+        (Block
+          (Return
+            (UnaryOp LogicalNot
+              (Call operator==
+                (LValueToRValue
+                  (VarRef c))
+                (ExprBlock
+                  (VarDecl __tmp_0)
+                  (ExprStmt
+                    (Call __cmp_zero
+                      (UnaryOp AddrOf
+                        (VarRef __tmp_0))
+                      (IntConst 0)))
+                  (VarRef __tmp_0)))))
+          (Cleanup
+            (ExprStmt
+              (Call ~__cmp_zero
+                (UnaryOp AddrOf
+                  (VarRef __tmp_0)))))))))
   (Function is_lt constexpr
     (Returns (Bool))
     (Param c (Struct std::partial_ordering))
+    (Local __tmp_0 (Struct std::__cmp_zero))
     (Body
       (Block
-        (Return
-          (Call operator<
-            (LValueToRValue
-              (VarRef c))
-            (IntConst 0))))))
+        (Block
+          (Return
+            (Call operator<
+              (LValueToRValue
+                (VarRef c))
+              (ExprBlock
+                (VarDecl __tmp_0)
+                (ExprStmt
+                  (Call __cmp_zero
+                    (UnaryOp AddrOf
+                      (VarRef __tmp_0))
+                    (IntConst 0)))
+                (VarRef __tmp_0))))
+          (Cleanup
+            (ExprStmt
+              (Call ~__cmp_zero
+                (UnaryOp AddrOf
+                  (VarRef __tmp_0)))))))))
   (Function is_lteq constexpr
     (Returns (Bool))
     (Param c (Struct std::partial_ordering))
+    (Local __tmp_0 (Struct std::__cmp_zero))
     (Body
       (Block
-        (Return
-          (Call operator<=
-            (LValueToRValue
-              (VarRef c))
-            (IntConst 0))))))
+        (Block
+          (Return
+            (Call operator<=
+              (LValueToRValue
+                (VarRef c))
+              (ExprBlock
+                (VarDecl __tmp_0)
+                (ExprStmt
+                  (Call __cmp_zero
+                    (UnaryOp AddrOf
+                      (VarRef __tmp_0))
+                    (IntConst 0)))
+                (VarRef __tmp_0))))
+          (Cleanup
+            (ExprStmt
+              (Call ~__cmp_zero
+                (UnaryOp AddrOf
+                  (VarRef __tmp_0)))))))))
   (Function is_gt constexpr
     (Returns (Bool))
     (Param c (Struct std::partial_ordering))
+    (Local __tmp_0 (Struct std::__cmp_zero))
     (Body
       (Block
-        (Return
-          (Call operator>
-            (LValueToRValue
-              (VarRef c))
-            (IntConst 0))))))
+        (Block
+          (Return
+            (Call operator>
+              (LValueToRValue
+                (VarRef c))
+              (ExprBlock
+                (VarDecl __tmp_0)
+                (ExprStmt
+                  (Call __cmp_zero
+                    (UnaryOp AddrOf
+                      (VarRef __tmp_0))
+                    (IntConst 0)))
+                (VarRef __tmp_0))))
+          (Cleanup
+            (ExprStmt
+              (Call ~__cmp_zero
+                (UnaryOp AddrOf
+                  (VarRef __tmp_0)))))))))
   (Function is_gteq constexpr
     (Returns (Bool))
     (Param c (Struct std::partial_ordering))
+    (Local __tmp_0 (Struct std::__cmp_zero))
     (Body
       (Block
-        (Return
-          (Call operator>=
-            (LValueToRValue
-              (VarRef c))
-            (IntConst 0))))))
+        (Block
+          (Return
+            (Call operator>=
+              (LValueToRValue
+                (VarRef c))
+              (ExprBlock
+                (VarDecl __tmp_0)
+                (ExprStmt
+                  (Call __cmp_zero
+                    (UnaryOp AddrOf
+                      (VarRef __tmp_0))
+                    (IntConst 0)))
+                (VarRef __tmp_0))))
+          (Cleanup
+            (ExprStmt
+              (Call ~__cmp_zero
+                (UnaryOp AddrOf
+                  (VarRef __tmp_0)))))))))
   (Function strong_order deleted
     (Returns (Void)))
   (Function weak_order deleted
@@ -1775,6 +1868,11 @@
   (Function std::max_align_t::~max_align_t
     (Returns (Void))
     (Param this (Pointer (Struct std::max_align_t)))
+    (Body
+      (Block)))
+  (Function std::__cmp_zero::~__cmp_zero
+    (Returns (Void))
+    (Param this (Pointer (Struct std::__cmp_zero)))
     (Body
       (Block)))
   (Function std::partial_ordering::~partial_ordering
