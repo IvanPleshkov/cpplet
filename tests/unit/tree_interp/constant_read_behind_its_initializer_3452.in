@@ -1,0 +1,41 @@
+// A constant expression reads a variable behind its initializer ([expr.const]); a reference to it, its size, and a read
+// that is not evaluated are right in front of it too (#3452).
+template <int N> struct T { static constexpr int v = N; };
+const int n = 3;
+namespace A { int f() { return T<n>::v; } const int n = 4; int g() { return T<n>::v; } }
+struct S { int f() { return T<k>::v; } int a() { int z[k] = {1, 2}; return z[1]; } static constexpr int k = 2; static const int m; };
+const int S::m = 7;
+struct Q { static const int m; int f() const { return m; } int g() { return T<S::m>::v; } };
+const int Q::m = S::m + 1;
+extern const int late;
+int use() { return late; }
+const int copy = late;
+template <class X> int gen() { return T<late + int(sizeof(X))>::v; }
+constexpr int body() { return late; }
+struct Cnv { constexpr operator int() const { return 9; } };
+extern const Cnv cnv;
+constexpr int by_conversion = cnv;
+constexpr int by_type = sizeof(late) + (noexcept(late) ? 1 : 0);
+constexpr const int& bound = late;
+constexpr int first(const int& a, int b) { return b; }
+constexpr int taken = first(late, 5);
+struct Op { int v; }; constexpr int operator+(const int&, Op o) { return o.v; }
+constexpr int with_op = late + Op{6};
+constexpr int sc = (n == 3 || late) ? 1 : late;
+const int late = 11;
+constexpr Cnv cnv{};
+constexpr int after = body() + T<late>::v;
+enum { E0 = after };
+struct Loc { static int go() { static const int n = 5; return T<n>::v; } };
+int main() {
+  if (A::f() != 3) return 50;
+  if (A::g() != 4) return 51;
+  if (S().f() != 2 || S().a() != 2) return 52;
+  if (Q().f() != 8 || Q().g() != 7) return 53;
+  if (use() != 11 || copy != 11) return 54;
+  if (gen<char>() != 12) return 55;
+  if (by_conversion != 9 || by_type != sizeof(int) + 1 || bound != 11 || taken != 5 || with_op != 6 || sc != 1) return 56;
+  if (after != 22 || E0 != 22) return 57;
+  if (Loc::go() != 5) return 58;
+  return 42;
+}

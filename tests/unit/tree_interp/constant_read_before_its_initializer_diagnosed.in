@@ -1,0 +1,30 @@
+// A variable is usable in a constant expression behind its initializer alone ([expr.const]). g++ and clang++ refuse
+// each of these lines (#3452).
+constexpr int g(int k) { return k; }
+template <int N> struct T { static constexpr int v = N; };
+template <int N> int f() { return N; }
+extern const int n;
+extern const int a[2];
+struct S { static const int m; int in_class() { return T<m>::v; } };
+struct V { int v; };
+extern const V s;
+constexpr int k = n;
+constexpr int k2{g(n) + 1}; constexpr int k6 = int(n) * 2;
+constinit int k3 = -n;
+static_assert(n == 3);
+enum { A = n };
+struct W { int b : n; };
+struct alignas(n) L { char c; };
+int array[n];
+constexpr int k4 = a[1];
+constexpr int k5 = s.v;
+void h() noexcept(n == 3);
+int main(int argc, char**) {
+  switch (argc) { case n: return 1; }
+  if constexpr (n == 3) return 2;
+  return T<g(n)>::v + T<n + 1>::v + T<(S::m)>::v + f<static_cast<int>(n)>();
+}
+const int n = 3;
+const int a[2] = {3, 4};
+const int S::m = 5;
+constexpr V s{3};

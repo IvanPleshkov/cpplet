@@ -11497,6 +11497,196 @@ void validate_volatile_template_args(const Node& n, Diagnostics& diag,
 
 namespace {
 
+// The constant expressions of the program that read a variable in front of its initializer: `extern const int n;`,
+// `T<n + 1>`, and then `const int n = 3;` ([expr.const]/4: it is usable where its initializing declaration has been
+// seen). One-sided: a read is a value of a builtin type that a builtin operation or a parameter by value takes. Bodies
+// of templates are left out, for they are evaluated where they are instantiated.
+class EarlyReads {
+public:
+    explicit EarlyReads(Diagnostics& diag) : diag_(diag) {}
+
+    void check(const Node& n, bool in_function = false) {
+        if (n.kind == NodeKind::RequiresExpr
+            || (n.kind == NodeKind::TemplateDecl && !(n.children.size() > 1 && n.children[0] && n.children[0]->children.empty())))
+            return;
+        const auto child = [&](std::size_t i) { return ast_helpers::child_at(n, i); };
+        switch (n.kind) {
+        case NodeKind::TemplateId: arguments(n); break;
+        case NodeKind::StaticAssertDecl: case NodeKind::NoexceptSpec: value(child(0)); break;
+        case NodeKind::CaseLabel: value(child(0)); value(child(1)); break;
+        case NodeKind::BitFieldDecl: value(child(2)); break;
+        case NodeKind::Enumerator: value(child(1)); break;
+        case NodeKind::IfStmt: if (n.keyword_id == KeywordId::Constexpr) value(child(0)); break;
+        // (In a function g++ and clang++ take `int a[n]` for an array of variable length.)
+        case NodeKind::VarDecl: if (!in_function && child(0) && child(0)->kind == NodeKind::ArrayType) value(ast_helpers::child_at(*child(0), 1)); break;
+        case NodeKind::TokenKw: if (n.keyword_id == KeywordId::Alignas) value(child(0)); break;
+        case NodeKind::DeclModifierList: initializer(n); break;
+        default: break;
+        }
+        const bool inside = in_function || n.kind == NodeKind::FuncDef || n.kind == NodeKind::CtorDef || n.kind == NodeKind::DtorDef
+                            || n.kind == NodeKind::LambdaExpr;
+        for (const auto& c : n.children)
+            if (c) check(*c, inside);
+    }
+
+private:
+    Diagnostics& diag_;
+
+    void value(const Node* e) {
+        const Node* const early = e ? read_in(*e, 0) : nullptr;
+        if (!early || diag_.has_error_at(loc_of_node(*early))) return;
+        diag_.error(loc_of_node(*early), "'" + std::string(constant_name_decl(*early)->name)
+                                             + "' is read in a constant expression, and its initializer comes later");
+    }
+
+    void arguments(const Node& id) {
+        const Node* const head = ast_helpers::child_at(id, 0);
+        const Node* const args = ast_helpers::child_at(id, 1);
+        const Declaration* const d = head ? constant_name_decl(*head) : nullptr;
+        const Node* const td = d ? d->template_decl_node : nullptr;
+        const Node* const params = td && td->kind == NodeKind::TemplateDecl ? ast_helpers::child_at(*td, 0) : nullptr;
+        if (!args || !params || args->kind != NodeKind::TemplateArgList) return;
+        for (std::size_t i = 0; i < args->children.size() && i < params->children.size(); ++i) {
+            const Node* const p = params->children[i].get();
+            if (!p || p->is_pack) return;
+            if (p->kind == NodeKind::TemplateNonTypeParam && !p->children.empty() && p->children[0] && is_builtin(*p->children[0]))
+                value(args->children[i].get());
+        }
+    }
+
+    // `constexpr int k = n;`, `constinit int k{n};`
+    void initializer(const Node& list) {
+        const auto has = [&](KeywordId k) {
+            return std::any_of(list.children.begin(), list.children.end(), [&](const NodePtr& c) {
+                return c && c->kind == NodeKind::TokenKw && c->keyword_id == k; });
+        };
+        const Node* const var = list.children.empty() ? nullptr : list.children.back().get();
+        if (!var || var->kind != NodeKind::VarDecl || var->children.size() < 3 || !var->children[0] || !var->children[2]
+            || !is_builtin(*var->children[0]) || !(has(KeywordId::Constexpr) || has(KeywordId::Constinit))) return;
+        const Node* init = var->children[2].get();
+        while ((init->kind == NodeKind::InitList || init->kind == NodeKind::ParenGroup || init->kind == NodeKind::ArgList)
+               && init->children.size() == 1 && init->children[0]) init = init->children[0].get();
+        value(init);
+    }
+
+    static bool is_builtin(const Node& type) { return nttp_param_builtin(type) != nullptr; }
+
+    // The variable `name` whose initializer comes behind this use of it, null for any other.
+    static const Node* later(const Node& name) {
+        if ((name.kind != NodeKind::NameRef && name.kind != NodeKind::QualifiedName) || name.is_dependent) return nullptr;
+        const Declaration* const d = constant_name_decl(name);
+        const Node* const var = d && d->kind == DeclKind::Variable && !d->is_dependent ? d->ast_node : nullptr;
+        if (!var || var->kind != NodeKind::VarDecl || var->children.size() < 3 || !var->children[0] || !var->children[1] || !var->children[2]
+            || !name.tu_order || var->tu_order <= name.tu_order || var->tu_index != name.tu_index) return nullptr;
+        // The bodies of a class see all of its members, their initializers too ([class.mem.general]/7).
+        const bool member = d->owning_scope && d->owning_scope->kind == ScopeKind::Class;
+        return member && var->children[1]->kind != NodeKind::QualifiedName ? nullptr : var;
+    }
+
+    // Is `e` certainly of a builtin type? No operator is chosen for the operands yet.
+    static bool has_builtin_type(const Node& e, int depth) {
+        if (depth > kMaxFoldDepth || e.is_dependent) return false;
+        const auto all = [&] {
+            return std::all_of(e.children.begin(), e.children.end(), [&](const NodePtr& c) { return c && has_builtin_type(*c, depth + 1); });
+        };
+        switch (e.kind) {
+        case NodeKind::NameRef: case NodeKind::QualifiedName: {
+            const Declaration* const d = constant_name_decl(e);
+            const Node* const var = d && d->kind == DeclKind::Variable ? d->ast_node : nullptr;
+            return var && var->kind == NodeKind::VarDecl && !var->children.empty() && var->children[0] && is_builtin(*var->children[0])
+                && nttp_param_builtin(*var->children[0])->keyword_id != KeywordId::Auto;
+        }
+        case NodeKind::SizeofExpr: case NodeKind::SizeofType: return true;
+        case NodeKind::BinaryOp: return e.punct_id != PunctuatorId::Comma && all();
+        case NodeKind::ParenExpr: case NodeKind::UnaryOp: return !e.children.empty() && e.punct_id != PunctuatorId::Star && all();
+        case NodeKind::CallExpr: {
+            if (const Node* const type = ast_helpers::child_at(e, 0); type && type->kind == NodeKind::BuiltinType) return true;
+            const Node* const f = called(e);
+            return f && f->children[0] && is_builtin(*f->children[0]);
+        }
+        case NodeKind::SubscriptExpr: return element_of(e) != nullptr;
+        default: return is_template_arg_literal(e);
+        }
+    }
+
+    // The one function that `call` names, no template.
+    static const Node* called(const Node& call) {
+        const Node* const callee = ast_helpers::child_at(call, 0);
+        const Declaration* const d = callee && (callee->kind == NodeKind::NameRef || callee->kind == NodeKind::QualifiedName)
+            ? constant_function_decl(*callee) : nullptr;
+        const Node* const f = d && !d->is_template && !d->is_dependent ? d->ast_node : nullptr;
+        return f && (f->kind == NodeKind::FuncDef || f->kind == NodeKind::FuncDecl) && f->children.size() > 2 && f->children[2]
+                && f->children[2]->kind == NodeKind::ParamList ? f : nullptr;
+    }
+
+    static const Declaration* constant_function_decl(const Node& name) {
+        const Declaration* const d = name.resolved_decl ? name.resolved_decl
+            : name.kind == NodeKind::QualifiedName && name.children.back() ? name.children.back()->resolved_decl : nullptr;
+        return d && d->kind == DeclKind::Function ? d : nullptr;
+    }
+
+    // The array whose element, of a builtin type, `a[i]` is.
+    static const Node* element_of(const Node& e) {
+        const Node* const a = ast_helpers::child_at(e, 0);
+        const Declaration* const d = a && (a->kind == NodeKind::NameRef || a->kind == NodeKind::QualifiedName) ? constant_name_decl(*a) : nullptr;
+        const Node* const type = d && d->kind == DeclKind::Variable && d->ast_node && d->ast_node->kind == NodeKind::VarDecl
+            ? ast_helpers::peel_cv(ast_helpers::child_at(*d->ast_node, 0)) : nullptr;
+        return type && type->kind == NodeKind::ArrayType && !type->children.empty() && type->children[0] && is_builtin(*type->children[0]) ? a : nullptr;
+    }
+
+    // The name in `e`, whose value is asked for, that is read too early.
+    static const Node* read_in(const Node& e, int depth) {
+        if (depth > kMaxFoldDepth || e.is_dependent) return nullptr;
+        const auto in = [&](std::size_t i) { return e.children.size() > i && e.children[i] ? read_in(*e.children[i], depth + 1) : nullptr; };
+        switch (e.kind) {
+        case NodeKind::NameRef: case NodeKind::QualifiedName: return later(e) && has_builtin_type(e, depth) ? &e : nullptr;
+        case NodeKind::ParenExpr: return e.children.size() == 1 ? in(0) : nullptr;
+        case NodeKind::UnaryOp:
+            return e.punct_id == PunctuatorId::Plus || e.punct_id == PunctuatorId::Minus || e.punct_id == PunctuatorId::Tilde
+                    || e.punct_id == PunctuatorId::LogicalNot ? in(0) : nullptr;
+        case NodeKind::BinaryOp:
+            if (!has_builtin_type(e, depth)) return nullptr;
+            if (const Node* const left = in(0)) return left;
+            return certain_operands(e) > 1 ? in(1) : nullptr;
+        case NodeKind::TernaryExpr: return in(0);
+        case NodeKind::CastExpr: return e.children.size() == 2 && e.children[0] && is_builtin(*e.children[0]) ? in(1) : nullptr;
+        case NodeKind::NamedCast:
+            return e.keyword_id == KeywordId::StaticCast && e.children.size() == 2 && e.children[0] && is_builtin(*e.children[0]) ? in(1) : nullptr;
+        case NodeKind::SubscriptExpr: {
+            const Node* const a = element_of(e);
+            return a && later(*a) ? a : a ? in(1) : nullptr;
+        }
+        case NodeKind::MemberAccess: {   // `s.v`, a value in the object
+            const Node* const s = e.children.size() == 2 && e.punct_id == PunctuatorId::Dot ? e.children[0].get() : nullptr;
+            const Node* const var = s && e.children[1] ? later(*s) : nullptr;
+            const Declaration* const m = var ? plain_class_member(plain_class_of(var->children[0].get()), e.children[1]->text) : nullptr;
+            return m && m->kind == DeclKind::Variable && !m->is_static_member && m->ast_node && m->ast_node->kind == NodeKind::VarDecl
+                    && m->ast_node->children[0] && is_builtin(*m->ast_node->children[0]) ? s : nullptr;
+        }
+        case NodeKind::CallExpr: {
+            const Node* const args = ast_helpers::child_at(e, 1);
+            if (const Node* const type = ast_helpers::child_at(e, 0); type && type->kind == NodeKind::BuiltinType)   // `int(n)`
+                return args && args->children.size() == 1 && args->children[0] ? read_in(*args->children[0], depth + 1) : nullptr;
+            const Node* const f = called(e);
+            for (std::size_t i = 0; f && args && i < args->children.size() && i < f->children[2]->children.size(); ++i) {
+                const Node* const p = f->children[2]->children[i].get();
+                if (!p || p->kind != NodeKind::ParamDecl || p->is_pack || p->children.empty() || !p->children[0]) return nullptr;
+                if (args->children[i] && is_builtin(*p->children[0]))
+                    if (const Node* const found = read_in(*args->children[i], depth + 1)) return found;
+            }
+            return nullptr;
+        }
+        default: return nullptr;
+        }
+    }
+};
+
+}  // namespace
+
+void validate_constant_reads(const Node& root, Diagnostics& diag) { EarlyReads(diag).check(root); }
+
+namespace {
+
 // Fold only calls within an enumerator initializer. The typed AST folder
 // remains responsible for arithmetic, sibling references and enum promotion.
 bool fold_enum_calls(Node& n, ir::Module& module, ir::ConstantEvaluator& backend,

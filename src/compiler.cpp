@@ -1433,6 +1433,11 @@ int Compiler::run_pipeline(Stage stop) {
     // and bare NameRefs that previously sat behind a `SpliceExpr` shell —
     // re-mark so those names get `resolved_decl` pinned (idempotent).
     STEP("mark_dependent_names#splice", mark_dependent_names(st, *root));
+    STEP("validate_constant_reads", semantics::validate_constant_reads(*root, diagnostics_));
+    if (diagnostics_.has_errors()) {
+        diagnostics_.emit_to(std::cerr);
+        return 1;
+    }
     // C++26 reflection Tier 13 — `define_aggregate` recognised
     // pre-`fold_intrinsics`; if anything fired, re-run dependent-name
     // resolution so references to synth'd members can bind.
