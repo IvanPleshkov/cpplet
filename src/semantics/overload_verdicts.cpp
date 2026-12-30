@@ -1568,6 +1568,7 @@ std::vector<NodePtr> explicit_template_parameters(const Declaration& d, const No
         out.push_back(pt && sub.ok && sub.tree && !tree_has_dependent_name_ref(*sub.tree) ? std::move(sub.tree)
                                                                                           : nullptr);
         if (valued && out.back()) semantics::fold_template_arg_constants(*out.back(), st);
+        if (out.back()) name_member_templates(*out.back(), st);
         reduce_probe_type(out.back(), st, d.owning_scope);
     }
     return out;

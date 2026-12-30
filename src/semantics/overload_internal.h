@@ -732,6 +732,9 @@ bool signature_type_prunes(const Node& t, const SubstitutionMap& mapping,
 bool constant_does_not_convert(const Node& value, const Node& type, SymbolTable& st, const Scope* scope,
                                const Scope* type_scope);
 bool holds_requires_or_fold(const Node& n);
+// `typename Q::template in<int>` or `typename Q::K::template in<int>::type` with a class put in for `Q`: `K` and `in` are
+// the members of that class from now on.
+void name_member_templates(Node& type, SymbolTable& st);
 
 }  // namespace overload_internal
 

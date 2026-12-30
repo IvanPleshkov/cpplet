@@ -1,0 +1,31 @@
+// `x` of the lambda has the type of the alias in the instance. The body of the lambda in the class template asks for no
+// `less<index, int>`: there `index` stands for no type yet.
+template <class T, class U> constexpr bool less(T t, U u) { return t < u; }
+template <class T> constexpr int bytes(const T*) { return sizeof(T); }
+
+template <class T> struct Extents {
+    using index = T;
+    using pointer = const index*;
+    template <class... I> bool outside(I... i) const {
+        const auto bad = [&](index x) { return less(x, 0); };
+        return (bad(static_cast<index>(i)) || ...);
+    }
+    bool negative(T i) const {
+        auto bad = [](index x) { const bool r = less(x, 0); return r; };
+        return bad(i);
+    }
+    int size(T i) const {
+        auto of = [](pointer p) { return bytes(p); };
+        return of(&i);
+    }
+};
+
+int main() {
+    const Extents<int> s;
+    const Extents<signed char> c;
+    if (s.outside(1, 2) || !s.outside(1, -2)) return 50;
+    if (c.outside(1) || !c.outside(255)) return 51;
+    if (s.negative(1) || !s.negative(-1)) return 52;
+    if (s.size(1) != 4 || c.size(1) != 1) return 53;
+    return 42;
+}

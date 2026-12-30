@@ -1,0 +1,45 @@
+// `typename Q::template in<int>` with the class deduced for `Q`: the parameter takes what the class converts from.
+struct Plain {
+    using number = int;
+    template <class U, class V = U> struct in {
+        using type = in;
+        V v;
+        in(V u) : v(u) {}
+    };
+    struct Deep {
+        template <class U> struct in { U v; in(U u) : v(u) {} };
+    };
+};
+template <class A> struct Made {
+    template <class U> struct in { U v; in(U u) : v(u + sizeof(A)) {} };
+};
+
+template <class Q> int by_value(const Q&, typename Q::template in<int> e) { return e.v; }
+template <class Q> int by_reference(const Q&, const typename Q::template in<typename Q::number>& e) { return e.v; }
+template <class Q> int by_type(const Q&, typename Q::template in<int>::type&& e) { return e.v; }
+template <class Q> int deep(const Q&, typename Q::Deep::template in<int> e) { return e.v; }
+struct Caller {
+    template <class Q> int m(const Q&, typename Q::template in<int> e) { return e.v; }
+};
+
+template <class Q> int one_of(const Q&, typename Q::template in<int> e) { return e.v; }
+template <class Q> int one_of(const Q&, const char*) { return 7; }
+template <class Q> int another(const Q&, typename Q::template in<int>::type e) { return e.v; }
+template <class Q> int another(const Q&, ...) { return 8; }
+
+template <class A, class B> concept takes = requires(A a, B b) { by_value(a, b); };
+template <class A, class B> concept takes_type = requires(A a, B b) { by_type(a, static_cast<B&&>(b)); };
+
+int main() {
+    if (by_value(Plain(), 40) != 40 || by_value(Made<char>(), 40) != 41) return 50;
+    if (by_reference(Plain(), 40) != 40) return 51;
+    if (by_type(Plain(), 40) != 40) return 52;
+    if (deep(Plain(), 40) != 40) return 53;
+    if (Caller().m(Plain(), 40) != 40 || Caller().m(Made<short>(), 40) != 42) return 54;
+    if (one_of(Plain(), 40) != 40 || one_of(Plain(), "a") != 7) return 55;
+    if (another(Plain(), 40) != 40 || another(Plain(), "a") != 8) return 56;
+    if (by_value(Plain(), {40}) != 40) return 57;
+    if (!takes<Plain, int> || takes<Plain, const char*> || !takes<Made<int>, char> || takes<int, int>) return 58;
+    if (!takes_type<Plain, int> || takes_type<Plain, const char*>) return 59;
+    return 42;
+}

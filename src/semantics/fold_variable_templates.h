@@ -108,7 +108,8 @@ bool constant_of_dependent_value(const Node& name);
 // instance, which has `U<int>` for it ([temp.local]/1). Asks for the node around the name.
 bool names_class_pattern(const Node& n);
 // The same of an argument list: `f<U>()` with a type parameter of `f`, where `scope` is in the class `U`. In a class
-// derived from `U<int>` the name is that of the base.
+// derived from `U<int>` the name is that of the base. So is an alias of the template, `index` with `using index = T;`,
+// which a lambda in the template has for its parameter.
 bool type_argument_is_class_pattern(const Node& template_decl,
                                     const std::unordered_map<std::string_view, const Node*>& arguments, const Scope* scope);
 // Is there a class in `n` that only an instance names: `S<U::k + 1>`?

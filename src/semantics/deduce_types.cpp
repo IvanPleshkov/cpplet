@@ -625,11 +625,12 @@ bool written_matches_registered(const Node& w0, const Node& r0,
 // and (modulo trailing defaults) argument list match the receiver's
 // written TemplateId. Returns the instance's registered class
 // Declaration, or null when nothing (or more than one distinct
-// candidate) matches.
+// candidate) matches. `owned_by`: the member template of a class that the id names.
 const Declaration* find_instance_structural(const Node& receiver_tid,
                                             const InstanceRegistry& registry,
                                             SymbolTable& st,
-                                            const Scope* scope) {
+                                            const Scope* scope,
+                                            const Declaration* owned_by) {
     if (receiver_tid.kind != NodeKind::TemplateId
         || receiver_tid.children.size() < 2
         || !receiver_tid.children[0]) {
@@ -641,6 +642,10 @@ const Declaration* find_instance_structural(const Node& receiver_tid,
     const Declaration* match = nullptr;
     for (const Instance* inst : registry.entries_of(head_name)) {
         if (inst->pruned || !inst->decl) continue;
+        // `In<int>` of `A<char>` is no `In<int>` of `A<long>`.
+        if (owned_by ? inst->decl->specialization_of != owned_by
+                     : receiver_tid.children[0]->kind == NodeKind::QualifiedName && inst->decl->owning_scope
+                           && inst->decl->owning_scope->kind == ScopeKind::Class) continue;
         if (inst->decl->kind != DeclKind::Type
             || !inst->decl->introduced_scope) {
             continue;
@@ -914,9 +919,10 @@ const Declaration* resolve_class_decl_for_type(
             ? class_template_primary(*t->children[0]) : nullptr;
     // A nested template head names the member template of its concrete
     // enclosing specialization, not the member of the outer primary.
+    const Declaration* nested = nullptr;
     if (!t->children.empty() && t->children[0]
         && t->children[0]->kind == NodeKind::QualifiedName) {
-        const Declaration* nested = instance_nested_class_decl(*t->children[0], st, scope, registry, true);
+        nested = instance_nested_class_decl(*t->children[0], st, scope, registry, true);
         // `R::In<T>` with `using R = Out<int>;`. The name of the member has no pin where `R` is an alias of an alias.
         if (!nested && (!primary || (primary->owning_scope && primary->owning_scope->kind == ScopeKind::Class)))
             if (const NodePtr path = path_behind_alias(*t->children[0], st))
@@ -933,7 +939,11 @@ const Declaration* resolve_class_decl_for_type(
         && primary->owning_scope != scope) {
         head_pin_scope = primary->owning_scope;
     }
+    // `R::in<int>` is no `in<int>` of the namespace.
+    const bool member_id = primary && primary->owning_scope && primary->owning_scope->kind == ScopeKind::Class
+        && t->children[0]->kind == NodeKind::QualifiedName;
     auto by_key = [&](const std::string& key) -> const Declaration* {
+        if (member_id) return nullptr;
         LookupRequest req;
         req.path = {st.intern(key)};
         req.from_scope = const_cast<Scope*>(scope);
@@ -975,7 +985,7 @@ const Declaration* resolve_class_decl_for_type(
     }
     if (registry) {
         if (const Declaration* d = class_instance_with_default_values(*t, st, *registry)) return d;
-        const Declaration* d = find_instance_structural(*t, *registry, st, scope);
+        const Declaration* d = find_instance_structural(*t, *registry, st, scope, nested ? nested : member_id ? primary : nullptr);
         if (dbg) std::fprintf(stderr, "[rcd] structural %s\n", d ? "hit" : "miss");
         return d;
     }

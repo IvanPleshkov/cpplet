@@ -215,7 +215,8 @@ const Node* peel_alias_by_name(const Node* t, SymbolTable& st,
 const Declaration* find_instance_structural(const Node& receiver_tid,
                                             const InstanceRegistry& registry,
                                             SymbolTable& st,
-                                            const Scope* scope);
+                                            const Scope* scope,
+                                            const Declaration* owned_by = nullptr);
 const Declaration* instance_nested_class_decl(
         const Node& qn, SymbolTable& st, const Scope* scope,
         const InstanceRegistry* registry, bool allow_template_leaf = false);

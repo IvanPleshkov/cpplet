@@ -1644,6 +1644,64 @@ static bool judge_used_template_default(const Node& template_decl,
 }
 
 namespace overload_internal {
+
+// The type or template `name` of the class `cls` or of one base of it; `owner` is the class that has it.
+static const Declaration* member_type_named(const Declaration& cls, std::string_view name, SymbolTable& st,
+                                            const Declaration*& owner, int depth = 0) {
+    const Scope* const members = class_scope_of(cls);
+    // (The specializations of a member template come after it.)
+    if (const auto* const own = members ? members->find_direct(name) : nullptr; own && !own->empty()) {
+        owner = &cls;
+        return own->front() && own->front()->kind == DeclKind::Type ? own->front() : nullptr;
+    }
+    const Declaration* found = nullptr;
+    for (const Declaration* const base : concrete_member_bases(&cls, st, st.instance_registry())) {
+        const Declaration* in = nullptr;
+        const Declaration* const of_base = base && depth < 64 ? member_type_named(*base, name, st, in, depth + 1) : nullptr;
+        if (of_base && found && found != of_base) return nullptr;
+        if (of_base) found = of_base, owner = in;
+    }
+    return found;
+}
+
+void name_member_templates(Node& type, SymbolTable& st) {
+    Node* const core = const_cast<Node*>(ast_helpers::peel_cv(&type));
+    if (!core) return;
+    if ((core->kind == NodeKind::ReferenceType || core->kind == NodeKind::PointerType) && !core->children.empty() && core->children[0])
+        return name_member_templates(*core->children[0], st);
+    if (core->kind == NodeKind::QualifiedName) {
+        for (const NodePtr& part : core->children)
+            if (part && part->kind == NodeKind::TemplateId) name_member_templates(*part, st);
+    }
+    Node* const head = core->kind == NodeKind::TemplateId && !core->children.empty() ? core->children[0].get() : nullptr;
+    if (!head || head->kind != NodeKind::QualifiedName || head->resolved_decl || head->is_dependent || head->children.size() < 2
+        || !head->children[0] || !head->children.back() || head->children.back()->resolved_decl) return;
+    const Declaration* cls = class_decl_for_type(*head->children[0], st, nullptr, st.instance_registry());
+    for (std::size_t i = 1; cls && i < head->children.size(); ++i) {
+        Node* const name = head->children[i].get();
+        const Declaration* owner = nullptr;
+        const Declaration* const member = name && name->kind == NodeKind::NameRef
+            ? member_type_named(*cls, name->text, st, owner) : nullptr;
+        if (!member) return;
+        if (i + 1 < head->children.size()) {
+            if (member->is_template) return;
+            if (!name->resolved_decl) name->resolved_decl = member;
+            cls = class_decl_for_type(*name, st, nullptr, st.instance_registry());
+        } else if (member->is_template) {
+            if (owner != cls) {   // `Derived::in<int>` is `Base::in<int>`
+                NodePtr leaf = std::move(head->children.back());
+                NodePtr base = named_class(*owner, *head->children[0]);
+                head->children.clear();
+                head->children.push_back(std::move(base));
+                head->children.push_back(std::move(leaf));
+            }
+            head->resolved_decl = member;
+            const Declaration* named = nullptr;   // `in<int>` of a `template <class U, class V = U> struct in;`
+            if (NodePtr whole = complete_member_template_id(*core, st, &named)) core->children[1] = std::move(whole->children[1]);
+        }
+    }
+}
+
 namespace {
 
 // #2845 — the constraint's NORMAL FORM ([temp.constr.normal]),
@@ -2647,6 +2705,7 @@ int rank_template_candidate(const Declaration& cand,
         // else stays as written and ranks as before. Other parameters
         // are not touched — reducing every parameter re-spelled
         // `storage<…, std::string, …>&` and lost std::visit's `vrun`.
+        name_member_templates(*sub.tree, st);
         reduce_leading_member_type(sub.tree, st);
         {
             const Node* core = sub.tree.get();

@@ -2630,6 +2630,10 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                 const Node& head = *t.children[0];
                 const Declaration* pin = head.children.back()->resolved_decl;
                 if (!pin) pin = head.resolved_decl;
+                // `R::in<int>` for the `typename Q::template in<int>` of a parameter `Q`: only `R` has a pin.
+                const Node* const before = !pin && head.children.size() > 1 ? head.children[head.children.size() - 2].get() : nullptr;
+                if (before && (before->kind == NodeKind::TemplateId
+                               || (before->resolved_decl && before->resolved_decl->kind == DeclKind::Type))) return true;
                 return pin && pin->is_template && pin->owning_scope
                     && pin->owning_scope->kind == ScopeKind::Class;
             };

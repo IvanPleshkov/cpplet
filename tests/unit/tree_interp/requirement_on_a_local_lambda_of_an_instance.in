@@ -1,0 +1,53 @@
+// `l(1)` in a requirement of a function template calls the lambda of the instance: its constraint knows the arguments.
+// With a class of the name of the parameter around, the constraint of the lambda in the template asked for that class.
+template <class T> concept Small = sizeof(T) <= 4;
+struct T { long long a[3]; };
+
+template <class T> int plain() {
+    auto l = [](auto x) requires Small<T> { return 1; };
+    return requires { l(1); } ? 1 : 2;
+}
+template <class T> int chosen() {
+    auto l = [](auto x) requires Small<T> { return 1; };
+    auto o = [](auto x) requires (!Small<T>) { return 2; };
+    if constexpr (requires { l(1); }) return l(1);
+    else return o(1);
+}
+template <class T> int in_a_block() {
+    auto l = [](auto x) { return 1; };
+    {
+        auto l = [](auto x) requires (sizeof(T) <= 4) { return 1; };
+        if (l(T(0)) == 1) return requires { l(1); } ? 1 : 2;
+    }
+    return 9;
+}
+template <class T> int captured() {
+    auto l = [](auto x) requires Small<T> { return 1; };
+    auto m = [&](auto y) { return requires { l(y); } ? 1 : 2; };
+    return m('a');
+}
+template <class T> int throwing() {
+    auto l = [](auto x) noexcept(Small<T>) { return 1; };
+    return requires { { l(1) } noexcept; } ? 1 : 2;
+}
+template <class T> int typed() {
+    auto l = [](T x) { return 1; };
+    return requires { l(nullptr); } ? 1 : 2;
+}
+template <class T> struct Member {
+    template <class U> static int go() {
+        auto l = [](auto x) requires (Small<T> && !Small<U>) { return 1; };
+        return requires { l(1); } ? 1 : 2;
+    }
+};
+
+int main() {
+    if (plain<int>() != 1 || plain<double>() != 2) return 50;
+    if (chosen<int>() != 1 || chosen<double>() != 2) return 51;
+    if (in_a_block<int>() != 1) return 52;
+    if (captured<int>() != 1 || captured<double>() != 2) return 53;
+    if (throwing<int>() != 1 || throwing<double>() != 2) return 54;
+    if (typed<int*>() != 1 || typed<int>() != 2) return 55;
+    if (Member<int>::go<double>() != 1 || Member<int>::go<char>() != 2 || Member<double>::go<double>() != 2) return 56;
+    return 42;
+}

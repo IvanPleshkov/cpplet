@@ -3,6 +3,7 @@
 // The other files of the resolver: docs/maps/resolve.md.
 
 #include "semantics/overload_internal.h"
+#include "semantics/bind_capture_types.h"
 
 namespace overload_internal {
 namespace {
@@ -1976,6 +1977,30 @@ static bool no_function_is_called(SymbolTable& st, const Node& call, const Node&
     return true;
 }
 
+// `l` of `requires { l(1); }` in a function of a template: written at `written`, it names a variable of the pattern,
+// whose type is not the one of the variable that `scope`, in the instance, knows by this name
+// (`auto l = [](auto) requires Small<T> { };`).
+static bool names_variable_of_instance(std::string_view name, const Scope* written, const Scope* scope) {
+    const auto declared_in = [name](const Scope* s) {
+        while (s && !s->find_direct(name)) s = s->parent;
+        return s;
+    };
+    const auto captured = [](const Scope& s) {
+        return s.kind == ScopeKind::Class && s.ast_node && is_closure_class_decl(*s.ast_node);
+    };
+    const auto local = [&](const Scope* s) {
+        return s && (s->kind == ScopeKind::Function || s->kind == ScopeKind::Block || captured(*s));
+    };
+    const auto place = [name](const Scope& s) {
+        const auto* const found = s.find_direct(name);
+        const Node* const n = found && !found->empty() && found->front() ? found->front()->ast_node : nullptr;
+        return std::pair<unsigned, unsigned>(n ? n->start_loc.line : 0, n ? n->start_loc.column : 0);
+    };
+    const Scope* const from = declared_in(written);
+    const Scope* const in = declared_in(scope);
+    return from != in && local(from) && local(in) && (captured(*from) || captured(*in) || place(*from) == place(*in));
+}
+
 // #2150 — the DECIDED half of "this call has no type": the call
 // `Q::f(args)` names a COMPLETE candidate set and every candidate in it
 // is provably not viable. A requires-expression's simple / type
@@ -2075,7 +2100,8 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
         && !is_global_qualified_name(*call.children[0]);
     if (unqualified && !definition_scope) return false;
     NodePtr stamped;
-    if (unqualified && !head->ordinary_lookup_scope) {
+    if (unqualified && !head->ordinary_lookup_scope
+        && !names_variable_of_instance(head->text, definition_scope, scope)) {
         stamped = deep_copy(*call.children[0]);
         Node* h = stamped.get();
         if (h->kind == NodeKind::TemplateId) h = h->children[0].get();

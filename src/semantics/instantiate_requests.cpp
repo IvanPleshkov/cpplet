@@ -1679,7 +1679,13 @@ void scan_for_requests(const Node& n,
             }
             return;
         }
-        if (it != templates.end() && !head_pins_alias_template) {
+        // `typename Q::template in<int>` in the template with the parameter `Q`: whichever class has an `in`, the
+        // argument decides. (The request would write the default arguments of one of them into the name.)
+        const Node* const first = n.children[0]->kind == NodeKind::QualifiedName && !n.children[0]->children.empty()
+            ? n.children[0]->children[0].get() : nullptr;
+        const bool in_a_parameter = first && first->kind == NodeKind::NameRef && first->is_dependent
+            && (!first->resolved_decl || first->resolved_decl->kind == DeclKind::TemplateParam);
+        if (it != templates.end() && !head_pins_alias_template && !in_a_parameter) {
             // Two-track dependency check. The cached `is_dependent`
             // flag fast-paths the common case where the template id
             // sits at template-definition scope (its args carry
@@ -2319,6 +2325,8 @@ NodePtr complete_member_template_id(const Node& tid, SymbolTable& st, const Decl
         const auto* const members = scope_pred::is_class(scope) && head.children.back()
             ? scope->find_direct(head.children.back()->text) : nullptr;
         if (members && members->size() == 1) own = members->front();
+        else if (members && head.resolved_decl && std::find(members->begin(), members->end(), head.resolved_decl) != members->end())
+            own = head.resolved_decl;
     }
     if (!own || !own->is_template || !own->template_decl_node || !own->ast_node
         || own->ast_node->kind != NodeKind::ClassDecl) return nullptr;

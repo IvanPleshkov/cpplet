@@ -6650,6 +6650,20 @@ bool names_class_pattern(const Node& n) {
     }
 }
 
+namespace {
+
+// `index` in a class template with `using index = T;`, or `typename Of<T>::type`: a type in an instance only.
+bool holds_alias_of_class_pattern(const Node& n, int depth = 0) {
+    const Declaration* const d = n.kind == NodeKind::NameRef ? n.resolved_decl : nullptr;
+    if (const Node* const target = d && d->kind == DeclKind::Type && !d->is_template && d->ast_node && depth < 32
+                                       && is_member_of_class_pattern(*d) ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
+        target && (tree_has_dependent_name_ref(*target) || holds_alias_of_class_pattern(*target, depth + 1))) return true;
+    return n.kind != NodeKind::DecltypeExpr && n.kind != NodeKind::QualifiedName
+        && std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && holds_alias_of_class_pattern(*c, depth); });
+}
+
+}  // namespace
+
 bool type_argument_is_class_pattern(const Node& template_decl,
                                     const std::unordered_map<std::string_view, const Node*>& arguments, const Scope* scope) {
     if (template_decl.children.empty() || !template_decl.children[0]) return false;
@@ -6664,7 +6678,9 @@ bool type_argument_is_class_pattern(const Node& template_decl,
                        [&](const NodePtr& p) {
         const Node* const name = p && p->kind == NodeKind::TemplateTypeParam ? ast_helpers::template_param_name_node(*p) : nullptr;
         const auto bound = name ? arguments.find(name->text) : arguments.end();
-        return bound != arguments.end() && is_class_pattern(bound->second) && stands_in(*bound->second->resolved_decl);
+        return bound != arguments.end() && bound->second
+            && ((is_class_pattern(bound->second) && stands_in(*bound->second->resolved_decl))
+                || holds_alias_of_class_pattern(*bound->second));
     });
 }
 
