@@ -1,0 +1,39 @@
+// `requires K<T> const T& f(...)`: the clause ends before `const`, which begins the declaration ([temp.pre]/1).
+template <class T> constexpr bool v = true;
+template <> constexpr bool v<char> = false;
+template <class T> concept K = sizeof(T) > 1;
+template <class T> struct S { static constexpr bool value = sizeof(T) > 1; };
+constexpr bool b = true;
+
+template <class T> requires K<T> const T& of_concept(const T& x) { return x; }
+template <class T> const T of_concept(const T& x) { return x + 1; }
+template <class T> requires v<T> const T& of_variable(const T& x) { return x; }
+template <class T> requires S<T>::value const T* of_member(const T& x) { return &x; }
+template <class T> requires b const T& of_constant(const T& x) { return x; }
+template <class T> requires K<T> && v<T> const T of_two(const T& x) { return x; }
+template <class T> requires K<T> || v<T> volatile const T& of_volatile(const T& x) { return x; }
+template <class T> requires v<T> const auto& of_auto(const T& x) { return x; }
+template <class T> requires (sizeof(T) > 1) const T& in_parentheses(const T& x) { return x; }
+struct Q {
+    int n;
+    template <class T> requires K<T> const T& member(const T& x) const { return x; }
+    template <class T> requires v<T> const T* operator|(const T& x) const { return &x; }
+    template <class T> requires (K<T> && v<T>) const Q& operator<<(const T&) const { return *this; }
+};
+template <class T> requires K<T> const int size_of = sizeof(T);
+
+int main() {
+    const int x = 7;
+    if (&of_concept(x) != &x || of_concept('a') != 'b') return 50;
+    if (&of_variable(x) != &x || of_member(x) != &x) return 51;
+    if (&of_constant(x) != &x || of_two(x) != 7) return 52;
+    if (&of_volatile(x) != &x || &of_auto(x) != &x) return 53;
+    if (&in_parentheses(x) != &x) return 54;
+    const Q q{3};
+    if (&q.member(x) != &x || (q | x) != &x || &(q << 1 << 2) != &q) return 55;
+    if (size_of<int> != sizeof(int)) return 56;
+    // A type that has the qualifier behind it is still read as one.
+    int const y = 5;
+    unsigned long const* p = nullptr;
+    return y == 5 && !p ? 42 : 57;
+}

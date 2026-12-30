@@ -7,6 +7,14 @@ using namespace rules;
 
 namespace {
 
+// The operand at `i` stands in a requires-clause, which a cv-qualifier does not go on with ([temp.pre]/1): in
+// `requires K<T> const T& f(const T&);` the declaration starts at `const`.
+bool is_operand_of_requires_clause(const Node& p, std::size_t i, long at = 0) {
+    const Node* const before = peek(p, i, at - 1);
+    return is_kw(before, KeywordId::Requires) || is_punct(before, PunctuatorId::LogicalAnd)
+        || is_punct(before, PunctuatorId::LogicalOr);
+}
+
 // Two forms, applied to both `const` and `volatile` qualifiers:
 //   `[Keyword(const|volatile), Type]` → `QualifiedType(kw, T)`
 //      (prefix form).
@@ -65,7 +73,7 @@ public:
             // `[int, const]`. A cv-qualifier can never legally follow a
             // complete type without qualifying it, so the deferral needs
             // no further context.
-            if (left && is_type_kind(left->kind)) {
+            if (left && is_type_kind(left->kind) && !is_operand_of_requires_clause(p, i, lk)) {
                 return {};
             }
             // #3095 — the same type to our left, not folded yet:
@@ -228,7 +236,7 @@ public:
             // by func-pointer-type: `R (*f)(A) const` is not valid C++,
             // and a member function's trailing const must stay a loose
             // sibling for func-def's trailer walk to find.
-            if (a->kind == NodeKind::FunctionType) return {};
+            if (a->kind == NodeKind::FunctionType || is_operand_of_requires_clause(p, i)) return {};
             // Mirror of the prefix path's qualified-name defer, on the
             // LEFT side (#598): in `N::T const&` the run is still
             // `N :: T const` when this rule reaches `T` — folding
