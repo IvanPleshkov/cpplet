@@ -1,0 +1,26 @@
+// Compared pointers are converted to their composite pointer type, `B*`, which needs access to the base ([expr.type]/4).
+struct B { int b = 1; };
+class D : B {
+public:
+    int d = 2;
+    static bool same(D* p, B* q) { return p == q; }
+    friend bool differ(D* p, B* q) { return p != q; }
+};
+struct Protected : protected B {};
+struct Open : B {};
+struct Left : B {};
+struct Right : B {};
+struct Twice : Left, Right {};
+int main() {
+    D d;
+    B b;
+    Protected p;
+    Open o;
+    Twice t;
+    int n = D::same(&d, &b) + differ(&d, &b) + (&o == &b) + ((B*)&d == &b);
+    n += &d == &b;
+    n += &b != &d;
+    n += &p < &b;
+    n += &t == &b;
+    return n;
+}

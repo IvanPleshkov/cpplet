@@ -243,6 +243,10 @@ struct Scope {
     // would need a CAPTURE are filtered out on the way — see
     // `crossing_needs_no_capture` in lookup.cpp. Null everywhere else.
     Scope* lambda_enclosing = nullptr;
+    // The same for a closure that is written in no block, in the initializer of a member or of a variable of a
+    // namespace, or in a default argument: the scope it is written in. It says what the body has access to
+    // (validate_member_access.cpp); no lookup goes there.
+    Scope* lambda_site = nullptr;
     // Module attachment of this scope (typically inherited from parent).
     ModuleId module{};
 
@@ -283,7 +287,7 @@ void remap_scope_links(Scope& s, const Scope& src, DeclMap&& decl,
 #if defined(__clang__) || defined(__GNUC__)
     static_assert(sizeof(void*) != 8
                       || sizeof(Scope) - sizeof(decltype(Scope::by_name))
-                             - sizeof(decltype(Scope::instantiated)) == 296,
+                             - sizeof(decltype(Scope::instantiated)) == 304,
                   "Scope changed: map its new link fields in "
                   "remap_scope_links, then update this size");
 #endif
@@ -299,6 +303,7 @@ void remap_scope_links(Scope& s, const Scope& src, DeclMap&& decl,
     for (auto& p : s.nested_namespaces) p = scope(p);
     s.anon_namespace_scope = scope(src.anon_namespace_scope);
     s.lambda_enclosing = scope(src.lambda_enclosing);
+    s.lambda_site = scope(src.lambda_site);
 }
 
 const char* scope_kind_name(ScopeKind kind);

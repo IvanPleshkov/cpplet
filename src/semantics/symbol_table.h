@@ -342,6 +342,7 @@ public:
     // it; null when that is not known. A lambda in a member initializer or a default argument is in no
     // block.
     void note_lambda_site(std::string_view closure, Scope* scope) { lambda_sites_[closure] = scope; }
+    const std::unordered_map<std::string_view, Scope*>& lambda_sites() const { return lambda_sites_; }
     Scope* lambda_site(std::string_view closure) const {
         const auto site = lambda_sites_.find(closure);
         return site == lambda_sites_.end() ? nullptr : site->second;

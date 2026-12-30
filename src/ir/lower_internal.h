@@ -4044,6 +4044,8 @@ private:
     // The same for an expression of the type `from`, a class or a pointer to one, that initializes a `to`, and for a
     // `static_cast` (`down`: also to a derived class).
     void report_invalid_base_conversion(const Node& site, TypePtr from, TypePtr to, bool object = false, bool down = false);
+    // ... of one of two compared pointers to their composite pointer type ([expr.type]/4).
+    void report_invalid_composite_pointer(const Node& site, TypePtr one, TypePtr other);
 
     IrNodePtr build_class_brace_init_block(const Node& var_decl_ast, Variable* v_ptr, const Node& args_holder);
     // #1369 / #1174 — [except.ctor]/3 for the member-wise brace

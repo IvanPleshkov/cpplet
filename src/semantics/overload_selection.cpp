@@ -2671,7 +2671,8 @@ bool object_assignment_refused(const Node& e, SymbolTable& st, const Scope* scop
     std::vector<Declaration*> operators;
     if (const Scope* const own = class_scope_of(*cls)) class_own_member_set(own, "operator=", operators);
     if (std::any_of(operators.begin(), operators.end(), [&](const Declaration* d) {
-            return d && probe_inaccessible(*d) && (!scope || !selected_conversion_provably_inaccessible(*d, scope)); })) return false;
+            return d && member_provably_inaccessible(*cls, *cls, *d, &st.root())
+                && (!scope || !member_provably_inaccessible(*cls, *cls, *d, scope)); })) return false;
     // (The probe does not try what a closure converts to on a parameter that is a pointer to a function.)
     const Declaration* const from = class_decl_for_type(strip_cv_ref(*source), st, scope, registry);
     if (from && verdict_is_closure_class(from)) return false;

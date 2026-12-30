@@ -8453,6 +8453,15 @@ void build_scopes(SymbolTable& st, const Node& root) {
             place_init_captures(st, *closure, *cs);
         }
     }
+    for (const auto& [closure, site] : st.lambda_sites())
+        for (const Scope* s = site; s; s = s->parent) {
+            const auto* const found = s->find_direct(closure);
+            if (!found) continue;
+            for (const Declaration* const d : *found)
+                if (d && d->kind == DeclKind::Type && d->introduced_scope && !d->introduced_scope->lambda_enclosing)
+                    d->introduced_scope->lambda_site = site;
+            break;
+        }
     for (const ClassOfClosure& c : classes_of_closures) {
         auto& unnamed = st.classes_with_unnamed_base;
         unnamed.erase(std::remove(unnamed.begin(), unnamed.end(), c.decl), unnamed.end());

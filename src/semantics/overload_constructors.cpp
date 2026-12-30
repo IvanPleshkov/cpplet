@@ -2455,6 +2455,11 @@ bool probe_assign(const Node& target_type,
     target_object.is_const = target_const;
     target_object.is_volatile = target_volatile;
     target_object.is_rvalue = !target_shape.is_ref || target_shape.is_rvalue_ref;
+    // `using B::operator=;` gives the operator the access it stands in ([namespace.udecl]/19).
+    const auto barred_for_all = [&](const Declaration& op) {
+        return op.owning_scope == body ? probe_inaccessible(op)
+                                       : member_provably_inaccessible(*cls_decl, *cls_decl, op, &st.root());
+    };
     auto rank_assign = [&](const std::vector<const Declaration*>& tied) {
         if (!source_expression) source_expression = probe_argument_expression(source_type);
         PickProbe probe;
@@ -2529,7 +2534,7 @@ bool probe_assign(const Node& target_type,
                                                     &mapping, &packs)) {
                             ok = false;
                         }
-                        same_cls.add(kRankExact + tb, op->is_deleted || probe_inaccessible(*op),
+                        same_cls.add(kRankExact + tb, op->is_deleted || barred_for_all(*op),
                                      ok, op_undecided, /*is_template=*/true, op);
                         continue;
                     }
@@ -2556,7 +2561,7 @@ bool probe_assign(const Node& target_type,
                         ? user_op_state(*op, probe_ref_shape(*pt))
                         : (op->is_deleted ? 1 : 0);
                     if (state < 0) continue;
-                    const bool deleted = state == 1 || probe_inaccessible(*op);   // #2959
+                    const bool deleted = state == 1 || barred_for_all(*op);   // #2959
                     // #2425 — trivial / nothrow is a property of the
                     // operator overload resolution SELECTS, asked after
                     // ranking (`ProbeCandidates::best_ok`): the copy
@@ -2717,7 +2722,7 @@ bool probe_assign(const Node& target_type,
                 bool op_undecided = false;
                 const bool ok = selected_ok(a, *op, &mapping, &packs, op_undecided);
                 const SubstitutionResult made = owner ? substitute(*pt, mapping, packs, st.target_info()) : SubstitutionResult{};
-                cands.add(r + (made.ok && made.tree ? binds(*made.tree, *op) : 0), op->is_deleted, ok, op_undecided,
+                cands.add(r + (made.ok && made.tree ? binds(*made.tree, *op) : 0), op->is_deleted || barred_for_all(*op), ok, op_undecided,
                           /*is_template=*/true, op);
                 continue;
             }
@@ -2742,7 +2747,7 @@ bool probe_assign(const Node& target_type,
                     ok = ok && conversion_ok(op_undecided);
                 }
                 if (score < 0) continue;
-                cands.add(score, state == 1 || probe_inaccessible(*op) || (derived_source && from_barred_base(*t, nullptr)), ok,
+                cands.add(score, state == 1 || barred_for_all(*op) || (derived_source && from_barred_base(*t, nullptr)), ok,
                           op_undecided, /*is_template=*/false, op);
                 continue;
             }
@@ -2758,7 +2763,7 @@ bool probe_assign(const Node& target_type,
                                       refbind::Category::Unknown);
             if (r != kRankIncompat) {
                 cands.add(r + binds(*pt, *op),
-                          op->is_deleted || probe_inaccessible(*op) || from_barred_base(*dst, op->owning_scope), ok,
+                          op->is_deleted || barred_for_all(*op) || from_barred_base(*dst, op->owning_scope), ok,
                           op_undecided, /*is_template=*/false, op);
                 continue;
             }
@@ -2795,7 +2800,7 @@ bool probe_assign(const Node& target_type,
                                         &op_undecided)) {
                 conv_ok = false;
             }
-            cands.add(kRankUserConversion, op->is_deleted || probe_inaccessible(*op),
+            cands.add(kRankUserConversion, op->is_deleted || barred_for_all(*op),
                       conv_ok, op_undecided || conv_undecided,
                       /*is_template=*/false, op);
         }
@@ -3756,7 +3761,7 @@ bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope*
     if (!implicit.known && selected && selected->is_template
         && class_decl_for_type(*rhs, st, scope, st.instance_registry()) == target)
         return false; // Implicit candidates are outside this proof's supported model.
-    if (selected && deleted_or_inaccessible(selected, access_from, nullptr, st))
+    if (selected && deleted_or_inaccessible(selected, access_from, target, st))
         return !st.instance_registry() || !implicit_of_base_is_chosen(expr, st, scope, *st.instance_registry());
     if (!throwing) return false;
     // No implicit operator is better for a value of no class: it takes a constructor of the target.

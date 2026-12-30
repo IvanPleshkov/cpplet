@@ -274,6 +274,11 @@ void Lowerer::report_invalid_base_conversion(const Node& site, TypePtr from, Typ
         report_invalid_base_conversion(site, *to->class_def, *from->class_def);
 }
 
+void Lowerer::report_invalid_composite_pointer(const Node& site, TypePtr one, TypePtr other) {
+    report_invalid_base_conversion(site, one, other);
+    report_invalid_base_conversion(site, other, one);
+}
+
 void Lowerer::report_invalid_base_conversion(const Node& site, const Class& from, const Class& to, bool object) {
     if (constexpr_if_depth_ != 0 || !from.ast_back || !to.ast_back || deleted_call_reported_.count(NodeKey{&site}))
         return;
@@ -2827,6 +2832,7 @@ IrNodePtr Lowerer::lower_binary_operands(const Node& n) {
             }
             return placeholder(n, "spaceship: pointer-to-function operand");
         }
+        if (both_ptr) report_invalid_composite_pointer(n, lhs_rv->type, rhs_rv->type);
         if (both_arith || both_ptr) {
             // [expr.spaceship]/4: floating after the usual arithmetic
             // conversions iff either operand is floating.
@@ -3126,6 +3132,7 @@ IrNodePtr Lowerer::lower_binary_operands(const Node& n) {
     const TypePtr rt = operand_type(out->children[1]);
     const bool l_ptr = lt && lt->kind == TypeKind::Pointer;
     const bool r_ptr = rt && rt->kind == TypeKind::Pointer;
+    if (l_ptr && r_ptr && op != BinOp::Sub) report_invalid_composite_pointer(n, lt, rt);
     switch (op) {
         case BinOp::Lt: case BinOp::Le: case BinOp::Gt: case BinOp::Ge:
         case BinOp::Eq: case BinOp::Ne:

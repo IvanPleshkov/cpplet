@@ -996,8 +996,10 @@ static bool assigns_by_a_member_open_to(const Node& e, SymbolTable& st, const Sc
     PickProbe probe;
     (void)try_member_operator(st, {e.children[0].get(), e.children[1].get()}, scope, "operator=", nullptr, nullptr, &probe,
                               &selected, st.instance_registry());
-    return selected && !probe.undecided && !probe.ambiguous && selected->access != Declaration::Access::Public
-        && !deleted_or_inaccessible(selected, from, nullptr, st);
+    const NodePtr object = selected && !probe.undecided && !probe.ambiguous
+        ? infer_type(*e.children[0], st, scope, st.instance_registry()) : nullptr;
+    const Declaration* const cls = object ? class_decl_for_type(*object, st, scope, st.instance_registry()) : nullptr;
+    return cls && deleted_or_inaccessible(selected, &st.root(), cls, st) && !deleted_or_inaccessible(selected, from, cls, st);
 }
 
 bool class_constraints_fail(const Node& tid, SymbolTable& st, const Scope* scope) {

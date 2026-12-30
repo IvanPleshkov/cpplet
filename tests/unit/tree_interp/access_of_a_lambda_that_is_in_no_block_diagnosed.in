@@ -1,0 +1,19 @@
+// The lambdas of a variable of a namespace, of another class, and of a default argument are no friends of `Q` (#3481).
+class Q {
+    int operator+(int n) const { return 1 + n; }
+    int operator-() const { return 2; }
+    int operator()(int) const { return 3; }
+    int operator[](int) const { return 4; }
+    friend struct Friend;
+};
+struct Friend { static int f() { return Q() + 1; } };
+Q q;
+int in_namespace = [] { return q + 1; }();
+struct Other {
+    int member = [] { return -q; }();
+    int second;
+    Other() : second([] { return q(1); }()) {}
+};
+int with_default(int v = [] { return q[1]; }()) { return v; }
+namespace n { auto twice = [] { return [] { return q + 2; }(); }; }
+int main() { return in_namespace + Other().second + with_default() + n::twice() + Friend::f(); }

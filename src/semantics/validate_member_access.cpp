@@ -919,7 +919,7 @@ bool names_a_friend_declaration_needs(const Node* n, std::vector<Around>& out) {
         n = n->children.empty() ? nullptr : n->children.back().get();
     if (!n) return false;
     if (n->kind == NodeKind::ConceptDecl || n->kind == NodeKind::VarDecl
-        || n->kind == NodeKind::UsingAliasDecl || n->kind == NodeKind::RequiresExpr) return true;
+        || n->kind == NodeKind::UsingAliasDecl || n->kind == NodeKind::RequiresExpr || n->kind == NodeKind::LambdaExpr) return true;
     const std::function<bool(const Node*)> add = [&](const Node* part) {
         if (part && part->kind == NodeKind::TemplateId && !part->children.empty()) part = part->children[0].get();
         if (!part) return false;
@@ -1052,15 +1052,21 @@ bool may_name_one(const Node& who, const std::vector<Around>& around, int depth 
     });
 }
 }  // namespace
+namespace {
+// The scope that a closure is written in, null for the class of no lambda.
+const Scope* written_in(const Scope& closure) {
+    return closure.lambda_enclosing ? closure.lambda_enclosing : closure.lambda_site;
+}
+}  // namespace
 // See validate_member_access.h.
 bool may_be_a_friend(const Node& cls, const Scope* from) {
     if (!class_has_any_friend(cls)) return false;
     std::vector<Around> around;
-    for (const Scope* s = from; s; s = s->lambda_enclosing ? s->lambda_enclosing : s->parent) {
+    for (const Scope* s = from; s; s = written_in(*s) ? written_in(*s) : s->parent) {
         // The class of a lambda and its call operator have no name for a friend declaration.
         const Scope* of = s;
         while (of && (of->kind == ScopeKind::Function || of->kind == ScopeKind::TemplateParams)) of = of->parent;
-        if (of && of->lambda_enclosing) continue;
+        if (of && written_in(*of)) continue;
         switch (s->kind) {
         case ScopeKind::Global: case ScopeKind::Namespace: case ScopeKind::Block:
             continue;
@@ -1117,7 +1123,7 @@ bool outside_class(const Declaration& cls, const Scope* from, int depth = 0) {
     for (const Scope* s = from; s; s = s->parent) {
         if (s->kind == ScopeKind::Class && (!s->owning_decl || may_be_one_class(*s->owning_decl, cls)))
             return false;
-        if (s->lambda_enclosing && !outside_class(cls, s->lambda_enclosing, depth + 1)) return false;
+        if (written_in(*s) && !outside_class(cls, written_in(*s), depth + 1)) return false;
     }
     return true;
 }
@@ -1131,8 +1137,8 @@ bool unprivileged_context(const Declaration* cls, const Scope* from, int depth =
         if (s->kind == ScopeKind::Class
             && !(strict ? s->owning_decl && !may_be_one_class(*s->owning_decl, *cls)
                         : known_unrelated_context(s->owning_decl, cls))) return false;
-        if (s->lambda_enclosing
-            && !unprivileged_context(cls, s->lambda_enclosing, depth + 1, strict)) return false;
+        if (written_in(*s)
+            && !unprivileged_context(cls, written_in(*s), depth + 1, strict)) return false;
     }
     for (const Declaration* base : cls->bases)
         if (!unprivileged_context(base, from, depth + 1, strict)) return false;
@@ -1197,7 +1203,9 @@ bool member_provably_inaccessible(const Declaration& naming, const Declaration& 
     Declaration::Access level = member.access == Declaration::Access::Unspecified && member.specialization_of
         ? member.specialization_of->access : member.access;
     const Declaration* const owner = member.owning_scope->owning_decl;
-    const auto [importer, imported] = named_by_using(holder, owner, member.name);
+    // ... and its name, which `using B::operator+;` says.
+    const auto [importer, imported] =
+        named_by_using(holder, owner, member.specialization_of ? member.specialization_of->name : member.name);
     if (importer) level = imported;
     // A class derived from it has no more right to a private member than any other code.
     if (level == Declaration::Access::Private)
@@ -1232,16 +1240,13 @@ bool ctor_context_unprivileged(const Declaration* cls, const Scope* from,
         if (s->kind == ScopeKind::Class
             && (!s->owning_decl || s->owning_decl == cls
                 || s->owning_decl->name == cls->name)) return false;
-        // A closure written outside any block (a static data member's
-        // initializer, a default member initializer, a default argument)
-        // has no `lambda_enclosing` edge back to the class it was written
-        // in: its context is unknown, so it is not judged.
-        if (s->kind == ScopeKind::Class && !s->lambda_enclosing
+        // A closure of which the place is not known is not judged.
+        if (s->kind == ScopeKind::Class && !written_in(*s)
             && s->owning_decl->ast_node
             && s->owning_decl->ast_node->lambda_pointer_conversion
                    != LambdaPointerConversion::NotClosure) return false;
-        if (s->lambda_enclosing
-            && !ctor_context_unprivileged(cls, s->lambda_enclosing, depth + 1))
+        if (written_in(*s)
+            && !ctor_context_unprivileged(cls, written_in(*s), depth + 1))
             return false;
     }
     return true;

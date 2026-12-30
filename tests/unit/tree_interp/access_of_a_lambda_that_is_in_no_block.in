@@ -1,0 +1,42 @@
+// A lambda in the initializer of a member, in a default argument or in a member initializer has the access of the class
+// that it is written in ([class.access.general]/2, [class.access]/6) (#3481).
+class P {
+    int operator+(int n) const { return 1 + n; }
+    int operator-() const { return 2; }
+    int hidden() const { return 3; }
+public:
+    static int of_class;
+    static int of_array[2];
+    int member = [] { return P(0) + 1; }();
+    P() {}
+    P(int) : member([] { return -P(1, 1); }()) {}
+    P(int, int) : member(0) {}
+    static int with_default(int v = [] { return P(0) + 4; }()) { return v; }
+    static int declared(int v = [](auto n) { return P(0).hidden() + n; }(3));
+    struct Nested { int v = [] { return [] { return P(0) + 6; }(); }(); static int of_nested; };
+};
+int P::of_class = [] { return P(0) + 7; }();
+int P::of_array[2] = {[] { return -P(0); }(), [](auto n) { return P(0) + n; }(8)};
+int P::declared(int v) { return v; }
+int P::Nested::of_nested = [] { return P(0) + 9; }();
+
+class Q { int operator+(int n) const { return 1 + n; } friend struct Friend; template <class T> friend struct FriendTemplate; };
+struct Friend {
+    int member = [] { return Q() + 10; }();
+    int second;
+    static int of_friend;
+    Friend() : second([] { return Q() + 11; }()) {}
+    static int with_default(int v = [] { return Q() + 12; }()) { return v; }
+};
+int Friend::of_friend = [] { return Q() + 13; }();
+template <class T> struct FriendTemplate { T member = [] { return Q() + T(14); }(); };
+
+int main() {
+    if (P().member != 2 || P(0).member != 2) return 50;
+    if (P::with_default() != 5 || P::declared() != 6) return 51;
+    if (P::Nested().v != 7 || P::Nested::of_nested != 10) return 52;
+    if (P::of_class != 8 || P::of_array[0] != 2 || P::of_array[1] != 9) return 53;
+    if (Friend().member != 11 || Friend().second != 12 || Friend::with_default() != 13 || Friend::of_friend != 14) return 54;
+    if (FriendTemplate<int>().member != 15) return 55;
+    return 42;
+}

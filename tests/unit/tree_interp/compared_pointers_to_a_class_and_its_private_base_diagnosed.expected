@@ -1,0 +1,4 @@
+<unknown>:21:10: error: cannot convert 'D' to its base class 'B', which is inaccessible here or ambiguous
+<unknown>:22:10: error: cannot convert 'D' to its base class 'B', which is inaccessible here or ambiguous
+<unknown>:23:10: error: cannot convert 'Protected' to its base class 'B', which is inaccessible here or ambiguous
+<unknown>:24:10: error: cannot convert 'Twice' to its base class 'B', which is inaccessible here or ambiguous

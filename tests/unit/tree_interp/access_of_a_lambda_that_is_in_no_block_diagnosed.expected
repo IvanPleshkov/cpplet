@@ -1,0 +1,5 @@
+<unknown>:11:32: error: call to inaccessible member 'operator+'
+<unknown>:13:30: error: call to inaccessible member 'operator-'
+<unknown>:15:34: error: call to inaccessible member 'operator()'
+<unknown>:17:38: error: call to inaccessible member 'operator[]'
+<unknown>:18:52: error: call to inaccessible member 'operator+'

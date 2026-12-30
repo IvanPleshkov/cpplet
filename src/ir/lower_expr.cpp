@@ -3192,6 +3192,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 // differ (int -> double); a pure width / signedness
                 // change needs no node, the int64 payload already
                 // round-trips.
+                report_invalid_composite_pointer(n, tt, et);
                 if (tt != et && is_arith_type(tt) && is_arith_type(et)) {
                     const TypePtr common =
                         usual_arith_type(module_->types,

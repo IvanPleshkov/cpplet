@@ -1,0 +1,49 @@
+// `using B::operator=;` gives the operator the access of the place it stands in ([namespace.udecl]/19), for an
+// assignment, a requirement and the traits alike (#3481).
+class B {
+protected:
+    int last = 0;
+    B& operator=(int n) { last = n; return *this; }
+    B& operator=(char*) { return *this; }
+};
+struct Opened : B { using B::operator=; int value() const { return last; } };
+struct Kept : B {};
+struct Again : Opened { using Opened::operator=; };
+struct Partly : B { using B::operator=; private: Partly& operator=(int); };
+
+struct Public { int last = 0; Public& operator=(int n) { last = n; return *this; } };
+class Closed : public Public {
+    using Public::operator=;
+public:
+    static int inside() { Closed d; d = 7; return d.last; }
+    static constexpr bool asked_inside() { return requires (Closed d) { d = 1; }; }
+};
+class OfTemplate {
+protected:
+    template <class T> OfTemplate& operator=(T) { return *this; }
+    template <class T> int operator+(T n) const { return n + 1; }
+};
+struct OpenedTemplate : OfTemplate { using OfTemplate::operator=; using OfTemplate::operator+; };
+struct KeptTemplate : OfTemplate {};
+
+template <class T, class U> constexpr bool assigns = requires (T d, U u) { d = u; };
+template <class T, class U> constexpr bool calls = requires (T d, U u) { d.operator=(u); };
+
+int main() {
+    Opened o;
+    o = 3;
+    if (o.value() != 3) return 50;
+    o.operator=(4);
+    if (o.value() != 4) return 51;
+    if (!assigns<Opened, int> || !calls<Opened, int> || !__is_assignable(Opened&, int)) return 52;
+    if (assigns<Kept, int> || calls<Kept, int> || __is_assignable(Kept&, int)) return 53;
+    if (!assigns<Again, int> || !__is_assignable(Again&, char*)) return 54;
+    if (__is_assignable(Partly&, int) || !__is_assignable(Partly&, char*)) return 55;
+    if (Closed::inside() != 7 || !Closed::asked_inside()) return 56;
+    if (assigns<Closed, int> || __is_assignable(Closed&, int) || !__is_assignable(Closed&, const Closed&)) return 57;
+    if (!__is_assignable(OpenedTemplate&, int) || __is_assignable(KeptTemplate&, int) || __is_assignable(OfTemplate&, int)) return 58;
+    OpenedTemplate t;
+    t = 1;
+    if (t + 5 != 6) return 59;
+    return 42;
+}
