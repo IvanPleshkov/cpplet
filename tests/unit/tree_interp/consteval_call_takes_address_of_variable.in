@@ -1,0 +1,30 @@
+// The neighbours of consteval_call_reads_variable_diagnosed: the address of a variable is a constant, and so is what
+// the call reads (#3483).
+struct P { int* p; int k = 3; consteval bool set() const { return p != nullptr; } };
+struct C { const int* p; };
+struct V { int v; int w[3]; constexpr V(int k) : v(k), w{k, k, k} {} };
+int global = 5;
+constexpr int constant = 6;
+const int fixed = 7;
+int square(int k) { return k * k; }
+consteval int beside(P a) { return a.k; }
+consteval bool set(P a) { return a.p != nullptr; }
+consteval int* same(P a) { return a.p; }
+consteval int read(C c) { return *c.p; }
+consteval int nested(P a) { return set(a) + beside(P{a.p, 8}); }
+consteval int local(P a) { int s = 0; P b{&s}; *b.p = 5; return s + (a.p == nullptr); }
+consteval int element(V v) { return v.w[1]; }
+consteval V make(int k) { return V(k); }
+consteval bool both(P a, int (*f)(int)) { return a.p && f; }
+int main() {
+  if (beside(P{&global}) != 3) return 50;
+  if (!set(P{&global}) || !P{&global}.set() || set(P{nullptr})) return 51;
+  *same(P{&global}) = 9;
+  if (global != 9) return 52;
+  if (read(C{&constant}) != 6 || read(C{&fixed}) != 7) return 53;
+  if (nested(P{&global}) != 9) return 54;
+  if (local(P{nullptr}) != 6) return 55;
+  if (element(V(2)) != 2 || element(make(3)) != 3) return 56;
+  if (!both(P{&global}, square)) return 57;
+  return 42;
+}

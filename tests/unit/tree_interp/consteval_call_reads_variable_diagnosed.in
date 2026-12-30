@@ -1,0 +1,29 @@
+// The call of a consteval function is a constant expression by itself, so what it is given may lead to a variable that
+// is not constexpr, but it cannot read or change it. g++ and clang++ refuse each of these calls (#3483).
+struct P { int* p; consteval int get() const { return *p; } };
+struct A { int m = 4; int a[2] = {1, 2}; };
+struct Q { A* a; };
+struct W { int* p; constexpr W(int* q) : p(q) {} };
+struct S { static inline int s = 5; };
+int global = 5;
+A object;
+constexpr int read(const int* p) { return *p; }
+consteval int f(P a) { return *a.p; }
+consteval int through(P a) { return read(a.p); }
+consteval int element(Q a) { return a.a->a[1]; }
+consteval int made(W a) { return *a.p; }
+consteval int bound(const P& a) { return *a.p; }
+consteval int change(P a) { *a.p = 6; return 1; }
+int initialized = f(P{&global});
+template <class T> int instance() { return f(P{&global}) + sizeof(T); }
+int main() {
+  int n = f(P{&global});
+  n += f({&S::s});
+  n += through(P{&global});
+  n += element(Q{&object});
+  n += made(W(&global));
+  n += bound(P{&global});
+  n += change(P{&global});
+  n += P{&global}.get();
+  return n + instance<int>();
+}

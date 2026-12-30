@@ -1,0 +1,57 @@
+// The neighbours of constexpr_call_before_its_definition_diagnosed: no constant expression calls a function in front of
+// its definition here (#3483).
+struct C { int v; };
+constexpr int g(int k);
+constexpr int two(int k);
+constexpr int two(int k, int j) { return k + j; }
+constexpr int over(C c) { return c.v; }
+constexpr int over(int k);
+template <class T> constexpr T t(T k);
+template <> constexpr int t<int>(int k) { return k; }
+namespace k { struct A { int v; }; constexpr int look(A a) { return a.v; } }
+constexpr int look(C c);
+constexpr int calls(int k) { return g(k); }                      // called behind the definition
+constexpr int not_evaluated = true ? 3 : g(1);
+constexpr bool nor_here = false && g(1);
+constexpr int size = sizeof(g(1));
+constexpr bool throws = noexcept(g(1));
+constexpr int (*pointer)(int) = g;
+constexpr int other = two(1, 2) + over(C{3}) + t(4) + look(k::A{5});
+const int dynamic = g(3);                                        // may be initialized when the program runs
+template <int N> struct Later { static constexpr int v = g(N); };
+template <class T> int instance() { constexpr int n = g(sizeof(T)); return n; }
+int abbreviated(auto x) { constexpr int n = g(sizeof(x)); return n; }
+int variable_length() { int a[g(3)]; return sizeof a / sizeof a[0]; }
+struct S {
+  static constexpr int g(int k) { return k + 1; }
+  static int own() { constexpr int n = g(1); return n; }
+  int member = ::g(5);
+};
+constexpr int friendly(int k);
+struct Friend { friend constexpr int friendly(int k) { return k; } static constexpr int out(int k); int late() { return out(2); } };
+constexpr int Friend::out(int k) { return k; }
+constexpr int of_friend = friendly(3) + Friend::out(4);
+struct Other { static constexpr int friendly(int k); static constexpr int out(int k); };
+constexpr int Other::friendly(int k) { return k + 50; }
+constexpr int Other::out(int k) { return k + 50; }
+constexpr int g(int k) { return k; }
+constexpr int two(int k) { return k; }
+constexpr int over(int k) { return k; }
+constexpr int look(C c) { return c.v; }
+template <class T> constexpr T t(T k) { return k + 100; }
+constexpr int g(int k);
+constexpr int behind = calls(6) + g(7);
+int main() {
+  if (not_evaluated != 3 || nor_here || size != sizeof(int) || throws) return 50;
+  if (pointer(8) != 8) return 51;
+  if (other != 15) return 52;
+  if (dynamic != 3) return 53;
+  if (Later<9>::v != 9 || instance<char[10]>() != 10 || abbreviated('c') != 1) return 54;
+  if (variable_length() != 3) return 55;
+  if (S::own() != 2 || S().member != 5) return 56;
+  if (behind != 13) return 57;
+  constexpr int local = g(11);
+  if (local != 11) return 58;
+  if (of_friend != 7 || Friend().late() != 2 || Other::friendly(1) + Other::out(1) != 102) return 59;
+  return 42;
+}

@@ -11556,12 +11556,16 @@ namespace {
 // of templates are left out, for they are evaluated where they are instantiated.
 class EarlyReads {
 public:
-    explicit EarlyReads(Diagnostics& diag) : diag_(diag) {}
+    EarlyReads(SymbolTable& st, Diagnostics& diag, const Node& root) : st_(st), diag_(diag) { note_definitions(root); }
 
-    void check(const Node& n, bool in_function = false) {
+    void check(const Node& n, Scope* scope, bool in_function = false) {
         if (n.kind == NodeKind::RequiresExpr
             || (n.kind == NodeKind::TemplateDecl && !(n.children.size() > 1 && n.children[0] && n.children[0]->children.empty())))
             return;
+        if (Scope* const own = st_.scope_for(&n)) scope = own;
+        scope_ = scope;
+        const bool generic = generic_;
+        generic_ = generic_ || (n.kind == NodeKind::LambdaExpr && is_generic_lambda(n));
         const auto child = [&](std::size_t i) { return ast_helpers::child_at(n, i); };
         switch (n.kind) {
         case NodeKind::TemplateId: arguments(n); break;
@@ -11579,13 +11583,102 @@ public:
         const bool inside = in_function || n.kind == NodeKind::FuncDef || n.kind == NodeKind::CtorDef || n.kind == NodeKind::DtorDef
                             || n.kind == NodeKind::LambdaExpr;
         for (const auto& c : n.children)
-            if (c) check(*c, inside);
+            if (c) check(*c, scope, inside);
+        generic_ = generic;
     }
 
 private:
+    SymbolTable& st_;
     Diagnostics& diag_;
+    // By `g`: `int n::g(int k) { … }` and `friend int g(int k) { … }`, which no lookup finds.
+    std::unordered_map<std::string_view, std::vector<const Node*>> elsewhere_;
+    Scope* scope_ = nullptr;   // around the constant expression
+    bool generic_ = false;     // in the body of a generic lambda
+
+    void note_definitions(const Node& n, bool in_class = false) {
+        if (n.kind == NodeKind::FuncDef) {
+            const Node* const name = ast_helpers::child_at(n, 1);
+            const Node* const leaf = name && name->kind == NodeKind::QualifiedName && !name->children.empty()
+                ? name->children.back().get() : name;
+            if (leaf && (leaf != name || in_class)) elsewhere_[leaf->text].push_back(&n);
+            return;
+        }
+        for (const auto& c : n.children)
+            if (c) note_definitions(*c, in_class || n.kind == NodeKind::ClassDecl);
+    }
+
+    void calls(const Node* e) {
+        const Node* const call = e && !generic_ ? early_call(*e) : nullptr;
+        if (call && !diag_.has_error_at(loc_of_node(*call)))
+            diag_.error(loc_of_node(*call), "'" + std::string(function_name(*call->children[0])->text)
+                                                + "' is called in a constant expression, and its definition comes later");
+    }
+
+    // `g`, `n::g`, `g<int>`
+    static const Node* function_name(const Node& callee) {
+        const Node* n = &callee;
+        while (n && (n->kind == NodeKind::QualifiedName || n->kind == NodeKind::TemplateId) && !n->children.empty())
+            n = n->kind == NodeKind::QualifiedName ? n->children.back().get() : n->children[0].get();
+        return n && n->kind == NodeKind::NameRef ? n : nullptr;
+    }
+
+    // The call in what of `e` is evaluated for certain of a function that is only declared there: `constexpr int g(int);
+    // constexpr int a = g(3); constexpr int g(int k) { return k; }` ([expr.const]/10).
+    const Node* early_call(const Node& e) const {
+        if (e.kind == NodeKind::DecltypeExpr || e.kind == NodeKind::SizeofExpr || e.kind == NodeKind::SizeofType
+            || e.kind == NodeKind::NoexceptExpr || e.kind == NodeKind::LambdaExpr || e.kind == NodeKind::RequiresExpr
+            || e.kind == NodeKind::TypeidExpr) return nullptr;
+        if (e.kind == NodeKind::CallExpr && is_defined_later(e)) return &e;
+        for (std::size_t i = 0; i < certain_operands(e); ++i)
+            if (e.children[i])
+                if (const Node* const found = early_call(*e.children[i])) return found;
+        return nullptr;
+    }
+
+    // Are the functions that `call` can choose all declared in front of it and defined behind it, at namespace scope?
+    bool is_defined_later(const Node& call) const {
+        const Node* const args = ast_helpers::child_at(call, 1);
+        const Node* path = ast_helpers::child_at(call, 0);
+        if (path && path->kind == NodeKind::TemplateId) path = ast_helpers::child_at(*path, 0);
+        if (!path || !args || !call.tu_order || !function_name(*path)) return false;
+        LookupRequest req;
+        req.from_scope = scope_;
+        req.tu = call.tu_index;
+        if (path->kind == NodeKind::QualifiedName) {
+            req.global_qualified = path->is_global_qualified;
+            for (const auto& c : path->children) {
+                const bool last = c == path->children.back();
+                if (!c || (c->kind != NodeKind::NameRef && !last)) return false;
+                req.path.push_back(last ? function_name(*path)->text : c->text);
+            }
+        } else {
+            req.path.push_back(path->text);
+            // An argument of a class may bring other functions.
+            for (const auto& a : args->children)
+                if (!a || !has_builtin_type(*a, 0)) return false;
+        }
+        const LookupResult found = lookup_visible_at(st_, req, call.tu_order);
+        bool declared = false, defined = false;
+        for (const Declaration* const d : found.candidates) {
+            const Node* const f = d ? d->ast_node : nullptr;
+            if (!f || d->kind != DeclKind::Function || !d->owning_scope || d->is_compiler_builtin || d->has_specialization
+                || d->is_specialization || !f->tu_order || f->tu_index != call.tu_index
+                || !(d->is_constexpr || d->is_consteval)) return false;
+            if (f->tu_order > call.tu_order) defined = defined || f->kind == NodeKind::FuncDef;
+            else if (f->kind == NodeKind::FuncDef) return false;
+            else declared = true;
+        }
+        // (A definition in front of the call may be that of another function of this name.)
+        if (const auto elsewhere = elsewhere_.find(function_name(*path)->text); elsewhere != elsewhere_.end())
+            for (const Node* const f : elsewhere->second) {
+                if (f->tu_order < call.tu_order || f->tu_index != call.tu_index) return false;
+                defined = true;
+            }
+        return !found.is_ambiguous && declared && defined;
+    }
 
     void value(const Node* e) {
+        calls(e);
         const Node* const early = e ? read_in(*e, 0) : nullptr;
         if (!early || diag_.has_error_at(loc_of_node(*early))) return;
         diag_.error(loc_of_node(*early), "'" + std::string(constant_name_decl(*early)->name)
@@ -11595,6 +11688,8 @@ private:
     void arguments(const Node& id) {
         const Node* const head = ast_helpers::child_at(id, 0);
         const Node* const args = ast_helpers::child_at(id, 1);
+        if (args && args->kind == NodeKind::TemplateArgList)
+            for (const auto& a : args->children) calls(a.get());
         const Declaration* const d = head ? constant_name_decl(*head) : nullptr;
         const Node* const td = d ? d->template_decl_node : nullptr;
         const Node* const params = td && td->kind == NodeKind::TemplateDecl ? ast_helpers::child_at(*td, 0) : nullptr;
@@ -11615,7 +11710,9 @@ private:
         };
         const Node* const var = list.children.empty() ? nullptr : list.children.back().get();
         if (!var || var->kind != NodeKind::VarDecl || var->children.size() < 3 || !var->children[0] || !var->children[2]
-            || !is_builtin(*var->children[0]) || !(has(KeywordId::Constexpr) || has(KeywordId::Constinit))) return;
+            || !(has(KeywordId::Constexpr) || has(KeywordId::Constinit))) return;
+        calls(var->children[2].get());
+        if (!is_builtin(*var->children[0])) return;
         const Node* init = var->children[2].get();
         while ((init->kind == NodeKind::InitList || init->kind == NodeKind::ParenGroup || init->kind == NodeKind::ArgList)
                && init->children.size() == 1 && init->children[0]) init = init->children[0].get();
@@ -11736,7 +11833,9 @@ private:
 
 }  // namespace
 
-void validate_constant_reads(const Node& root, Diagnostics& diag) { EarlyReads(diag).check(root); }
+void validate_constant_reads(const Node& root, SymbolTable& st, Diagnostics& diag) {
+    EarlyReads(st, diag, root).check(root, &st.root());
+}
 
 namespace {
 

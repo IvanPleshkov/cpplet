@@ -1,0 +1,35 @@
+// A constexpr function can be called in a constant expression behind its definition alone ([expr.const]/10). g++ and
+// clang++ refuse each of these lines (#3483).
+constexpr int g(int k);
+template <class T> constexpr T t(T k);
+namespace n { constexpr int g(int k); constexpr int a = g(1); constexpr int g(int k) { return k; } }
+template <int N> struct T { static constexpr int v = N; };
+struct P { int a, b; };
+constexpr int a = g(1);
+constexpr int b = 1 + static_cast<int>(g(1));
+constexpr int c = t(1), d = 2;
+constexpr int e = t<int>(1);
+constexpr P p{g(1), 2};
+constinit int q = g(1) ? 1 : 2;
+static_assert(g(1) == 1);
+enum E { x = g(1) };
+struct B { int b : g(1); };
+int array[g(1)];
+alignas(g(8)) int aligned;
+void h() noexcept(g(1));
+template <> struct T<7> { static constexpr int v = g(1); };
+auto lambda = [] { constexpr int n = g(1); return n; };
+namespace m { constexpr int out(int k); }
+struct S { static constexpr int out(int k); int inside() { constexpr int n = out(1); return n; } };
+constexpr int of_namespace = m::out(1);
+constexpr int of_class = S::out(1);
+int main(int argc, char**) {
+  switch (argc) { case g(1): return 1; }
+  if constexpr (g(1)) return 2;
+  constexpr int local = g(1);
+  return T<g(1)>::v;
+}
+constexpr int g(int k) { return k; }
+template <class T> constexpr T t(T k) { return k; }
+constexpr int m::out(int k) { return k; }
+constexpr int S::out(int k) { return k; }

@@ -504,8 +504,8 @@ void validate_volatile_template_args(const Node& root, Diagnostics& diag,
                                      const target::TargetInfo& ti);
 
 // Diagnose a constant expression that reads a variable whose initializer comes later (`extern const int n; T<n> t;
-// const int n = 3;`), before anything is folded.
-void validate_constant_reads(const Node& root, Diagnostics& diag);
+// const int n = 3;`), before anything is folded, and one that calls a function whose definition comes later.
+void validate_constant_reads(const Node& root, SymbolTable& st, Diagnostics& diag);
 
 // The `noexcept(expr)` operator, and the exception specifications it
 // reads.

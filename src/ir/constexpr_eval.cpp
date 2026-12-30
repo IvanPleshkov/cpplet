@@ -121,10 +121,15 @@ public:
         for (const auto& g : module_.globals)
             if (g && g->init && g->is_constexpr && g->initialised_at_startup())
                 expression(*g->init, g->start_loc, 0, "the initializer of the constexpr variable '" + std::string(g->name) + "'");
+            else if (g && g->init)
+                statements(*g->init);
         for (const StaticAssert& sa : module_.static_asserts)
             if (sa.message_expr && !sa.instance) expression(*sa.message_expr, sa.loc, 0, "the message of a static_assert");
         for (const auto& f : module_.functions)
-            if (f && f->body) statements(*f->body);
+            if (f && f->body) {
+                immediate_ = f->is_consteval;
+                statements(*f->body);
+            }
     }
 
 private:
@@ -132,8 +137,20 @@ private:
     ConstantEvaluator& evaluator_;
     Diagnostics& diag_;
     Doubtful doubtful_;
+    bool immediate_ = false;   // in the body of a consteval function
+
+    // Does `n` name no variable of the function around it?
+    static bool stands_alone(const IrNode& n) {
+        if (n.kind == IrKind::VarRef) return false;
+        for (const auto& c : n.children)
+            if (c && !stands_alone(*c)) return false;
+        return true;
+    }
 
     void statements(const IrNode& n) {
+        // `f(PA{&global})`: the call of a consteval function is a constant expression by itself ([expr.const]/16).
+        if (n.kind == IrKind::Call && n.callee && n.callee->is_consteval && !immediate_ && stands_alone(n))
+            expression(n, n.start_loc, n.tu_index, "the call of the consteval function '" + std::string(n.callee->name) + "'");
         if (n.kind == IrKind::VarDecl && n.var_ref && n.var_ref->declared_constexpr && !n.children.empty() && n.children[0])
             expression(*n.children[0], n.start_loc, n.tu_index,
                        "the initializer of the constexpr variable '" + std::string(n.var_ref->name) + "'");

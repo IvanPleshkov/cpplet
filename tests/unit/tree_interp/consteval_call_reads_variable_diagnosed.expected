@@ -1,0 +1,10 @@
+<unknown>:17:19: error: the call of the consteval function 'f' is not a constant expression: a read of `global`, which is not constexpr
+<unknown>:20:11: error: the call of the consteval function 'f' is not a constant expression: a read of `global`, which is not constexpr
+<unknown>:21:8: error: the call of the consteval function 'f' is not a constant expression: a read of `S::s`, which is not constexpr
+<unknown>:22:8: error: the call of the consteval function 'through' is not a constant expression: a read of `global`, which is not constexpr
+<unknown>:23:8: error: the call of the consteval function 'element' is not a constant expression: a read of `object`, which is not constexpr
+<unknown>:24:8: error: the call of the consteval function 'made' is not a constant expression: a read of `global`, which is not constexpr
+<unknown>:25:8: error: the call of the consteval function 'bound' is not a constant expression: a read of `global`, which is not constexpr
+<unknown>:26:8: error: the call of the consteval function 'change' is not a constant expression: a change of `global`, which is not constexpr
+<unknown>:27:8: error: the call of the consteval function 'get' is not a constant expression: a read of `global`, which is not constexpr
+<unknown>:18:44: error: the call of the consteval function 'f' is not a constant expression: a read of `global`, which is not constexpr
