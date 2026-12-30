@@ -1435,6 +1435,7 @@ int Compiler::run_pipeline(Stage stop) {
     STEP("mark_dependent_names#splice", mark_dependent_names(st, *root));
     STEP("name_functions_of_objects", (note_functions_of_objects(*root, st), name_functions_of_objects(*root, st)));
     STEP("validate_constant_reads", semantics::validate_constant_reads(*root, diagnostics_));
+    STEP("validate_case_values", validate_case_values(st, diagnostics_, *root));
     if (diagnostics_.has_errors()) {
         diagnostics_.emit_to(std::cerr);
         return 1;

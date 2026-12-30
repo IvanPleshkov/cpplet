@@ -350,6 +350,7 @@ struct Checker {
     SymbolTable& st;
     Diagnostics& diag;
     std::unordered_map<std::string_view, int> class_head_counts;
+    bool names_are_pinned = false;   // the constant folder reads a label then
 
     Scope* scope_in(Node& n, Scope* outer) const {
         Scope* s = st.scope_for(&n);
@@ -364,6 +365,13 @@ struct Checker {
             e = e->children[0].get();
         }
         if (!e) return r;
+        if (names_are_pinned) {
+            if (const auto v = tree_has_dependent_name_ref(*e) ? std::nullopt : semantics::nttp_value(*e, st.target_info())) {
+                r.value = *v;
+                r.known = true;
+            }
+            return r;
+        }
         switch (e->kind) {
             case NodeKind::IntegerLit:
                 r.value = e->int_value;
@@ -480,6 +488,14 @@ struct Checker {
         const Node* default_label = nullptr;
         Scope* inner = scope_in(n, outer);
         collect_labels(*body, inner, seen, &default_label);
+    }
+
+    void check_switches(Node& n, Scope* outer) {
+        if (n.kind == NodeKind::TemplateDecl) return;
+        Scope* const inner = scope_in(n, outer);
+        if (n.kind == NodeKind::SwitchStmt) check_switch(n, outer);
+        for (auto& c : n.children)
+            if (c) check_switches(*c, inner);
     }
 
     // ---- [expr.call]/1 — argument count -----------------------------
@@ -1223,6 +1239,12 @@ void validate_redefinitions(SymbolTable& st, Diagnostics& diag, Node& root) {
     ck.collect_language_linkage(root);
     collect_multiply_declared_classes(root, ck.class_head_counts, st.target_info());
     ck.walk(root, &st.root(), /*in_template=*/false);
+}
+
+// `case 1 + 1:` beside `case 2:`, `case k * 3:` beside `case 6:`.
+void validate_case_values(SymbolTable& st, Diagnostics& diag, Node& root) {
+    Checker ck{{}, st, diag, {}, true};
+    ck.check_switches(root, &st.root());
 }
 
 // The early pass cannot count commas hidden in an unresolved template

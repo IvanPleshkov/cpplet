@@ -1,0 +1,8 @@
+<unknown>:10:5: error: duplicate case value '2'
+<unknown>:12:5: error: duplicate case value '3'
+<unknown>:14:5: error: duplicate case value '6'
+<unknown>:16:5: error: duplicate case value '4'
+<unknown>:18:5: error: duplicate case value '5'
+<unknown>:20:5: error: duplicate case value '24'
+<unknown>:22:5: error: duplicate case value '40'
+<unknown>:27:40: error: duplicate case value '98'

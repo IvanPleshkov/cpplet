@@ -31,6 +31,9 @@ class SymbolTable;
 // post-`build_scopes` AST and before any instantiation.
 void validate_redefinitions(SymbolTable& st, Diagnostics& diag, Node& root);
 
+// The labels of each `switch` once more ([stmt.switch]/3), by the values that they have when their names are pinned.
+void validate_case_values(SymbolTable& st, Diagnostics& diag, Node& root);
+
 // Repeat only call arity after resolve_ambiguous: a selected comma
 // alternative can contribute more than one argument to a call.
 void validate_resolved_call_arity(SymbolTable& st, Diagnostics& diag, Node& root);
