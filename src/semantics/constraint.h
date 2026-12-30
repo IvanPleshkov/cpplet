@@ -1,5 +1,6 @@
 #pragma once
 
+#include "lexer/source_location.h"
 #include "semantics/substitute.h"
 
 #include <functional>
@@ -42,11 +43,15 @@ struct Scope;
 // evaluator cannot fold) into a SILENT pick of the unconstrained
 // sibling, because an unresolved call falls back by name downstream —
 // so "refuse" is not "loud" there, and a valid program that the
-// fail-open answer gets right must keep running. No consumer acts on
-// the bit yet; what changed is that more clauses are DECIDED.
+// fail-open answer gets right must keep running.
+//
+// The guess is not final (#3449): `evaluate_constraint` notes an atom
+// without a value, the backend computes it once there is a module, and
+// the compilation begins again with the value (constraint_values.h).
 // `CPPLET_DBG_CONSTRAINT=1` prints one `[constraint] undecided …`
 // line per undecided clause at the template / member consumers of
-// overload_*.cpp — the census of what is still guessed.
+// overload_*.cpp — the census of what is still guessed — and one
+// `[constraint] atom at L:C by the backend: …` line per atom computed.
 struct ConstraintResult {
     bool satisfied = true;
     const Node* failed_at = nullptr;
@@ -166,6 +171,8 @@ void append_exact(const Node& n, std::string& out);
 // An evaluation that needed its own result was cut short: what is
 // being computed around it is no answer to keep.
 void note_cut_evaluation();
+// Where the atom stands that was asked first, asked itself and so has no value, since the last call.
+std::optional<SourceLocation> take_atom_asking_itself();
 long cut_evaluation_count();
 
 bool class_constraints_fail(const Node& tid, SymbolTable& st, const Scope* scope);

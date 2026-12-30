@@ -127,6 +127,7 @@ scopes) probe=$probes/scopes_build.cpp
              src/semantics/apply_ctad.cpp
              src/semantics/canonical_name.cpp
              src/semantics/constraint.cpp
+             src/semantics/constraint_values.cpp
              src/semantics/declaration.cpp
              src/semantics/deduce*.cpp
              src/semantics/fold_constants.cpp
@@ -181,6 +182,7 @@ resolve) probe=$probes/resolve_overloads.cpp
              src/semantics/apply_ctad.cpp
              src/semantics/canonical_name.cpp
              src/semantics/constraint.cpp
+             src/semantics/constraint_values.cpp
              src/semantics/declaration.cpp
              src/semantics/deduce*.cpp
              src/semantics/fold_constants.cpp
@@ -234,6 +236,7 @@ instantiate) probe=$probes/instantiate_templates.cpp
              src/semantics/apply_ctad.cpp
              src/semantics/canonical_name.cpp
              src/semantics/constraint.cpp
+             src/semantics/constraint_values.cpp
              src/semantics/declaration.cpp
              src/semantics/deduce*.cpp
              src/semantics/fold_constants.cpp
@@ -289,6 +292,7 @@ lower)  probe=$probes/lower_tree_ir.cpp
              src/semantics/apply_ctad.cpp
              src/semantics/canonical_name.cpp
              src/semantics/constraint.cpp
+             src/semantics/constraint_values.cpp
              src/semantics/declaration.cpp
              src/semantics/deduce*.cpp
              src/semantics/derive_comparison_ops.cpp
@@ -347,6 +351,7 @@ execute) probe=$probes/execute_program.cpp
              src/semantics/apply_ctad.cpp
              src/semantics/canonical_name.cpp
              src/semantics/constraint.cpp
+             src/semantics/constraint_values.cpp
              src/semantics/declaration.cpp
              src/semantics/deduce*.cpp
              src/semantics/derive_comparison_ops.cpp

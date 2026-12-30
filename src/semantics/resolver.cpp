@@ -2592,7 +2592,10 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
     Scope* here = current;
     if (Scope* s = st.scope_for(&node)) here = s;
     if (NodePtr type = decltype_of_this(node, here)) node = std::move(*type);
-    if (node.kind == NodeKind::DecltypeExpr && !node.decltype_definition_scope)
+    // (An instance has a copy of what is written in the template: it is written in the instance.)
+    if (node.kind == NodeKind::DecltypeExpr
+        && (!node.decltype_definition_scope
+            || scope_in_instance(node.decltype_definition_scope, here) != node.decltype_definition_scope))
         node.decltype_definition_scope = here;
     // #1660 — entering an enumerator-definition: its initialiser sees
     // only the enumerators before it (restored when this walk returns).

@@ -31,6 +31,7 @@
 #include "semantics/name_inherited_classes.h"
 #include "semantics/overload.h"
 #include "semantics/constraint.h"
+#include "semantics/constraint_values.h"
 #include "semantics/deduce.h"
 #include "semantics/value_category.h"
 #include "semantics/desugar_range_for.h"
@@ -923,6 +924,18 @@ std::unordered_map<std::size_t, std::string> anon_tag_identities(
 }  // namespace
 
 int Compiler::run_pipeline(Stage stop) {
+    // A constraint whose value only the backend computes has it after the first run, and what was made without it is
+    // made again (constraint_values.h). One that hangs on another takes a run more.
+    constexpr int kMaxRuns = 8;
+    const Diagnostics before = diagnostics_;
+    semantics::forget_values_of_atoms();
+    for (int run = 1;; ++run) {
+        if (const std::optional<int> result = run_once(stop, /*may_begin_again=*/run < kMaxRuns)) return *result;
+        diagnostics_ = before;
+    }
+}
+
+std::optional<int> Compiler::run_once(Stage stop, bool may_begin_again) {
     // #291 — a multi-input process runs one Compiler per input; the
     // instantiation module keeps process-lifetime mutable state that
     // would otherwise leak the previous compilation's counters and
@@ -937,6 +950,7 @@ int Compiler::run_pipeline(Stage stop) {
     reset_deduce_process_state();
     // n1-r2 — and for the enumerator fold's per-EnumDecl list memo.
     semantics::reset_fold_constants_process_state();
+    semantics::forget_noted_atoms(/*note=*/may_begin_again && stop >= Stage::TreeIr);
     // #2723 — and for the unsatisfied-placeholder records drained after
     // the resolve fixpoint.
     reset_resolve_auto_process_state();
@@ -1787,7 +1801,8 @@ int Compiler::run_pipeline(Stage stop) {
                 timed(("settle_if_constexpr_of_undeduced_returns" + suffix).c_str(), [&] {
                     settled = semantics::settle_if_constexpr_of_undeduced_returns(registry, st);
                 });
-                if (settled || registry.stop_waiting_for_verdicts()) {
+                if (settled || registry.stop_waiting_for_verdicts()
+                    || semantics::request_functions_of_noted_atoms(st)) {
                     if (request_rounds < max_instantiation_depth_) ++request_rounds;
                     continue;
                 }
@@ -1876,7 +1891,7 @@ int Compiler::run_pipeline(Stage stop) {
     // dump stages that want to see a half-resolved tree have already returned
     // above, so only `--dump-tree-ir` and `--execute` reach here, and neither
     // has anything honest to say about an AST that failed semantic analysis.
-    if (diagnostics_.has_errors()) {
+    if (diagnostics_.has_errors() && !semantics::has_noted_atoms()) {
         diagnostics_.emit_to(std::cerr);
         return 1;
     }
@@ -1932,7 +1947,7 @@ int Compiler::run_pipeline(Stage stop) {
     STEP("validate_placeholders", validate_placeholders(st, registry, diagnostics_, *root));
     STEP("validate_deduced_const_mutations",
          validate_deduced_const_mutations(st, diagnostics_, *root));
-    if (diagnostics_.has_errors()) {
+    if (diagnostics_.has_errors() && !semantics::has_noted_atoms()) {
         diagnostics_.emit_to(std::cerr);
         return 1;
     }
@@ -1962,13 +1977,16 @@ int Compiler::run_pipeline(Stage stop) {
     ir::ConstantEvaluator& evaluator = interpreter;
     timed("load_module", [&] { evaluator.load(*module); });
 
+    bool any_folded = false;
+    if (semantics::compute_noted_atoms(st, *module, evaluator)) return std::nullopt;
+    if (semantics::request_functions_of_noted_atoms(st)) any_folded = true;   // the lowering has met them
+
     // Second wave: backend-aware NTTP fold (CallExpr in template args) AND
     // consteval enforcement (every consteval call must fold at compile time).
     // Either may rewrite the AST; if so, re-instantiate + re-lower.
-    bool any_folded = false;
     // First: the passes below may remove a node that the lowering has written down.
     timed("fold_unread_constants_with_backend", [&] {
-        any_folded = semantics::fold_unread_constants_with_backend(*root, registry, *module, evaluator);
+        if (semantics::fold_unread_constants_with_backend(*root, registry, *module, evaluator)) any_folded = true;
     });
     timed("fold_template_arg_constants_with_backend", [&] {
         semantics::show_calls_behind_aliases(*root, registry, st);
@@ -1989,8 +2007,8 @@ int Compiler::run_pipeline(Stage stop) {
         any_folded = semantics::fold_enum_constants_with_backend(
             *root, registry, *module, evaluator, diagnostics_) || any_folded;
     });
-    // Again for what hangs on the values of the wave before: `char a[g(sizeof(S))]` where `S` has a member `char m[g(7)]`.
-    for (int wave = 0; any_folded && wave < max_resolve_rounds_; ++wave) {
+    const auto choose_and_lower_again = [&] {
+        timed("drain_object_call_requests#2", [&] { drain_object_call_requests(st, registry, diagnostics_); });
         // A call that has its function only now, `f(Kind<S<g(4)>>::value)`, can make one with requests of its own.
         // And one with a value lets the class be made that waits for it, with the next call: `F<L<T...>, If_t<is_int<H> &&
         // !A::template has<H>(), …>>` of a list goes one element further in each round.
@@ -2027,8 +2045,14 @@ int Compiler::run_pipeline(Stage stop) {
         module->source_file_path = input_path_;
         module->tu_paths = tu_paths;
         timed("load_module#2", [&] { evaluator.load(*module); });
+    };
+    // Again for what hangs on the values of the wave before: `char a[g(sizeof(S))]` where `S` has a member `char m[g(7)]`.
+    for (int wave = 0; any_folded && wave < max_resolve_rounds_; ++wave) {
+        choose_and_lower_again();
         any_folded = semantics::fold_unread_constants_with_backend(*root, registry, *module, evaluator);
         if (semantics::compute_calls_left_to_the_backend(*module, evaluator)) any_folded = true;
+        if (semantics::compute_noted_atoms(st, *module, evaluator)) return std::nullopt;
+        if (semantics::request_functions_of_noted_atoms(st)) any_folded = true;
     }
 
     semantics::record_immediate_calls_in_instances(*root, st, *module);

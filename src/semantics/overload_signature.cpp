@@ -3,6 +3,7 @@
 // The other files of the resolver: docs/maps/resolve.md.
 
 #include "semantics/overload_internal.h"
+#include "semantics/constraint_values.h"
 
 namespace overload_internal {
 namespace {
@@ -732,6 +733,13 @@ static bool member_missing_in_declared_class(const Node& qn, const SubstitutionM
         ConstraintResult cr;
         cr.satisfied = true;
         if (!all_type_params) {
+            const Node* const heading = prim->template_decl_node && !prim->template_decl_node->children.empty()
+                ? prim->template_decl_node->children[0].get() : nullptr;
+            const Node* const first = heading && !heading->children.empty() ? heading->children[0].get() : nullptr;
+            std::optional<semantics::NotingNoAtoms> no_condition;
+            if (!first || first->kind != NodeKind::TemplateNonTypeParam || first->is_pack || first->children.empty() || !first->children[0]
+                || first->children[0]->kind != NodeKind::BuiltinType || first->children[0]->keyword_id != KeywordId::Bool)
+                no_condition.emplace();
             cr = evaluate_constraint(*args_list.children[0], mapping,
                                      pack_mapping, st, scope);
             if (cr.satisfied) return false;

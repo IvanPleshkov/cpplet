@@ -1,0 +1,10 @@
+// #3480: whether `S` is made from an `O<S>&` asks for a copy of that `O<S>`, and this one for the constraint again. An
+// error for g++ and clang++; it ended the compiler with an endless recursion, or was accepted.
+struct S { int v; template <class T> explicit S(T t) : v(int(t) + 2) {} };
+template <class T> struct O {
+    int v = 0;
+    O() = default;
+    O(const O&) = default;
+    template <class U = T> requires (__is_constructible(T, U)) O(U&&) : v(5) {}
+};
+int main() { O<S> o(S(1)); O<S> o2(o); return 37 + o2.v; }

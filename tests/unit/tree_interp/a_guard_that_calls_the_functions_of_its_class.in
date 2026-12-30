@@ -1,0 +1,79 @@
+// #3480: `class = decltype(fun(make<U>()))` of a constructor template, `fun` an overload set of the class, of a base or of
+// the namespace: the call is looked up where it is written, and an object of the class itself needs no conversion to it.
+// A hand-written `reference_wrapper` ended the compiler with an endless recursion.
+template <class T> struct add_rvalue { using type = T&&; };
+template <class T> typename add_rvalue<T>::type make() noexcept;
+template <class T> struct bare { using type = T; };
+template <class T> struct bare<T&> { using type = T; };
+template <class T> struct bare<const T&> { using type = T; };
+template <class A, class B> inline constexpr bool same = false;
+template <class A> inline constexpr bool same<A, A> = true;
+template <bool B> struct only_if {};
+template <> struct only_if<true> { using type = void; };
+
+int binds, copies;
+template <class T> struct Ref {
+    T* p;
+    static void fun(T&) noexcept;
+    static void fun(T&&) = delete;
+    template <class U, class = decltype(fun(make<U>())), class = typename only_if<!same<typename bare<U>::type, Ref>>::type>
+    Ref(U&& u) : p(&static_cast<T&>(u)) { ++binds; }
+    Ref(const Ref& o) : p(o.p) { ++copies; }
+    operator T&() const { return *p; }
+};
+// Without the second guard an lvalue that is not const goes through the template, by `operator T&`.
+template <class T> struct Loose {
+    T* p;
+    static void fun(T&);
+    static void fun(T&&) = delete;
+    template <class U, class = decltype(fun(make<U>()))> Loose(U&& u) : p(&static_cast<T&>(u)) { ++binds; }
+    Loose(const Loose& o) : p(o.p) { ++copies; }
+    operator T&() const { return *p; }
+};
+template <class T, class U> concept From = requires { Ref<T>(make<U>()); };
+
+struct Base { static char pick(int); static long pick(double); };
+template <class T> struct Derived : Base {
+    int size;
+    template <class U, class R = decltype(pick(make<U>()))> Derived(U) : size(sizeof(R)) {}
+};
+template <class T> struct Own {
+    int size;
+    static T own(int);
+    static long own(double);
+    template <class V> static char own(V*);
+    template <class U, class R = decltype(own(make<U>()))> Own(U) : size(sizeof(R)) {}
+    Own(...) : size(0) {}
+};
+namespace n {
+char over(int);
+long over(double);
+template <class T> struct Outer {
+    int size;
+    template <class U, class R = decltype(over(make<U>()))> Outer(U) : size(sizeof(R)) {}
+};
+}
+struct None {};
+
+int main() {
+    int x = 42;
+    Ref<int> r = x;
+    Ref<int> s = r;
+    const Ref<int> c = s;
+    Ref<int> d = c;
+    Ref<const Ref<int>> e = d;
+    if (binds != 2 || copies != 3) return 50;
+    const Ref<int>& back = e;
+    if (&static_cast<int&>(back) != &x || e.p != &d) return 51;
+    binds = copies = 0;
+    Loose<int> l = x;
+    Loose<int> m = l;
+    const Loose<int> k = m;
+    Loose<int> o = k;
+    if (o.p != &x || binds + copies != 4 || copies < 1) return 52;
+    if (!From<int, int&> || From<int, int> || From<int, const int&> || !From<const int, const int&> || From<int, None&>) return 53;
+    if (Derived<int>(1).size != 1 || Derived<int>(1.5).size != sizeof(long)) return 54;
+    if (Own<short>(1).size != 2 || Own<short>(1.5).size != sizeof(long) || Own<short>(&x).size != 1 || Own<short>(None()).size != 0) return 55;
+    if (n::Outer<int>(1).size != 1 || n::Outer<int>(1.5).size != sizeof(long)) return 56;
+    return 42;
+}

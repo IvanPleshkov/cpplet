@@ -3511,9 +3511,12 @@ bool conversion_is_ambiguous(const Node& arg, const Node& type, const Node& para
         || class_has_no_conversion_function(*from, 0, &st, st.instance_registry())) return false;
     const Node* const to = peel_type_alias_chain(&param, st, param_scope, st.instance_registry());
     if (!to) return false;
+    const Declaration* const target = class_decl_for_type(*to, st, param_scope, st.instance_registry());
+    // An object of the class itself, or of a derived one, is not converted ([over.best.ics.general]/7, [dcl.init.ref]/5).
+    if (target && (target == from || converts_to_base(from, target, st))) return false;
     const ProbeRefShape shape = probe_ref_shape(*to);
     bool tie = false;
-    (void)select_user_conversion(type, from, *to, class_decl_for_type(*to, st, param_scope, st.instance_registry()), st,
+    (void)select_user_conversion(type, from, *to, target, st,
         scope, cat == refbind::Category::LValue, (top_cv_quals(type) & kCvConst) != 0,
         shape.is_ref && !shape.is_const && !shape.is_rvalue_ref, false, nullptr, false, nullptr, nullptr, nullptr,
         nullptr, nullptr, &tie);

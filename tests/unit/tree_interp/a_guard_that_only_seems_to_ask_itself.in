@@ -1,0 +1,35 @@
+// #3480: the constraint of a constructor asks what the constructor takes part in, for another argument or behind a guard
+// that is false before: no recursion.
+template <class A, class B> inline constexpr bool same = false;
+template <class A> inline constexpr bool same<A, A> = true;
+template <class T> struct bare { using type = T; };
+template <class T> struct bare<T&> { using type = T; };
+template <class T> struct bare<const T&> { using type = T; };
+struct S { int v; template <class T> explicit S(T t) : v(int(t) + 2) {} S(const S&) = default; };
+template <class T> struct O {
+    int v = 0;
+    O() = default;
+    O(const O& o) : v(o.v + 1) {}
+    template <class U = T> requires (!same<typename bare<U>::type, O>) && (__is_constructible(T, U)) O(U&&) : v(5) {}
+};
+// A value that holds any copyable value, itself too.
+struct Any {
+    int depth = 0;
+    Any() = default;
+    Any(const Any& a) = default;
+    template <class T> requires (!same<typename bare<T>::type, Any> && __is_constructible(typename bare<T>::type, const typename bare<T>::type&))
+    Any(T&&) : depth(1) {}
+};
+struct Holds { Any a; };
+int take(O<S> o) { return o.v; }
+O<S> give() { return O<S>(S(1)); }
+int main() {
+    O<S> o(S(1));
+    O<S> o2(o);
+    if (o.v != 5 || o2.v != 6 || take(o) != 6 || take(give()) != 5) return 50;
+    Any a = 1;
+    Any b = a;
+    Any c = Holds{a};
+    if (a.depth != 1 || b.depth != 1 || c.depth != 1) return 51;
+    return 42;
+}

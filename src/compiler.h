@@ -4,6 +4,7 @@
 #include "diagnostics/diagnostics.h"
 #include "execution_liveness.h"
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -200,6 +201,8 @@ private:
     // `--dump-after`, then performs the mode-specific output (symbol dump /
     // AST dump / IR dump / run). Replaces the six hand-maintained copies.
     int run_pipeline(Stage stop);
+    // One run of it. Null: a constraint has a value now that it had not, and all begins again.
+    std::optional<int> run_once(Stage stop, bool may_begin_again);
 
     std::string input_path_;
     std::vector<std::string> program_inputs_;

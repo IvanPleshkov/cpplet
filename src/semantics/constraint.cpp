@@ -1,4 +1,6 @@
 #include "semantics/constraint.h"
+
+#include "semantics/constraint_values.h"
 #include "semantics/validate_const_correctness.h"
 
 #include "parser/ast.h"
@@ -6582,11 +6584,103 @@ const Node* requirement_behind_constant(const Node& name, int depth) {
         ? var->children[2].get() : nullptr;
 }
 
+static ConstraintResult evaluate_here(const Node& expr, const SubstitutionMap& mapping, const SubstitutionPackMap& pack_mapping,
+                                      SymbolTable& st, const Scope* scope);
+
+static thread_local std::optional<SourceLocation> atom_asking_itself;
+std::optional<SourceLocation> take_atom_asking_itself() { return std::exchange(atom_asking_itself, std::nullopt); }
+
+// `[](T x) { return x; }` in a concept or a requires-clause: one class stands here for the closures of every `T`.
+static bool holds_closure_of_every_argument(const Node& n, const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
+                                            bool in_closure = false) {
+    if (in_closure && n.kind == NodeKind::NameRef && (mapping.count(n.text) || packs.count(n.text))) return true;
+    in_closure = in_closure || n.kind == NodeKind::LambdaExpr;
+    return std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) {
+        return c && holds_closure_of_every_argument(*c, mapping, packs, in_closure); });
+}
+
+// Would `requires { atom; }` be false for these arguments?
+static bool refused_as_a_requirement(const Node& atom, const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
+                                     SymbolTable& st, const Scope* scope) {
+    std::string key = "atom|" + address(current_substitution_scope()) + '|' + address(&atom) + ':' + std::to_string(atom.serial) + '|';
+    append_exact(atom, key);
+    std::unique_ptr<Node>& question = satisfaction_cache(st).questions[std::move(key)];
+    if (!question) {
+        const auto around = [](NodeKind kind, NodePtr part) {
+            auto n = std::make_unique<Node>();
+            n->kind = kind;
+            n->start_loc = part->start_loc;
+            n->end_loc = part->end_loc;
+            n->children.push_back(std::move(part));
+            return n;
+        };
+        question = around(NodeKind::RequiresExpr, around(NodeKind::Block, around(NodeKind::ExprStmt, deep_copy(atom))));
+        question->requires_definition_scope = current_substitution_scope();
+    }
+    const ConstraintResult r = eval_requires_expr(*question, mapping, packs, st,
+                                                  parameter_scope_of_atom(atom, mapping, packs, st, scope));
+    return !r.satisfied && !r.undecided;
+}
+
+// An atom that neither the evaluation here nor another atom in it has a value for is one for the backend.
 ConstraintResult evaluate_constraint(const Node& expr,
                                       const SubstitutionMap& mapping,
                                       const SubstitutionPackMap& pack_mapping,
                                       SymbolTable& st,
                                       const Scope* scope) {
+    static thread_local long left_to_the_backend = 0;
+    const bool whole = expr.kind != NodeKind::ParenExpr && expr.kind != NodeKind::FoldExpr
+        && !(expr.kind == NodeKind::BinaryOp
+             && (expr.punct_id == PunctuatorId::LogicalAnd || expr.punct_id == PunctuatorId::LogicalOr));
+    const bool of_closures = whole && holds_closure_of_every_argument(expr, mapping, pack_mapping);
+    const bool atom = of_closures
+        || (whole && expr.kind != NodeKind::RequiresExpr && expr.kind != NodeKind::IntegerLit && expr.kind != NodeKind::BoolLit
+            && expr.kind != NodeKind::TokenKw   // of `explicit constexpr S(int);`, no condition
+            && !(expr.kind == NodeKind::TemplateId && is_concept_id_node(expr, scope)));
+    if (atom)
+        if (const std::optional<bool> value = semantics::known_value_of_atom(expr, mapping, pack_mapping, scope))
+            return {*value, *value ? nullptr : &expr};
+    // The function that the backend runs has closures of its own.
+    if (of_closures && semantics::note_atom(expr, mapping, pack_mapping, st, scope, /*of_closures=*/true)) {
+        ++left_to_the_backend;
+        return {true, nullptr, true};
+    }
+    // One that asks itself, `requires (__is_constructible(T, U))` of a constructor that takes part in the answer, has no
+    // value ([temp.constr.atomic]/3, an error for every compiler where the constructor is chosen).
+    struct Asked {
+        const Node& atom;
+        const SubstitutionMap& mapping;
+        const SubstitutionPackMap& packs;
+        const Scope* scope;
+        const Asked* outer;
+    };
+    static thread_local const Asked* asked = nullptr;
+    const Asked question{expr, mapping, pack_mapping, scope, asked};
+    if (atom)
+        for (const Asked* a = asked; a; a = a->outer)
+            if (a->atom.kind == expr.kind && a->atom.start_loc.line == expr.start_loc.line
+                && a->atom.start_loc.column == expr.start_loc.column
+                && semantics::is_one_question({a->atom, a->mapping, a->packs, a->scope}, {expr, mapping, pack_mapping, scope})) {
+                note_cut_evaluation();
+                while (a->outer) a = a->outer;
+                atom_asking_itself = a->atom.start_loc;
+                return {true, nullptr, true};
+            }
+    if (atom) asked = &question;
+    const long left = left_to_the_backend;
+    const ConstraintResult r = evaluate_here(expr, mapping, pack_mapping, st, scope);
+    asked = question.outer;
+    if (atom && r.undecided && left == left_to_the_backend) {
+        if (semantics::note_atom(expr, mapping, pack_mapping, st, scope)) ++left_to_the_backend;
+        // What is no valid expression with these arguments is not satisfied ([temp.constr.atomic]/3).
+        else if (semantics::is_atom_without_value(expr, mapping, pack_mapping, scope)
+                 && refused_as_a_requirement(expr, mapping, pack_mapping, st, scope)) return {false, &expr, false, true};
+    }
+    return r;
+}
+
+static ConstraintResult evaluate_here(const Node& expr, const SubstitutionMap& mapping, const SubstitutionPackMap& pack_mapping,
+                                      SymbolTable& st, const Scope* scope) {
     const semantics::AsksTheBackend asks;
     // `same<decltype(a), int>`, `Is<decltype(a)>::value`, `__is_same(decltype(a), int)`.
     if ((expr.kind == NodeKind::TemplateId || expr.kind == NodeKind::QualifiedName

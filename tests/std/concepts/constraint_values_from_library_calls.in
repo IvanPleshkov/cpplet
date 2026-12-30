@@ -1,0 +1,71 @@
+// #3449: clauses that call the library: strings, vectors, algorithms over `static constexpr` members. The constant folder
+// has no value for them; the backend computes them.
+#include <algorithm>
+#include <array>
+#include <functional>
+#include <initializer_list>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+struct A { static constexpr const char* name = "abc"; static constexpr std::string_view view = "abc"; };
+struct B { static constexpr const char* name = "abcd"; static constexpr std::string_view view = "abcd"; };
+template <class T> requires (std::string_view(T::name).size() == 3) int size_of_name(T) { return 1; }
+template <class T> int size_of_name(T) { return 2; }
+template <class T> requires (T::view == std::string_view("abc")) int name_is(T) { return 1; }
+template <class T> int name_is(T) { return 2; }
+
+inline constexpr std::array<std::string_view, 3> names{"int", "double", "abc"};
+template <class T> concept Known = std::ranges::find(names, T::view) != names.end();
+template <class T> requires Known<T> int known(T) { return 1; }
+template <class T> int known(T) { return 2; }
+
+template <class T> struct Table { static constexpr std::array<int, 3> v{1, 2, sizeof(T)}; };
+template <class T> requires (std::any_of(Table<T>::v.begin(), Table<T>::v.end(), [](int x) { return x == 8; }))
+int any(T) { return 1; }
+template <class T> int any(T) { return 2; }
+
+template <class... T> requires (std::max({sizeof(T)...}) == 8) int largest(T...) { return 1; }
+template <class... T> int largest(T...) { return 2; }
+constexpr int sum(std::initializer_list<int> l) { int s = 0; for (int x : l) s += x; return s; }
+template <int N> requires (sum({N, 1, 2}) == 6) int listed() { return 1; }
+template <int N> int listed() { return 2; }
+
+constexpr std::size_t length(int n) { std::string s; for (int i = 0; i < n; ++i) s += 'x'; return s.size(); }
+constexpr std::size_t count(std::string_view s) { std::vector<char> v(s.begin(), s.end()); return v.size(); }
+template <class T> requires (length(sizeof(T)) <= 4) int grown(T) { return 1; }
+template <class T> requires (length(sizeof(T)) > 4) int grown(T) { return 2; }
+template <class T> concept Long = count(T::view) > 3;
+template <class T> int if_long() { if constexpr (Long<T>) return 1; else return 2; }
+
+constexpr std::optional<int> half(int n) { if (n % 2) return std::nullopt; return n / 2; }
+template <int N> requires (half(N).has_value()) int even() { return 1; }
+template <int N> int even() { return 2; }
+template <int N> requires (half(N) == 4) int eight() { return 1; }
+template <int N> int eight() { return 2; }
+template <int N> requires (std::invoke(std::plus<>{}, N, 1) == 4) int three() { return 1; }
+template <int N> int three() { return 2; }
+
+template <std::size_t N> struct Fixed {
+    char s[N];
+    constexpr Fixed(const char (&a)[N]) { for (std::size_t i = 0; i < N; ++i) s[i] = a[i]; }
+    constexpr std::string str() const { return std::string(s); }
+};
+template <Fixed F> requires (F.str() == "ab") int text() { return 1; }
+template <Fixed F> int text() { return 2; }
+
+int main() {
+    if (size_of_name(A{}) != 1 || size_of_name(B{}) != 2) return 50;
+    if (name_is(A{}) != 1 || name_is(B{}) != 2) return 51;
+    if (known(A{}) != 1 || known(B{}) != 2) return 52;
+    if (any(2.0) != 1 || any(1) != 2) return 53;
+    if (largest(1, 2.0) != 1 || largest(1, 'c') != 2) return 54;
+    if (listed<3>() != 1 || listed<4>() != 2) return 55;
+    if (grown(1) != 1 || grown(2.0) != 2) return 56;
+    if (Long<A> || !Long<B> || if_long<A>() != 2 || if_long<B>() != 1) return 57;
+    if (even<4>() != 1 || even<7>() != 2 || eight<8>() != 1 || eight<6>() != 2) return 58;
+    if (three<3>() != 1 || three<4>() != 2) return 59;
+    if (text<"ab">() != 1 || text<"abc">() != 2) return 60;
+    return 42;
+}

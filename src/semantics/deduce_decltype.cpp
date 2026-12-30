@@ -509,6 +509,27 @@ bool calls_function_of_namespace(const Node& call, SymbolTable& st, const Scope*
     if (callee && callee->kind == NodeKind::TemplateId && !callee->children.empty()) callee = callee->children[0].get();
     return callee && named_in_namespace(*callee, st, at) && names_the_same_everywhere(call, st, at);
 }
+// `f(std::declval<X>())`, copied out of the class or the namespace that declares `f`: the scope where it was written, of
+// the instance when that is a class template. Null when it names a variable, or an `f` that is no function to call there.
+const Scope* scope_of_unqualified_call(const Node& call, SymbolTable& st, const Scope* at) {
+    const Node* callee = at && !call.children.empty() ? call.children[0].get() : nullptr;
+    if (callee && callee->kind == NodeKind::TemplateId && !callee->children.empty()) callee = callee->children[0].get();
+    if (!callee || callee->kind != NodeKind::NameRef || callee->is_dependent) return nullptr;
+    at = scope_in_instance(at, current_substitution_scope());
+    while (at && at->kind == ScopeKind::TemplateParams) at = at->parent;
+    if (!at || scope_inside_template(at)) return nullptr;
+    for (std::size_t i = 1; i < call.children.size(); ++i)
+        if (call.children[i] && !names_the_same_everywhere(*call.children[i], st, at)) return nullptr;
+    LookupRequest name;
+    name.path.push_back(callee->text);
+    name.from_scope = const_cast<Scope*>(at);
+    name.kind = LookupKind::Ordinary;
+    const LookupResult found = lookup(st, name);
+    return found.found_any() && std::all_of(found.candidates.begin(), found.candidates.end(), [](const Declaration* d) {
+               return d && d->kind == DeclKind::Function
+                   && (d->is_static_member || !d->owning_scope || d->owning_scope->kind != ScopeKind::Class);
+           }) ? at : nullptr;
+}
 struct DecltypeAnswers {
     struct Answer {
         NodePtr type;
@@ -798,6 +819,7 @@ NodePtr decltype_type_now(const Node& decltype_expr, SymbolTable& st, const Scop
         const bool of_member = at != nullptr;
         if (!at && calls_function_of_namespace(*inner, st, decltype_expr.decltype_definition_scope))
             at = decltype_expr.decltype_definition_scope;
+        if (!at && !scope) at = scope_of_unqualified_call(*inner, st, decltype_expr.decltype_definition_scope);
         if (at) {
             UnevaluatedOperandScope there(at);
             ty = infer_type(*inner, st, at, registry ? registry : st.instance_registry());

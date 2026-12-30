@@ -1,0 +1,87 @@
+// #3449: the constant folder has no value for these clauses; the backend computes them and the choice is made with the
+// values. A clause without a value counted as satisfied.
+struct P { int a; double b; constexpr bool operator==(const P&) const = default; };
+template <P V> requires (V == P{1, 2.0}) int object() { return 1; }
+template <P V> int object() { return 0; }
+
+constexpr int g1 = 1, g2 = 2;
+constexpr int ar[] = {1, 2, 3};
+template <const int* Q> requires (*Q == 1) int behind() { return 1; }
+template <const int* Q> int behind() { return 0; }
+
+struct Plus1 { constexpr int operator()(int x) const { return x + 1; } };
+struct Plus2 { constexpr int operator()(int x) const { return x + 2; } };
+template <class F> requires (F{}(1) == 2) int called() { return 1; }
+template <class F> int called() { return 0; }
+
+// Two clauses that exclude each other were an ambiguous call.
+struct Arr { char c[2]; };
+struct Big { char c[9]; };
+struct Sz { int k; constexpr int operator()(int x) const { return x + k; } };
+inline constexpr Sz sz{3};
+template <class T> requires (sz(sizeof(T)) <= 8) int two(T) { return 1; }
+template <class T> requires (sz(sizeof(T)) > 8) int two(T) { return 2; }
+struct Of { template <class T> constexpr int operator()(const T& x) const { return sizeof(x); } };
+template <class T> requires (Of{}(T{}) <= 4) int made(T) { return 1; }
+template <class T> requires (Of{}(T{}) > 4) int made(T) { return 2; }
+
+// A loop over memory of its own.
+constexpr int len(int n) {
+    int* p = new int[n];
+    for (int i = 0; i < n; ++i) p[i] = 1;
+    int s = 0;
+    for (int i = 0; i < n; ++i) s += p[i];
+    delete[] p;
+    return s;
+}
+
+// The type of an `auto` variable is the one of the function that the clause chooses.
+template <class T> requires (len(sizeof(T)) <= 4) int result(T) { return 1; }
+template <class T> double result(T) { return 2; }
+
+// The body that is not chosen is not made.
+template <class T> requires (len(sizeof(T)) <= 4) int body(T) { return 1; }
+template <class T> int body(T) { static_assert(sizeof(T) > 4); return 2; }
+struct Q { int x; int y; };
+template <class T> requires (len(sizeof(T)) > 4) int member_of(T t) { return t.x; }
+template <class T> int member_of(T) { return 2; }
+
+// Constructors, members, partial specializations.
+struct S {
+    template <class T> requires (len(sizeof(T)) <= 4) S(T) : v(1) {}
+    template <class T> S(T) : v(2) {}
+    int v;
+};
+template <class T> struct B {
+    B() requires (len(sizeof(T)) <= 4) : v(1) {}
+    B() : v(2) {}
+    int m() const requires (len(sizeof(T)) <= 4) { return 1; }
+    int m() const { return 2; }
+    int v;
+};
+template <class T> struct V { static constexpr int v = 1; };
+template <class T> requires (len(sizeof(T)) > 4) struct V<T> { static constexpr int v = 2; };
+template <class T> inline constexpr int vv = 1;
+template <class T> requires (len(sizeof(T)) > 4) inline constexpr int vv<T> = 2;
+template <int N> struct K { int a[N]; };
+
+int main() {
+    if (object<P{1, 2.0}>() != 1 || object<P{2, 2.0}>() != 0) return 50;
+    if (behind<&g1>() != 1 || behind<&g2>() != 0 || behind<&ar[0]>() != 1 || behind<&ar[1]>() != 0) return 51;
+    if (called<Plus1>() != 1 || called<Plus2>() != 0) return 52;
+    if (two(Arr{}) != 1 || two(Big{}) != 2) return 53;
+    if (made(1) != 1 || made(2.5) != 2) return 54;
+    auto a = result(1);
+    auto b = result(2.0);
+    if (sizeof(a) != 4 || sizeof(b) != 8 || a != 1 || b != 2) return 55;
+    if (body(1) != 1 || body(2.0) != 2) return 56;
+    if (member_of(1) != 2 || member_of(Q{3, 4}) != 3) return 57;
+    S s(1), t(2.0);
+    if (s.v != 1 || t.v != 2) return 58;
+    B<int> c;
+    B<double> d;
+    if (c.v != 1 || d.v != 2 || c.m() != 1 || d.m() != 2) return 59;
+    if (V<int>::v != 1 || V<double>::v != 2 || vv<int> != 1 || vv<double> != 2) return 60;
+    if (sizeof(K<vv<double>>) != 2 * sizeof(int) || sizeof(K<V<int>::v>) != sizeof(int)) return 61;
+    return 42;
+}

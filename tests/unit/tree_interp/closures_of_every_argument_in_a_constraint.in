@@ -1,0 +1,47 @@
+// #3449: a lambda written in a constraint has a class of its own for every argument of the template: the constraint is
+// asked once for each. One class stood for all of them, whose parameters and results named the template parameter.
+struct S { S(int (*)(int)); };
+struct U { template <class F> U(F); };
+void take(int (*)(int));
+template <class T> concept C1 = requires { S([](T) { return 1; }); };
+template <class T> concept C2 = requires { S([](int) -> T { return 1; }); };
+template <class T> concept C3 = requires { take([](T) { return 1; }); };
+template <class T> concept C4 = requires { take([](int) { return T(); }); };
+template <class T> concept C5 = requires { static_cast<int (*)(int)>([](T) { return 1; }); };
+template <class T> concept C6 = requires { U([](T) { return 1; }); };
+template <class T> concept C7 = requires { S{[](int) { return 1; }}; take([](int) { return 1; }); };
+template <class T> int f() requires requires { take([](T) { return 1; }); } { return 1; }
+template <class T> int f() { return 2; }
+template <class T> int g() requires requires { S([](T) { return 1; }); } { return 1; }
+template <class T> int g() { return 2; }
+template <class T> int h() { if constexpr (requires { take([](T) { return 1; }); }) return 1; else return 2; }
+template <class T> struct W {
+    int f() const requires requires { take([](T) { return 1; }); } { return 1; }
+    int f() const { return 2; }
+    template <class U> static int g(U) requires requires { take([](T, auto...) { return U(); }); } { return 1; }
+    template <class U> static int g(U) { return 2; }
+};
+template <class T> requires requires { take([](T) { return 1; }); } struct Only { static constexpr int v = 1; };
+template <class T> struct P { static constexpr int v = 1; };
+template <class T> requires requires { take([](T) { return 1; }); } struct P<T> { static constexpr int v = 2; };
+template <class... T> concept Sum = [](T... x) { return (x + ... + 0) == 6; }(T(2)...);
+template <class T> concept Nested = requires { requires requires { take([](T) { return 1; }); }; };
+template <class T> concept Either = requires { take([](T) { return 1; }); } || sizeof(T) == 1;
+template <class T> concept Not = !requires { take([](T) { return 1; }); };
+template <Nested T> int over(T) { return 1; }
+template <class T> int over(T) { return 2; }
+#define BOTH(n, c, bad) if (!c<int>) return n; if (c<bad>) return n + 1;
+int main() {
+    BOTH(50, C1, char) BOTH(52, C2, long) BOTH(54, C3, char) BOTH(56, C4, long) BOTH(58, C5, char)
+    if (!C6<int> || !C7<int>) return 60;
+    if (f<int>() != 1 || f<char>() != 2) return 61;
+    if (g<int>() != 1 || g<char>() != 2) return 62;
+    if (h<int>() != 1 || h<char>() != 2) return 63;
+    if (W<int>().f() != 1 || W<char>().f() != 2) return 64;
+    if (W<int>::g(1) != 1 || W<char>::g(1) != 2 || W<int>::g(1.5) != 2) return 65;
+    if (P<int>::v != 2 || P<char>::v != 1 || Only<int>::v != 1) return 66;
+    if (!Sum<int, long, short> || Sum<int, long> || Sum<int, int, int, int>) return 67;
+    if (!Nested<int> || Nested<long> || !Either<int> || !Either<char> || Either<long> || Not<int> || !Not<long>) return 68;
+    if (over(1) != 1 || over('c') != 2) return 69;
+    return 42;
+}

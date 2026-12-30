@@ -1738,11 +1738,18 @@ ConstantSubobject object_of(const Node& type, const Node& init, int depth, const
         }
         if (array && init.kind != NodeKind::InitList) return {};
         if (!array) {
+            // Without a value it can be an object of the class: the parameter of the copy constructor is made of it again.
+            static thread_local std::vector<std::pair<const Declaration*, const Node*>> made_of;
+            const std::pair<const Declaration*, const Node*> this_one{cls, args[0]};
+            if (given.kind == FoldedValue::None && std::find(made_of.begin(), made_of.end(), this_one) != made_of.end()) return {};
+            made_of.push_back(this_one);
             const EvalCtx::Known known{args[0], &given, ctx.known};
             EvalCtx again = ctx;
             again.known = &known;
-            return is_aggregate_class(cls) ? aggregate_object(type, init, depth + 1, again)
-                                           : constructed_object(type, args, depth + 1, again);
+            const ConstantSubobject made = is_aggregate_class(cls) ? aggregate_object(type, init, depth + 1, again)
+                                                                   : constructed_object(type, args, depth + 1, again);
+            made_of.pop_back();
+            return made;
         }
     }
     if (array) return array_object(type, init, depth + 1, ctx);

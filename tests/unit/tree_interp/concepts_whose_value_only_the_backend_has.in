@@ -1,0 +1,87 @@
+// #3449: a concept whose atom only the backend computes, wherever its value is asked for: as a constant, in `if constexpr`,
+// in a requirement, for a lambda, over packs, in the scope of a class.
+constexpr int len(int n) {
+    int* p = new int[n];
+    for (int i = 0; i < n; ++i) p[i] = 1;
+    int s = 0;
+    for (int i = 0; i < n; ++i) s += p[i];
+    delete[] p;
+    return s;
+}
+template <class T> concept Long = len(sizeof(T)) > 4;
+
+struct A { static constexpr bool v = Long<double>; static constexpr bool w = Long<char>; };
+template <bool B> struct Is { static constexpr int v = B; };
+enum { e = Long<double> ? 5 : 6, f = Long<char> ? 5 : 6 };
+static_assert(Long<double>);
+static_assert(!Long<char>);
+
+template <class T> bool value() { return Long<T>; }
+template <class T> struct Has {
+    bool m = Long<T>;
+    bool k() const { return requires { requires Long<T>; }; }
+};
+template <class T> constexpr int chosen() { if constexpr (requires { requires len(sizeof(T)) > 4; }) return 1; return 2; }
+template <class T> auto typed() { if constexpr (Long<T>) return 'a'; else return 2.5; }
+
+template <class... T> requires ((len(sizeof(T)) > 4) && ...) int all(T...) { return 1; }
+template <class... T> int all(T...) { return 2; }
+template <class... T> requires ((len(sizeof(T)) + ...) == 9) int sum(T...) { return 1; }
+template <class... T> int sum(T...) { return 2; }
+
+struct M {
+    static constexpr int two() { return len(2); }
+    template <class T> requires (len(sizeof(T)) > two()) int f(T) { return 1; }
+    template <class T> int f(T) { return 2; }
+};
+template <class U> struct N {
+    static constexpr int k = sizeof(U);
+    static constexpr int kk() { return len(k); }
+    template <class T> requires (len(sizeof(T)) > kk()) int f(T) { return 1; }
+    template <class T> int f(T) { return 2; }
+    int g() requires (kk() > 4) { return 1; }
+    int g() { return 2; }
+};
+
+struct Sum { void put(Long auto) { s += 100; } void put(auto) { s += 1; } int s = 0; };
+template <Long T> void only(T);
+template <class T> constexpr bool can = requires(T t) { only(t); };
+template <class T> T&& make();
+template <class T, class = void> struct Takes { static constexpr bool value = false; };
+template <class T> struct Takes<T, decltype(only(make<T>()))> { static constexpr bool value = true; };
+template <class L, class T> concept Callable = requires(L l, T t) { l(t); };
+constexpr auto less_than(int n) { return [n](int x) { return x < n; }; }
+template <int I> requires (less_than(5)(I)) int closure() { return 1; }
+template <int I> int closure() { return 2; }
+
+int main() {
+    int n[Long<double> ? 3 : 4];
+    if (!A::v || A::w || Is<Long<double>>::v != 1 || Is<Long<char>>::v != 0 || e != 5 || f != 6) return 50;
+    if (sizeof(n) != 3 * sizeof(int)) return 51;
+    Has<double> x;
+    Has<char> y;
+    if (!value<double>() || value<char>() || !x.m || !x.k() || y.m || y.k()) return 52;
+    if (chosen<double>() != 1 || chosen<char>() != 2) return 53;
+    if (sizeof(typed<double>()) != 1 || sizeof(typed<char>()) != sizeof(double)) return 54;
+    if (all(1.0, 2.0) != 1 || all(1.0, 'c') != 2) return 55;
+    if (sum(1, 'c', 2) != 1 || sum(1, 2) != 2) return 56;
+    M m;
+    if (m.f(1) != 1 || m.f('c') != 2) return 57;
+    N<int> a;
+    N<double> b;
+    if (a.f(1.0) != 1 || a.f(1) != 2 || b.f(1.0) != 2 || a.g() != 2 || b.g() != 1) return 58;
+    Sum p;
+    p.put(1);
+    p.put(1.0);
+    if (p.s != 101) return 59;
+    if (can<int> || !can<double> || Takes<int>::value || !Takes<double>::value) return 60;
+    constexpr int k = 3;
+    struct Loc { char c[5]; static constexpr int v() { return len(7); } };
+    auto l = [](auto z) requires (len(sizeof(z)) > k) { return 1; };
+    auto o = []<class T>(T) requires (T::v() == 7) { return 1; };
+    auto q = []<class F>(F) requires (len(F{}(3)) == 4) { return 1; };
+    if (l(1) != 1 || o(Loc{}) != 1 || q([](int z) { return z + 1; }) != 1) return 61;
+    if (Callable<decltype(l), char> || !Callable<decltype(l), int>) return 62;
+    if (closure<3>() != 1 || closure<7>() != 2) return 63;
+    return 42;
+}

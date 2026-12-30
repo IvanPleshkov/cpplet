@@ -5846,7 +5846,16 @@ Function* Lowerer::try_instantiate_own_ctor_template(
         }
         // `requires (number<T>())` calls the static member of the class that the constructor is in.
         const SubstitutionContext written_in(written ? written : enclosing_scope);
+        (void)take_atom_asking_itself();
         const auto result = evaluate_associated_constraints(all, mapping, packs, st_, enclosing_scope);
+        // `requires (__is_constructible(T, U))` where the copy of a `U` asks for the constraints of this constructor.
+        if (const auto at = take_atom_asking_itself()) {
+            Node place;
+            place.start_loc = *at;
+            place.tu_index = member.tu_index;
+            if (!diag_.has_error_at(diag_loc(place)))
+                diag_.error(diag_loc(place), "the value of this constraint depends on itself ([temp.constr.atomic])");
+        }
         return result.satisfied
             && (constraints == CtorTemplateConstraints::Decide || !result.undecided) && converts();
     };
