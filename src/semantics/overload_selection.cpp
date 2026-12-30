@@ -3397,6 +3397,30 @@ DeducedClass deduce_class(SymbolTable& st, const Declaration& primary, const Nod
     return out;
 }
 
+// `V(0)`, where no constructor takes the zero: the first element of an aggregate `V` is copied from it
+// ([dcl.init.general]/16.6.2.2). A pointer is, too.
+static bool first_element_refuses_zero(const Declaration& cls, const Node& zero, SymbolTable& st, const Scope* scope) {
+    const auto refuses = [&](const Node& type, const Declaration* made) {
+        return made && made->ast_node && (made->ast_node->kind == NodeKind::EnumDecl
+            || constructs_of_zero(type, *made, zero, st, scope, /*copy_init=*/true) == false);
+    };
+    if (!cls.bases.empty()) {
+        Node name;
+        name.kind = NodeKind::NameRef;
+        name.text = cls.bases[0] ? cls.bases[0]->name : std::string_view();
+        name.resolved_decl = cls.bases[0];
+        return refuses(name, cls.bases[0]);
+    }
+    const auto members = semantics::own_data_members(&cls, st);
+    const Node* const written = members.empty() ? nullptr : ast_helpers::child_at(*members[0]->ast_node, 0);
+    if (members.empty()) return true;
+    const Node* const type = written ? ast_helpers::peel_cv(peel_type_alias_chain(ast_helpers::peel_cv(written), st,
+                                                                                  members[0]->owning_scope, st.instance_registry())) : nullptr;
+    if (!type || type->kind == NodeKind::ReferenceType) return false;
+    return type->kind == NodeKind::ArrayType
+        || refuses(*type, class_decl_for_type(*type, st, members[0]->owning_scope, st.instance_registry()));
+}
+
 bool construction_provably_ill_formed(SymbolTable& st, const Node& call, const Scope* scope) {
     if (call.kind != NodeKind::CallExpr || call.children.size() != 2 || !call.children[0]
         || !call.children[1]
@@ -3484,7 +3508,8 @@ bool construction_provably_ill_formed(SymbolTable& st, const Node& call, const S
         }
     }
     if (cls && !scalar && args.children.size() == 1 && args.children[0] && ast_helpers::is_zero_literal(*args.children[0]))
-        if (const auto made = constructs_of_zero(*t, *cls, *args.children[0], st, scope, /*copy_init=*/false)) return !*made;
+        if (const auto made = constructs_of_zero(*t, *cls, *args.children[0], st, scope, /*copy_init=*/false))
+            return !*made && (braced || !semantics::is_aggregate_class(cls) || first_element_refuses_zero(*cls, *args.children[0], st, scope));
     std::vector<NodePtr> owned;
     std::vector<const Node*> types;
     std::vector<bool> prvalues;

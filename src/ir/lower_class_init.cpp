@@ -6944,7 +6944,7 @@ Function* SemanticBindingVeto::best_of_tied(
     std::vector<NodePtr> made;
     std::vector<const Node*> given = ranked_args(made);
     for (std::size_t i = 0; i < args.size(); ++i) {
-        if (!args[i] && i < lists.size() && lists[i] && !lists[i]->children.empty()) {
+        if (!args[i] && i < lists.size() && lists[i]) {
             given[i] = lists[i];
             converts = true;
             continue;

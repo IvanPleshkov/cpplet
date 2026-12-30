@@ -296,9 +296,14 @@ private:
         // leaving it behind stranded the whole declaration, because
         // the var-decl rule then saw `= NewExpr` followed by a Block
         // instead of `;`.
+        // `new int[]{7, 8, 9}`: the list gives the bound ([expr.new]/8), `complete_array_bounds` writes it.
+        const Node* const behind = third ? peek(p, i, next_off + 1) : nullptr;
+        const bool bound_of_list = third && third->kind == NodeKind::BracketGroup && third->children.empty()
+            && behind && (behind->kind == NodeKind::InitList || behind->kind == NodeKind::Block
+                          || (behind->kind == NodeKind::BracketGroup && behind->children.size() == 1));
         if (third && third->kind == NodeKind::BracketGroup
-            && third->children.size() == 1
-            && is_expr_kind(third->children[0]->kind)) {
+            && (bound_of_list || (third->children.size() == 1
+                                  && is_expr_kind(third->children[0]->kind)))) {
             // #3103 — further constant bounds belong to the
             // new-declarator too ([expr.new]/1: `[expr] [const-expr]…`,
             // greedy): `new int[n][2]{{40, 0}, {2, 0}}`. Without an
@@ -334,7 +339,8 @@ private:
             }
             auto arr = fresh(NodeKind::ArrayType, *elem, *third);
             arr->children.push_back(std::move(elem));
-            arr->children.push_back(std::move(p.children[index_alive_offset(p, i, next_off)]->children[0]));
+            if (!bound_of_list)
+                arr->children.push_back(std::move(p.children[index_alive_offset(p, i, next_off)]->children[0]));
             auto rep = fresh(NodeKind::NewExpr, *k,
                              has_init ? *init_n : *third);
             rep->children.push_back(std::move(arr));

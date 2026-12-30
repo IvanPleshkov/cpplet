@@ -1,0 +1,47 @@
+// Two constructors that take a std::initializer_list are ordered by its elements ([over.ics.list]/6), and `{}` for the
+// parameter behind it is the same for both (#3477).
+#include <initializer_list>
+#include <string>
+#include <vector>
+struct P { int a = 3; int b = 4; };
+template <class T> struct V {
+  int k, seen;
+  V(std::initializer_list<int> l, T) : k(1), seen(int(l.size())) {}
+  V(std::initializer_list<long> l, T) : k(2), seen(int(l.size())) {}
+};
+struct Behind { int k; Behind(int, std::initializer_list<int>) : k(1) {} Behind(int, std::initializer_list<long>) : k(2) {} };
+struct Texts { int k; Texts(std::initializer_list<const char*>, int) : k(1) {} Texts(std::initializer_list<std::string>, int) : k(2) {} };
+struct Two { int k; Two(std::initializer_list<int>, int, P) : k(1) {} Two(std::initializer_list<long>, int, P) : k(2) {} };
+struct M { V<int> v; M() : v({1L, 1L}, {}) {} };
+int take(V<int> v) { return v.k; }
+V<int> give() { return {{1, 1}, {}}; }
+template <class T> int all() {
+  V<T> a{{1, 1}, {}};
+  V<T> b({1L, 1L, 1L}, {});
+  V<T> c = {{1, 1}, {}};
+  V<T> d = V<T>({1L, 1L}, {});
+  V<T>* e = new V<T>({1, 1}, {});
+  const int ek = e->k;
+  delete e;
+  return a.k == 1 && a.seen == 2 && b.k == 2 && b.seen == 3 && c.k == 1 && d.k == 2 && ek == 1;
+}
+int main() {
+  if (!all<int>()) return 50;
+  if (!all<int*>()) return 51;
+  if (!all<double>()) return 52;
+  if (!all<std::string>()) return 53;
+  if (!all<P>()) return 54;
+  if (!all<std::vector<int>>()) return 55;
+  if (M().v.k != 2) return 56;
+  if (take({{1, 1}, {}}) != 1 || take({{1L, 1L}, {}}) != 2) return 57;
+  if (give().k != 1) return 58;
+  V<int> a[2] = {{{1, 1}, {}}, {{1L, 1L}, {}}};
+  if (a[0].k != 1 || a[1].k != 2) return 59;
+  Behind h{{}, {1L, 1L}};
+  if (h.k != 2) return 60;
+  Texts t{{"a", "b"}, {}};
+  if (t.k != 1) return 61;
+  Two w{{1L, 1L}, {}, {}};
+  if (w.k != 2) return 62;
+  return 42;
+}

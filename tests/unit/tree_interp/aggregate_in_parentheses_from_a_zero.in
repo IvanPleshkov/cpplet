@@ -1,0 +1,25 @@
+// `V(0)` for an aggregate: the zero is for its first element, a number or a null pointer ([dcl.init.general]/16.6.2.2).
+struct V { int n; } first(0);
+struct P { int* p; int k = 3; };
+struct D { double d; bool b; };
+struct F { void (*f)(); int V::* m = nullptr; };
+struct C { struct In { int n; In(const char* s) : n(s ? 1 : 2) {} } in; int k = 4; };
+struct R { const long& r; };
+struct Of : C::In { int k = 5; };
+struct Has { V v; P p; Has() : v(0), p(0) {} };
+struct Down : V { Down() : V(0) {} };
+template <class T> T make() { return T(0); }
+template <class T> concept Zero = requires { T(0); };
+struct Nested { V v; }; struct Based : V {}; struct Named { enum class K { a } k; }; struct Array { int a[2]; };
+P global(0);
+int main() {
+    V v(0); P p(0); D d(0); F f(0); C c(0); Of o(0);
+    if (first.n != 0 || v.n != 0 || p.p != nullptr || p.k != 3 || global.k != 3) return 50;
+    if (d.d != 0 || d.b || f.f != nullptr || c.in.n != 2 || c.k != 4 || o.n != 2 || o.k != 5) return 51;
+    if (Has().p.k != 3 || Has().v.n != 0 || Down().n != 0) return 52;
+    V* h = new V(0); if (h->n != 0) return 53; delete h;
+    if (make<V>().n != 0 || make<P>().k != 3 || static_cast<P>(0).k != 3 || R(0).r != 0) return 54;
+    if (!Zero<V> || !Zero<P> || !Zero<D> || !Zero<C> || !Zero<Of>) return 55;
+    if (Zero<Nested> || Zero<Based> || Zero<Named> || Zero<Array>) return 56;
+    return 42;
+}

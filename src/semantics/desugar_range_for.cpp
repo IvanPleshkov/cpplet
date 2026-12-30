@@ -867,6 +867,19 @@ void bounds_walk(SymbolTable& st, Node& n, bool member,
         }
         if (variable) complete_array_bound(st, n, scope);
     }
+    // `new int[]{7, 8, 9}`, whose list may be a block of tokens still.
+    const std::size_t type_at = n.is_pack ? 1 : 0;   // behind the arguments of a placement
+    Node* const made = n.kind == NodeKind::NewExpr && n.children.size() > type_at ? n.children[type_at].get() : nullptr;
+    const Node* const from = made ? ast_helpers::child_at(n, type_at + 1) : nullptr;
+    if (from && made->kind == NodeKind::ArrayType && made->children.size() == 1
+        && (from->kind == NodeKind::InitList || from->kind == NodeKind::Block)) {
+        auto list = make_node(NodeKind::InitList, *from);
+        for (const NodePtr& c : from->children)
+            if (c && c->kind != NodeKind::TokenPunct) list->children.push_back(deep_copy(*c));
+        const Scope* scope = nullptr;
+        for (std::size_t i = ancestors ? ancestors->size() : 0; !scope && i-- > 0;) scope = st.scope_for((*ancestors)[i]);
+        if (NodePtr bound = initializer_bound(*made->children[0], *list, st, scope)) made->children.push_back(std::move(bound));
+    }
     if (ancestors) ancestors->push_back(&n);
     for (auto& c : n.children) {
         if (!c) continue;

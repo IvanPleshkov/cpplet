@@ -1,0 +1,33 @@
+// `new T[]{…}`: the list gives the number of elements ([expr.new]/8), in a template and with braces left out too.
+#include <memory>
+#include <new>
+#include <string>
+struct V { int n; int m = 5; };
+struct G { int a, b; };
+struct Al { int n; Al(int x = 0) : n(x) { ++live; } Al(const Al& o) : n(o.n) { ++live; } ~Al() { --live; } static inline int live = 0; };
+struct K {
+    int n; static inline std::size_t last = 0;
+    static void* operator new[](std::size_t n) { last = n; return ::operator new(n); }
+    static void operator delete[](void* p) { ::operator delete(p); }
+};
+struct Own { int* p; Own() : p(new int[]{4, 5}) {} ~Own() { delete[] p; } };
+template <class T, class... A> T* list(A... a) { return new T[]{a...}; }
+template <class T> int sum(T a, T b) { T* p = new T[]{a, b, a}; int r = p[0].n + p[1].n + p[2].n; delete[] p; return r; }
+const char* const* names() { static auto p = new const char*[]{"a", "b", "c"}; return p; }
+int main() {
+    int* n = new int[]{1, 2, 3}; auto* d = new double[]{1, 2.5}; auto s = new std::string[]{"a", "bc", std::string("d")};
+    if (n[2] != 3 || d[1] != 2.5 || s[1] != "bc" || s[2] != "d") return 50;
+    V* v = new V[]{{1}, {2, 3}, {}}; char* c = new char[]{"abc"}; char* t = new char[6]{"ab"}; int (*g)[2] = new int[][2]{{1, 2}, {3, 4}, {5}};
+    if (v[1].m != 3 || v[0].m != 5 || v[2].n != 0 || c[2] != 'c' || c[3] || t[1] != 'b' || t[2] || t[5] || g[1][1] != 4 || g[2][1] != 0) return 51;
+    Al* a = new Al[]{1, 2, 3}; if (Al::live != 3 || a[2].n != 3) return 52;
+    delete[] a; if (Al::live) return 53;
+    K* k = new K[]{{1}, {2}}; if (K::last < 2 * sizeof(K) || K::last >= 5 * sizeof(K) || k[1].n != 2) return 54;
+    G* e = new G[]{1, 2, 3, 4, 5}; if (e[2].a != 5 || e[2].b != 0) return 55;
+    std::unique_ptr<int[]> u(new int[]{6, 7}); int* l = list<int>(1, 2, 3, 4); V* w = list<V>(V{8}, V{9, 1});
+    if (u[1] != 7 || l[3] != 4 || w[1].n != 9 || w[0].m != 5 || sum(V{1}, V{2}) != 4) return 56;
+    int* one = new int[]{7,}; int** pp = new int*[]{n, one, nullptr}; auto make = [] { return new int[]{1, 2}; }; int* m = make();
+    if (names()[2][0] != 'c' || Own().p == nullptr || one[0] != 7 || pp[1] != one || pp[2] || m[1] != 2) return 57;
+    delete[] n; delete[] d; delete[] s; delete[] v; delete[] c; delete[] t; delete[] g; delete[] k; delete[] e; delete[] l; delete[] w;
+    delete[] one; delete[] pp; delete[] m;
+    return 42;
+}

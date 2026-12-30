@@ -1950,8 +1950,18 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
     // computed at runtime. V1 only sees literal counts because
     // `lower_type` already required that for the type form.
     if (type_n.kind == NodeKind::ArrayType) {
+        // `new T[]{a, b}` where the front end did not write the bound (`complete_array_bounds`).
+        TypePtr counted = nullptr;
         if (type_n.children.size() < 2) {
-            return placeholder(n, "array new missing element type or count");
+            const Node* const in = ast_helpers::child_at(n, type_index + 1);
+            if (type_n.children.size() == 1 && in && (in->kind == NodeKind::InitList || in->kind == NodeKind::Block)) {
+                ::Node list;
+                list.kind = NodeKind::InitList;
+                for (const auto& c : in->children)
+                    if (c && c->kind != NodeKind::TokenPunct) list.children.push_back(deep_copy(*c));
+                counted = deduced_array_type(type_n, &list);
+            }
+            if (!counted) return placeholder(n, "array new missing element type or count");
         }
         TypePtr elem = lower_type(*type_n.children[0]);
         if (!elem) return placeholder(n, "array new: elem didn't lower");
@@ -1960,13 +1970,17 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
         // function. The B8 park is lifted: converted first, `decay`
         // second, so only a count class with no integral conversion is
         // refused.
-        auto count =
+        auto count = counted ? make_node(IrKind::IntConst, n) :
             decay(contextual_convert(lower_expr(*type_n.children[1]),
                                      BuiltinOperand::Integral,
                                      "array-new count",
                                      *type_n.children[1]),
                   "array-new count", *type_n.children[1]);
         if (!count) return placeholder(n, "array new: count didn't lower");
+        if (counted) {
+            count->int_value = counted->array.size;
+            count->type = size_t_ir_type();
+        }
         auto out = make_node(IrKind::New, n);
         out->type = module_->types.pointer_to(elem);
         if (elem->kind == TypeKind::Struct && elem->class_def) {
@@ -2265,7 +2279,16 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 }
             }
         }
-        for (std::size_t e = 0; !nested_scalar_array && e < elems.size(); ++e) {
+        // `new char[4]{"abc"}`: the literal is the array ([dcl.init.string]).
+        const bool of_text = elem->kind == TypeKind::Int && elems.size() == 1 && elems[0]->kind == NodeKind::StringLit;
+        if (of_text) {
+            const TypePtr whole = count_ir->kind == IrKind::IntConst && count_ir->int_value > 0
+                ? module_->types.array_of(elem, static_cast<std::uint32_t>(count_ir->int_value)) : nullptr;
+            const Node* const lit = whole ? string_lit_for_array_init(*elems[0], whole) : nullptr;
+            if (!lit) return placeholder(n, "array new: a string literal for a number of elements that is not known");
+            emit_string_lit_array_init(*eb, *lit, *tmp_ref(), whole, *elems[0]);
+        }
+        for (std::size_t e = 0; !nested_scalar_array && !of_text && e < elems.size(); ++e) {
             IrNodePtr val;
             if (elem->kind == TypeKind::Struct && elem->class_def
                 && (elems[e]->kind == NodeKind::InitList
