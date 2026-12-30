@@ -1,0 +1,15 @@
+// A default argument reads no parameter of the same function ([dcl.fct.default]/9, #3181).
+int g = 3;
+struct P { int a; int b; };
+int f1(int a, int b = a) { return a + b; }
+int f2(int g, int b = g) { return g + b; }
+int f3(int a, int b = [a] { return a; }()) { return a + b; }
+template <class T> T f4(T a, T b = a) { return a + b; }
+struct S { int m(int a, int b = a) { return b; } S(int x, int y = x + 1) {} };
+int f5(int a, int b = (0, a)) { return a + b; }
+int f6(int a, int b = P{a, 1}.a) { return a + b; }
+int f7(int* p, int n = *p) { return n; }
+int f8(P p, int b = p.a) { return b; }
+int f9(int a, bool b = sizeof(a) == 4 && a) { return b; }
+int f10(int a, int b, int c = false ? b : 1); int f11(int a, int b = b);
+int main() { auto l = [](int a, int b = a) { return b; }; return l(1); }

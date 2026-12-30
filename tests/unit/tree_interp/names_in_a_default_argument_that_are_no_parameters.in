@@ -1,0 +1,35 @@
+// The name of a parameter in a default argument behind it is no read of the parameter where it is a declaration of its
+// own, in the type of a function, or a member: `std::function<int(int x)>`, `offsetof(P, y)`, `P{.x = 1}`.
+#include <cstddef>
+#include <functional>
+
+struct P { int x, y; };
+struct In { P p; int x; };
+using Handler = void (*)(int);
+template <class... T> struct List { static constexpr int count = sizeof...(T); int n; List(int k) : n(k) {} };
+int twice(int v) { return v * 2; }
+
+int f1(int x, std::function<int(int x)> cb = std::function<int(int x)>([](int x) { return x + 8; })) { return cb(x); }
+int f2(int y, std::size_t o = offsetof(P, y)) { return y + static_cast<int>(o); }
+int f3(int sig, Handler h = static_cast<void (*)(int sig)>(nullptr)) { return h ? 1 : sig; }
+int f4(int x, int (*g)(int) = (int (*)(int x))&twice) { return g(x); }
+int f5(int x, int y, In in = {.p = {.x = 1, .y = 2}, .x = 3}) { return in.p.x + in.p.y + in.x + x + y; }
+int f6(int x, int n = List<void(P* x), P(P& x, int y)>(4).n, int y = 0) { return x + n + y; }
+int f7(int x, int n = List<P (*)(P x)>::count) { return x + n; }
+int f8(int x, int P::*m = &P::x) { P p{5, 6}; return p.*m + x; }
+int f9(int x, int n = [](auto x) { return x + 1; }(1), int m = []<class T>(T x) { return x; }(2)) { return x + n + m; }
+int f10(int x, std::size_t n = sizeof(int (*)(int x)), int* p = new int[2]{7, 8}) { int r = p[x] + (n != 0); delete[] p; return r; }
+template <class T> int f11(T x, std::function<T(T x)> cb = std::function<T(T x)>([](T x) { return x; })) { return cb(x); }
+struct S {
+    int k;
+    S(int x, std::function<int(P* x)> cb = std::function<int(P* x)>([](P* x) { return x->x; })) : k(0) { P p{x, 0}; k = cb(&p); }
+};
+
+int main() {
+    if (f1(34) != 42 || f2(38) != 42 || f3(42) != 42) return 50;
+    if (f4(21) != 42 || f5(1, 2) != 9) return 51;
+    if (f6(1) != 5 || f7(1) != 2 || f8(1) != 6) return 52;
+    if (f9(1) != 5 || f10(1) != 9) return 53;
+    if (f11(42) != 42 || S(7).k != 7) return 54;
+    return 42;
+}

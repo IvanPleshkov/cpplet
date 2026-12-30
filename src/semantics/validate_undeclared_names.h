@@ -48,6 +48,10 @@ class Diagnostics;
 // diagnostic implies a genuinely ill-formed program.
 void validate_undeclared_names(SymbolTable& st, Diagnostics& diag, Node& root);
 
+// `int f(int a, int b = a)`: a default argument reads no parameter of the same function ([dcl.fct.default]/9); what is
+// not evaluated (`sizeof(a)`) may name one. Asked of the parse tree, before the lambda expressions become classes.
+void validate_default_arguments(const Node& root, Diagnostics& diag);
+
 // Definition-time lexical lookup excludes dependent bases, including
 // unused template bodies and nested classes. Run after dependent-name marking.
 void validate_dependent_base_names(SymbolTable& st, Diagnostics& diag, Node& root);

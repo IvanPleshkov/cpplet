@@ -2,6 +2,7 @@
 
 #include "diagnostics/diagnostics.h"
 #include "parser/ast.h"
+#include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
 #include "semantics/lookup.h"
 #include "semantics/scope.h"
@@ -40,7 +41,7 @@ struct Checker {
     bool ambiguity_only = false;
     bool definition_context_only = false;
 
-    DiagnosticLocation loc_of(const Node& n) const {
+    static DiagnosticLocation loc_of(const Node& n) {
         DiagnosticLocation loc;
         loc.line = static_cast<std::uint32_t>(n.start_loc.line);
         loc.column = static_cast<std::uint32_t>(n.start_loc.column);
@@ -913,6 +914,65 @@ void validate_undeclared_names(SymbolTable& st, Diagnostics& diag,
     Scope* s = ck.scope_in(root, &st.root());
     ck.decl_children(root, s, /*in_class=*/false);
     TemplateNames{ck, root, {}}.walk(root, /*in_template=*/false);
+}
+
+namespace {
+
+// The name in the expression `n` that reads one of `params`, null for none. Only operands are looked at: a type declares
+// names of its own, `std::function<int(int x)>`, `static_cast<void (*)(int x)>(f)`, and a member is found in its class. In
+// a template argument a call may be a function type that is not known for one yet, `R(T* x)`.
+const Node* read_parameter(const Node& n, const std::unordered_set<std::string_view>& params, bool template_argument = false) {
+    const auto in_children = [&](std::size_t from, bool argument) -> const Node* {
+        for (std::size_t i = from; i < n.children.size(); ++i)
+            if (const Node* const read = n.children[i] ? read_parameter(*n.children[i], params, argument) : nullptr) return read;
+        return nullptr;
+    };
+    switch (n.kind) {
+    case NodeKind::NameRef: return params.count(n.text) && !n.is_global_qualified ? &n : nullptr;
+    case NodeKind::ParenExpr: case NodeKind::UnaryOp: case NodeKind::PostfixUnaryOp: case NodeKind::BinaryOp:
+    case NodeKind::TernaryExpr: return in_children(0, template_argument);
+    default: break;
+    }
+    if (template_argument) return nullptr;
+    switch (n.kind) {
+    case NodeKind::CommaExpr: case NodeKind::SubscriptExpr: case NodeKind::InitList: case NodeKind::ArgList: case NodeKind::PackExpansion:
+    case NodeKind::FoldExpr: case NodeKind::ThrowExpr: case NodeKind::DeleteExpr: case NodeKind::NewExpr: case NodeKind::CaptureList:
+        return in_children(0, false);
+    case NodeKind::CallExpr:   // `__builtin_offsetof(P, x)`: `x` is a member
+        return !n.children.empty() && n.children[0] && n.children[0]->text == "__builtin_offsetof" ? nullptr : in_children(0, false);
+    case NodeKind::ArrayType:   // of `new int[x]`
+    case NodeKind::DesignatedInit: case NodeKind::CastExpr: case NodeKind::NamedCast: return in_children(1, false);
+    case NodeKind::TemplateId: {
+        const Node* const list = ast_helpers::child_at(n, 1);
+        for (std::size_t i = 0; list && i < list->children.size(); ++i)
+            if (const Node* const read = list->children[i] ? read_parameter(*list->children[i], params, true) : nullptr) return read;
+        return nullptr;
+    }
+    case NodeKind::MemberAccess: return !n.children.empty() && n.children[0] ? read_parameter(*n.children[0], params) : nullptr;
+    case NodeKind::LambdaExpr:   // its body has names of its own, and reads others when they are captured only
+        return !n.children.empty() && n.children[0] && n.children[0]->kind == NodeKind::CaptureList ? read_parameter(*n.children[0], params) : nullptr;
+    case NodeKind::Capture: return in_children(n.children.size() > 1 ? 1 : 0, false);
+    default: return nullptr;
+    }
+}
+
+}  // namespace
+
+void validate_default_arguments(const Node& n, Diagnostics& diag) {
+    const auto defaulted = [](const NodePtr& p) { return p && p->kind == NodeKind::ParamDecl && p->children.size() > 2 && p->children[2]; };
+    if (n.kind == NodeKind::ParamList && std::any_of(n.children.begin(), n.children.end(), defaulted)) {
+        std::unordered_set<std::string_view> params;   // up to the current one, whose name is in scope in its default argument
+        for (const auto& p : n.children) {
+            if (!p || p->kind != NodeKind::ParamDecl) continue;
+            if (p->children.size() > 1 && p->children[1] && p->children[1]->kind == NodeKind::NameRef && !p->children[1]->text.empty())
+                params.insert(p->children[1]->text);
+            if (defaulted(p) && !params.empty())
+                if (const Node* const read = read_parameter(*p->children[2], params))
+                    diag.error(Checker::loc_of(*read), "a default argument reads the parameter '" + std::string(read->text) + "'");
+        }
+    }
+    for (const auto& c : n.children)
+        if (c && !c->children.empty()) validate_default_arguments(*c, diag);
 }
 
 void validate_dependent_base_names(SymbolTable& st, Diagnostics& diag, Node& root) {
