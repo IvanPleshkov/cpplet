@@ -1,0 +1,48 @@
+// A specialization of a variable template of class type is an object: `S<less<int>>` has it for its parameter, not a copy
+// of its value, also in an instance and where its arguments have to be computed (#3453).
+template <class T> struct Less { constexpr bool operator()(T a, T b) const { return a < b; } };
+template <class T> inline constexpr Less<T> less{};
+template <auto C> struct S { static constexpr bool ab(int a, int b) { return C(a, b); } };
+template <Less<int> C> int typed() { return C(1, 2); }
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <int N> constexpr int num = N;
+template <const int& R> int ref() { return R; }
+template <const int* P> int ptr() { return *P; }
+struct Lit { int v; };
+template <class T> constexpr Lit lit{sizeof(T)};
+template <Lit L> struct W { static constexpr int v = L.v; };
+template <class T> struct Of : W<lit<T>> {};
+template <class T> int inst() { return W<lit<T>>::v + S<less<T>>::ab(1, 2); }
+template <const Less<int>& R> int cref() { return R(1, 2); }
+struct Ver { int major = 1; int minor = 0; };
+template <int a, int b> inline constexpr Ver obj{a, b};
+template <Ver V> struct Api { static constexpr int id = V.major * 100 + V.minor; static int count; };
+template <Ver V> int Api<V>::count = 0;
+template <int M> using ByMajor = Api<obj<M, 0>>;
+template <Ver V> struct Next : Api<obj<V.major + 1, 0>> {};
+template <Ver V> constexpr int f(Api<V>) { return V.major * 10 + V.minor; }
+template <Ver V> constexpr int g() { if constexpr (V.major > 5) return V.major; else return g<obj<V.major + 1, V.minor>>(); }
+int main() {
+  if (!S<less<int>>::ab(1, 2)) return 50;
+  if (typed<less<int>>() != 1) return 51;
+  if (ref<num<4>>() != 4) return 52;
+  if (ptr<&num<5>>() != 5) return 53;
+  if (W<lit<char>>::v != 1) return 55;
+  if (Of<int>::v != 4) return 56;
+  if (inst<short>() != 3) return 58;
+  if (!same<W<lit<int>>, W<lit<int>>>) return 59;
+  if (!same<S<less<int>>, S<less<int>>>) return 60;
+  if (same<S<less<int>>, S<less<long>>>) return 61;
+  if (ByMajor<1>::id != 100) return 62;
+  if (Next<obj<2, 0>>::id != 300) return 63;
+  if (!same<ByMajor<3>, Api<obj<3, 0>>>) return 64;
+  if (!same<ByMajor<3>, ByMajor<1 + 2>>) return 65;
+  Next<obj<2, 0>>::count = 4;
+  if (Api<obj<3, 0>>::count != 4) return 66;
+  if (ByMajor<3>::count != 4) return 67;
+  if (f(Next<obj<2, 0>>{}) != 30) return 68;
+  if (g<obj<2, 5>>() != 6) return 69;
+  if (cref<less<int>>() != 1) return 71;
+  return 42;
+}

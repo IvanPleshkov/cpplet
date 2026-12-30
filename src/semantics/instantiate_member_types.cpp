@@ -1248,6 +1248,24 @@ void type_member_expressions(NodePtr& slot, const Node& qname, const Declaration
 // `try_reduce_alias_template_id_decided`.
 long g_undecided_alias_picks = 0;
 
+// `A<4>`, `N::A<4>` or a class `A` itself for the name `A`; an alias has a name that is no member of the class.
+// Nobody looked up the `In` of `L<N>::template In<3>`: as the name of a base it can only be the class.
+static bool names_the_class(const Node& type, std::string_view name) {
+    const Node* last = &type;
+    bool qualified = false, with_arguments = false;
+    while ((last->kind == NodeKind::QualifiedName || last->kind == NodeKind::TemplateId) && !last->children.empty()) {
+        const bool id = last->kind == NodeKind::TemplateId;
+        (id ? with_arguments : qualified) = true;
+        const Node* const next = id ? last->children.front().get() : last->children.back().get();
+        if (!next) return false;
+        last = next;
+    }
+    if (last->kind != NodeKind::NameRef || last->text != name) return false;
+    const Declaration* const d = last->resolved_decl;
+    return d ? d->kind == DeclKind::Type && d->ast_node && d->ast_node->kind == NodeKind::ClassDecl
+             : qualified && with_arguments;
+}
+
 // c6f1p — the MEMBER half of `Head::member`: find `leaf` among
 // `body_class`'s member aliases (or on a base, substituted), substitute
 // its target with the head's `mapping`, chase a bare member-alias chain
@@ -1338,12 +1356,23 @@ NodePtr reduce_member_in_class_body(const Node& qname, const Node& leaf,
             for (const auto& b : list->children)
                 if (b && b->kind == NodeKind::BaseSpec) bases.push_back(b.get());
         }
+        const Scope* const own = class_scope_of(*body_decl);
+        const auto* const members = own ? own->find_direct(leaf.text) : nullptr;
+        const bool declares_the_name = members && !members->empty();   // `struct A {};` in a class with a base `A<N>`
         NodePtr found;
         for (const Node* m : bases) {
             if (m->children.empty() || !m->children[0]) continue;
             SubstitutionResult bs =
                 substitute(*m->children[0], mapping, pack_mapping, st.target_info());
             if (!bs.ok || !bs.tree) continue;
+            // `D<4>::B` over `struct D : B<N>` is the injected-class-name of that base ([class.pre]/2): the class `B<4>`.
+            if (!declares_the_name && names_the_class(*bs.tree, leaf.text)) {
+                if (found && !types_equal(*bs.tree, *found)) return nullptr;
+                bs.tree->start_loc = qname.start_loc;
+                bs.tree->end_loc = qname.end_loc;
+                found = std::move(bs.tree);
+                continue;
+            }
             auto qn = std::make_unique<Node>();
             qn->kind = NodeKind::QualifiedName;
             qn->start_loc = qname.start_loc;

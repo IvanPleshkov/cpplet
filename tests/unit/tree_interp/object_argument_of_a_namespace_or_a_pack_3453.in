@@ -1,0 +1,48 @@
+// The same for classes of a namespace, for a pack of objects and for a parameter `auto` (#3453).
+namespace lib {
+enum Kind { small, big = 7 };
+struct Dim { int w; int h = 2; constexpr int area() const { return w * h; } constexpr bool operator==(const Dim&) const = default; };
+template <Dim D> struct Grid { static constexpr int cells = D.area(); static const Dim& dim() { return D; } int at(int i) const { return D.w * i; } };
+template <int N> using Square = Grid<Dim{N, N}>;
+struct Tag { Kind k = small; bool on = false; };
+template <Tag T> constexpr int tag() { return T.k * 10 + T.on; }
+template <Kind K> int by_kind() { return tag<Tag{K}>(); }
+}
+namespace other {
+struct Dim { long v; };
+template <Dim D> struct Line { static constexpr long v = D.v; };
+template <int N> struct Twice : Line<Dim{N * 2}> {};
+}
+template <int A, int B> int mul() { return lib::Grid<lib::Dim{A, B}>::cells; }
+constexpr int sum(const lib::Dim& d) { return d.w + d.h; }
+template <lib::Dim D> int total() { return sum(D) + (D == lib::Dim{1, 2} ? 100 : 0); }
+template <int N> int rec() { if constexpr (N == 0) return total<lib::Dim{0, N}>(); else return total<lib::Dim{N}>() + rec<N - 1>(); }
+template <class G> struct Of;
+template <lib::Dim D> struct Of<lib::Grid<D>> { static constexpr int w = D.w; };
+template <lib::Dim... Ds> constexpr int all() { return (Ds.area() + ... + 0); }
+template <int... Ns> int each() { return (lib::Grid<lib::Dim{Ns, 1}>::cells + ...); }
+struct Ver { int major = 1; int minor = 0; };
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <Ver... Vs> struct List { static constexpr int n = sizeof...(Vs); static constexpr int sum = (Vs.major + ...); };
+template <int... Ns> using Majors = List<Ver{Ns}...>;
+template <auto V> struct Any { static constexpr int id = V.major; };
+template <int N> using AnyOf = Any<Ver{N}>;
+int main() {
+  if (lib::Square<4>::cells != 16) return 50;
+  if (&lib::Square<4>::dim() != &lib::Grid<lib::Dim{4, 4}>::dim()) return 51;
+  if (lib::Square<4>{}.at(3) != 12) return 52;
+  if (lib::by_kind<lib::big>() != 70) return 53;
+  if (other::Twice<4>::v != 8) return 54;
+  if (mul<3, 5>() != 15) return 55;
+  if (rec<2>() != 107) return 56;
+  if (Of<lib::Square<6>>::w != 6) return 57;
+  if (all<lib::Dim{1}, lib::Dim{2, 3}>() != 8) return 58;
+  if (each<1, 2, 3>() != 6) return 59;
+  if (Majors<1, 2>::sum != 3) return 60;
+  if (!same<Majors<1, 2>, List<Ver{1}, Ver{2}>>) return 61;
+  if (AnyOf<4>::id != 4) return 62;
+  if (!same<AnyOf<4>, Any<Ver{4}>>) return 63;
+  if (same<AnyOf<4>, AnyOf<5>>) return 64;
+  return 42;
+}

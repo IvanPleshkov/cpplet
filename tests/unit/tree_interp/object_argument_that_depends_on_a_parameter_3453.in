@@ -1,0 +1,49 @@
+// `Ver{M}` as an argument for a template parameter of class type: its value is known when that of `M` is, and equal
+// objects are one argument ([temp.type]/2, #3453).
+enum class Mode : unsigned char { slow, fast };
+struct Ver { int major = 1; int minor = 0; };
+struct Opt { bool on; Mode mode = Mode::fast; char c = 'x'; unsigned long n = 4; };
+template <Ver V> struct Api { static constexpr int id = V.major * 100 + V.minor; static int count; };
+template <Ver V> int Api<V>::count = 0;
+template <> struct Api<Ver{9}> { static constexpr int id = -9; };
+template <int M> using ByMajor = Api<Ver{M}>;
+template <Ver V> struct Next : Api<Ver{V.major + 1}> {};
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <Ver V> constexpr int f(Api<V>) { return V.major * 10 + V.minor; }
+template <Ver V> constexpr int g() { if constexpr (V.major > 5) return V.major; else return g<Ver{V.major + 1, V.minor}>(); }
+template <Opt O> struct Box { static constexpr int k = (O.on ? 1000 : 0) + int(O.mode) * 100 + (O.c == 'x' ? 10 : 0) + int(O.n); };
+template <bool B, Mode M> using Boxed = Box<Opt{.on = B, .mode = M}>;
+template <class T> using Sized = Box<Opt{.on = true, .n = sizeof(T)}>;
+constexpr Ver three{3};
+template <int M> struct Holder { Api<Ver{.minor = M}> api; int get() { return api.id; } };
+template <class T, Ver V = Ver{sizeof(T)}> struct D { static constexpr int v = V.major; };
+struct Q { Mode m = {}; int b = 2; bool c{}; };
+template <Q q> struct R { static constexpr int v = int(q.m) + q.b * 10 + q.c * 100; };
+template <int N, Mode K> int braces() { return R<Q{{}, N}>::v + R<Q{K, {}, true}>::v; }
+template <int N> using RR = R<Q{Mode{}, N}>;
+int main() {
+  if (ByMajor<1>::id != 100) return 50;
+  if (Next<Ver{2}>::id != 300) return 51;
+  if (!same<ByMajor<3>, Api<Ver{3}>>) return 52;
+  if (!same<ByMajor<3>, ByMajor<1 + 2>>) return 53;
+  Next<Ver{2, 0}>::count = 4;
+  if (Api<three>::count != 4) return 54;
+  if (ByMajor<3>::count != 4) return 55;
+  if (f(Next<Ver{2}>{}) != 30) return 56;
+  if (g<Ver{2, 5}>() != 6) return 57;
+  if (Boxed<true, Mode::slow>::k != 1014) return 58;
+  if (Boxed<false, Mode::fast>::k != 114) return 59;
+  if (Sized<char>::k != 1111) return 60;
+  if (!same<Sized<int>, Box<Opt{true}>>) return 61;
+  if (!same<Boxed<true, Mode::fast>, Box<Opt{true}>>) return 62;
+  if (Holder<7>{}.get() != 107) return 63;
+  if (D<int>::v != 4 || D<char>::v != 1) return 64;
+  if (ByMajor<9>::id != -9) return 65;
+  if (Next<Ver{8}>::id != -9) return 66;
+  if (same<ByMajor<3>, ByMajor<4>>) return 67;
+  if (braces<3, Mode::fast>() != 131) return 68;
+  if (!same<RR<2>, R<Q{}>>) return 69;
+  if (!same<RR<2>, R<Q{Mode::slow, 2, false}>>) return 70;
+  return 42;
+}

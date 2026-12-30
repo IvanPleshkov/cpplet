@@ -1,0 +1,47 @@
+// An object that depends on a parameter: as a default argument, for a member template, in a constraint and in a recursion;
+// with a cast or a call for a member, and for one of two constrained functions (#3453).
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+struct V { int a; int b = 7; friend constexpr bool operator==(V, V) = default; };
+template <V v = V{3}> struct A { static constexpr int s = v.a; static int n; };
+template <V v> int A<v>::n = v.a;
+template <int N, V v = V{N}> struct B : A<v> {};
+template <class T> struct C : A<V{sizeof(T)}> {};
+template <int N, V v = V{N, 1}> int f() { return v.a - v.b; }
+template <class T, T... I> struct S { template <V v> static constexpr int h = v.a; static constexpr int all = (h<V{I, 0}> + ...); };
+template <int N> struct Loop { static int run() { A<V{N}>::n += 1; return Loop<N - 1>::run() + 1; } };
+template <> struct Loop<0> { static int run() { return 0; } };
+template <V v> struct K;
+template <V v> requires (v.a > 3) struct K<v> { static constexpr int s = 1; };
+template <V v> requires (v.a <= 3) struct K<v> { static constexpr int s = v.b; };
+template <int N> using KN = K<V{N}>;
+template <V v> constexpr V twice = V{v.a * 2, v.b};
+template <int N> constexpr int t = twice<V{N}>.a;
+template <V v> struct Z { static constexpr bool z = v == V{0, 7}; };
+template <int N> struct Y : Z<V{N}> { static constexpr V w{N}; static constexpr bool e = w == V{N, 7}; };
+enum class E { x, y, z };
+struct W { E e; int c; };
+template <W w> struct Of { static constexpr int s = int(w.e) * 10 + w.c; };
+constexpr int next(int n) { return n + 1; }
+template <int N> constexpr int equal() { return same<Of<W{E(N % 3)}>, Of<W{E::y}>> + same<Of<W{E::x, next(N)}>, Of<W{E::x, 5}>> * 2; }
+template <V v> requires (v.a % 2 == 1) int parity() { return 1; }
+template <V v> requires (v.a % 2 == 0) int parity() { return 2; }
+template <int N> int parity_of() { return parity<V{N}>(); }
+namespace q { struct U { int a; }; }
+template <q::U u> struct Q { static constexpr int s = u.a; };
+template <class T> struct R { using type = Q<q::U{2}>; using other = Q<q::U{sizeof(T)}>; };
+int length(const char* q) { int n = 0; while (q[n]) ++n; return n; }
+int main() {
+  if (A<>::s != 3 || B<4>::s != 4 || C<int>::s != 4) return 50;
+  if (!same<B<4>::A, A<V{4}>> || !same<C<char>::A, A<V{1}>> || same<C<char>::A, A<>>) return 51;
+  if (f<4>() != 3 || f<4, V{4}>() != -3) return 52;
+  if (S<int, 4, 5>::all != 9) return 53;
+  if (Loop<5>::run() != 5 || A<V{3}>::n != 4 || A<V{5}>::n != 6 || A<V{6}>::n != 6) return 54;
+  if (KN<4>::s != 1 || KN<3>::s != 7) return 55;
+  if (t<4> != 8) return 56;
+  if (!Y<0>::z || Y<1>::z || !Y<3>::e) return 57;
+  if (equal<4>() != 3 || equal<3>() != 0 || equal<1>() != 1) return 58;
+  if (parity_of<3>() != 1 || parity_of<4>() != 2) return 59;
+  if (R<char>::type::s != 2 || !same<R<short>::other, R<int>::type> || length("abc") != 3) return 60;
+  return 42;
+}

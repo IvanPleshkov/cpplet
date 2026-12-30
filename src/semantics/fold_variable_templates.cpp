@@ -1791,6 +1791,8 @@ bool holds_size_not_known_yet(const Node& a, const TargetMaps& maps) {
                        [&](const NodePtr& c) { return c && holds_size_not_known_yet(*c, maps); });
 }
 
+bool names_class(const Node* type);   // below
+
 bool arg_has_pending_fold(const Node& a, const TargetMaps& maps,
                           bool class_member_reads = true) {
     if (a.kind == NodeKind::TemplateId
@@ -1816,7 +1818,8 @@ bool arg_has_pending_fold(const Node& a, const TargetMaps& maps,
         const Declaration& d = *a.resolved_decl;
         if (d.kind == DeclKind::Variable && (d.is_constexpr || const_with_initializer(d)) && d.ast_node
             && d.ast_node->kind == NodeKind::VarDecl && d.ast_node->children.size() >= 3 && d.ast_node->children[2]
-            && holds_call(*d.ast_node->children[2]) && !fold_template_arg(a, *maps.ti)) return true;
+            && holds_call(*d.ast_node->children[2]) && !names_class(d.ast_node->children[0].get())   // an object: its name is the value
+            && !fold_template_arg(a, *maps.ti)) return true;
     }
     // (5) a member of a base class that is an instance to be made: `f` or
     // `D::f` for `struct D : B<int>`. The resolver binds the bare name then.
@@ -7859,7 +7862,7 @@ const Declaration* declare_var_template_object(
         wants |= (mentions_alias_template(*r, *st) && expose_values_behind_aliases(values.children.back(), *st))
             || nested_nttp_arg_wants_evaluation(*r, *maps.ti);
     }
-    if (wants) {
+    if (wants || some_nttp_arg_wants_evaluation(primary_tdecl, requested, *maps.ti)) {
         evaluate_arg_copies(maps, values, params, maps.cur_inline_depth,
                             [](const std::vector<const Node*>&) { return false; });
         if (values.children.size() != requested.size()) return nullptr;
@@ -8921,6 +8924,16 @@ bool may_be_folded(const Node& e) {
     }
 }
 
+// Is `arg`, `less<int>`, an object as the argument of a template parameter of the type `param`: `S<less<int>>`? `param` is
+// null where the template is not known yet, one of several of the name.
+bool takes_the_object(const Node* param, const Node& arg) {
+    const Node* const type = param && param->kind == NodeKind::ReferenceType ? param->children[0].get() : param;
+    if (type && (arg.kind != NodeKind::TemplateId || !nttp_type_is_deduced(*type))) return names_class(type);
+    const Node* const tdecl = pinned_var_template_of(arg);
+    const Node* const vd = tdecl ? var_decl_from_template(*tdecl) : nullptr;
+    return vd && !vd->children.empty() && vd->children[0] && names_class(vd->children[0].get());
+}
+
 // How child `i` of `n` is read. A call takes its arguments as they are until its
 // function is known, and so does an operator and the initialisation of a class object;
 // a reference binds to one. An operand of a built-in operator, a condition and the
@@ -8975,7 +8988,7 @@ Reading reading_of(const Node& n, std::size_t i, Reading outer, const TargetMaps
         const Node* held = ast_helpers::peel_cv(type);
         while (held && held->kind == NodeKind::ArrayType && !held->children.empty() && c->kind == NodeKind::InitList)
             held = ast_helpers::peel_cv(held->children[0].get());
-        return {n.kind == NodeKind::TemplateNonTypeParam ? outer.object : takes_object(type),
+        return {n.kind == NodeKind::TemplateNonTypeParam ? outer.object || takes_the_object(ast_helpers::peel_cv(type), *c) : takes_object(type),
                 held && names_scalar(held)};
     }
     case NodeKind::NewExpr: return {i == 1 && takes_object(type), value_slot_fixes_a_type(n, i)};
@@ -8997,7 +9010,7 @@ Reading reading_of(const Node& n, std::size_t i, Reading outer, const TargetMaps
     case NodeKind::TemplateArgList: {
         // The parameter may be of class type, or `auto`.
         const Node* const param = maps.template_arg_param ? ast_helpers::peel_cv(maps.template_arg_param) : nullptr;
-        return {false, !param || param->kind != NodeKind::BuiltinType || !ast_helpers::is_auto_builtin(*param)};
+        return {takes_the_object(param, *c), !param || param->kind != NodeKind::BuiltinType || !ast_helpers::is_auto_builtin(*param)};
     }
     // #2863: `sizeof(L<int>::n)` is parsed as a type-id that names, once
     // resolved, the static member: an expression whose TYPE is the answer
@@ -10721,12 +10734,15 @@ bool mentions_instance_var_template(const Node& n) {
     return false;
 }
 
-void rewrite_object_var_templates(Node& n, const TargetMaps& maps, Reading outer = {}) {
+// `arg_params`: the parameters of the template whose argument list `n` is.
+void rewrite_object_var_templates(Node& n, const TargetMaps& maps, Reading outer = {}, const Node* arg_params = nullptr) {
     const ReturnScope returns(n, maps);
     for (std::size_t i = 0; i < n.children.size(); ++i) {
         NodePtr& c = n.children[i];
         if (!c) continue;
+        if (arg_params) template_arg_binds(arg_params, i, &maps.template_arg_param);
         const Reading reading = reading_of(n, i, outer, maps);
+        maps.template_arg_param = nullptr;
         // `decltype` observes the declared type, not an object (#2357);
         // a specialisation's own declarator is its pattern.
         if (c->kind == NodeKind::DecltypeExpr) continue;
@@ -10776,7 +10792,8 @@ void rewrite_object_var_templates(Node& n, const TargetMaps& maps, Reading outer
                 }
             }
         }
-        rewrite_object_var_templates(*c, maps, reading);
+        rewrite_object_var_templates(*c, maps, reading,
+                                     n.kind == NodeKind::TemplateId && i == 1 ? template_param_list_of(n) : nullptr);
     }
 }
 

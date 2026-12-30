@@ -1,0 +1,45 @@
+// The name of a base, as a member of the class that derives from it, is the type of the base as an argument (#3453).
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <int v> struct A { static constexpr int s = v; int m = v; };
+template <int N, int M = N> struct B : A<M> {};
+template <int N, class T = A<N>> struct C : T {};
+template <int N> struct D : B<N> {};
+struct P { int p = 5; };
+template <class T> struct Q : P, T {};
+template <class T> struct Count { static int n; int k = ++n; };
+template <class T> int Count<T>::n = 0;
+namespace n { template <class T> struct W { using type = T; }; }
+template <class T> struct F : n::W<T*> {};
+template <class T> struct G { typename T::A a; int f(typename T::A x) { return x.m; } using type = Count<typename T::A>; };
+template <int... I> struct H : A<I>... {};
+struct I : A<9> { using A = int; };
+struct J : I {};
+template <int N> struct L { template <int M> struct In { int q = N * M; }; };
+template <int N> struct K : L<N>::template In<3> {};
+template <int N> struct R : A<N> { static constexpr bool ok = same<typename R::A, A<N>>; typename R::A self() { return *this; } };
+template <class T> int which(T, typename T::A* = nullptr) { return 1; }
+int which(...) { return 2; }
+struct S8 : A<8> {};
+template <class T> struct U : S8 { using X = typename U::A; };
+template <int N> struct M : A<N> { struct A { static constexpr int s = 77; }; };
+template <int N> struct N1 : M<N> {};
+template <int N> struct O : A<N> { enum A { one = 5 }; };
+template <class T> constexpr int num = T::s;
+int main() {
+  if (!same<B<4>::A, A<4>> || !same<C<4>::A, A<4>> || !same<B<4, 5>::A, A<5>>) return 50;
+  if (!same<D<4>::A, A<4>> || !same<D<4>::B, B<4>>) return 51;
+  if (!same<Q<A<3>>::P, P> || !same<Q<A<3>>::A, A<3>>) return 52;
+  Count<B<4>::A> c; Count<A<4>> d; Count<C<4>::A> e; G<B<4>>::type g;
+  if (c.k != 1 || d.k != 2 || e.k != 3 || g.k != 4) return 53;
+  if (!same<F<int>::W, n::W<int*>> || !same<F<int>::W::type, int*>) return 54;
+  if (G<D<6>>().f(A<6>()) != 6 || G<D<6>>().a.m != 6) return 55;
+  if (!same<H<7>::A, A<7>> || !same<I::A, int> || !same<J::A, int>) return 56;
+  if (!same<K<2>::In, L<2>::In<3>>) return 57;
+  if (!R<3>::ok || R<3>().self().m != 3) return 58;
+  if (which(R<3>()) != 1 || which(S8()) != 1 || which(4) != 2) return 59;
+  if (!same<S8::A, A<8>> || !same<U<int>::X, A<8>> || !same<U<char>::A, A<8>>) return 60;
+  if (same<M<4>::A, A<4>> || num<M<4>::A> != 77 || same<O<4>::A, A<4>>) return 61;
+  if (same<N1<4>::A, A<4>> || num<N1<4>::A> != 77) return 62;
+  return 42;
+}

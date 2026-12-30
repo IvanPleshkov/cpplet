@@ -1,0 +1,16 @@
+// `Q()` as a template argument is the type of a function, also where a template of the same name in another namespace takes
+// an object there ([temp.arg.general]/2); as a default argument it is an object.
+struct Q { int a = 4; };
+template <Q N> struct S { static constexpr int v = N.a; };
+template <auto N> struct U { static constexpr int v = N.a; };
+template <Q N = Q()> struct D { static constexpr int v = N.a; };
+template <auto N = Q()> struct E { static constexpr int v = N.a; };
+namespace k {
+template <int N> struct In {};
+template <class T> struct S { static constexpr int v = 1; };
+template <class R, class... A> struct S<R(A...)> { static constexpr int v = 3; };
+template <class T> struct U : S<T> {};
+int f() { return S<Q()>::v * 10 + U<In<3>()>::v; }
+template <int M> int g() { return S<In<M>()>::v * 10 + U<In<M>()>::v + S<Q>::v; }
+}
+int main() { if (k::S<Q()>::v != 3 || k::U<Q()>::v != 3) return 50; if (k::f() != 33 || k::g<2>() != 34) return 51; if (S<Q{}>::v != 4 || U<Q{5}>::v != 5 || D<>::v != 4 || E<>::v != 4) return 52; if (S<Q(6)>::v != 6 || U<Q(7)>::v != 7) return 53; return 42; }
