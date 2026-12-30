@@ -1,0 +1,17 @@
+// A braced number initializes only an enumeration with a fixed underlying type ([dcl.init.list]/3.8, #3182).
+enum E { e0, e1 };
+enum F : int { f0 };
+using X = E;
+template <unsigned char N> struct obj { static constexpr int v = N; };
+struct B { E e{1}; };
+E returned() { return {1}; }
+E made() { return E{1}; }
+int take(E) { return 1; } int two() { return 2; }
+int main() {
+  E a{1};
+  E b = {0};
+  const E c{true};
+  E* p = new E{1};
+  int n = 1; E t{two()}; (void)t;
+  return obj<E{1}>::v + E{n} + X{1} + E{1.0} + E{f0} + take(E{1}) + a + b + c + *p;
+}

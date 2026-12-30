@@ -1276,7 +1276,8 @@ private:
         if (from.function_set)
             return to.kind == Kind::Arithmetic || to.kind == Kind::Enum || to.kind == Kind::Null;
         // `E{1}` of an enumeration with a fixed underlying type ([dcl.init.list]/3.8).
-        if (braced && to.kind == Kind::Enum && f.kind == Kind::Arithmetic) {
+        const bool other = f.kind == Kind::Enum && to.kind == Kind::Enum && !same_named(f, to);
+        if (braced && to.kind == Kind::Enum && (f.kind == Kind::Arithmetic || (other && !scoped(f)))) {
             const Node& declared = *to.named->ast_node;
             return !ast_helpers::enum_decl_parts(declared).base && declared.keyword_id != KeywordId::Class
                 && declared.keyword_id != KeywordId::Struct;

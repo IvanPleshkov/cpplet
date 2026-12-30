@@ -1921,6 +1921,7 @@ int Compiler::run_pipeline(Stage stop) {
         if (!diagnostics_.has_error_at(loc)) diagnostics_.error(loc, refusal.reason);
     }
     STEP("validate_array_initializers", validate_array_initializers(st, diagnostics_, *root));
+    STEP("validate_enumeration_lists", validate_enumeration_lists(st, diagnostics_, *root));
     STEP("validate_member_types", validate_member_types(st, registry, diagnostics_, *root));
     tell_member_alias_cycles();   // those that the search for the class of a member type has met
     STEP("validate_enumerators", semantics::validate_enumerators(*root, registry, target_->info, diagnostics_));

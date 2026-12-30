@@ -527,6 +527,56 @@ void validate_narrowing(SymbolTable& st, Diagnostics& diag, Node& root) {
 }
 
 namespace {
+// The enumeration without a fixed underlying type that `type` names, null for any other type.
+const Declaration* enumeration_without_base(const Node* type, SymbolTable& st, const Scope* scope) {
+    type = type ? ast_helpers::peel_cv(type) : nullptr;
+    if (!type || (type->kind != NodeKind::NameRef && type->kind != NodeKind::QualifiedName) || tree_has_dependent_name_ref(*type)) return nullptr;
+    const Declaration* const d = class_decl_for_type(*type, st, scope, st.instance_registry());
+    const Node* const e = d ? d->ast_node : nullptr;
+    return e && e->kind == NodeKind::EnumDecl && e->keyword_id != KeywordId::Class && e->keyword_id != KeywordId::Struct
+            && !ast_helpers::enum_decl_parts(*e).base ? d : nullptr;
+}
+
+// Is `x` a number, or of another enumeration than `of`?
+bool initializes_no_enumeration(const Node& x, const Declaration& of, SymbolTable& st, const Scope* scope) {
+    const NodePtr type = infer_type(x, st, scope, st.instance_registry());
+    const Node* t = type.get();
+    while (t && t->kind == NodeKind::ReferenceType && !t->children.empty()) t = t->children[0].get();
+    t = t ? ast_helpers::peel_cv(t) : nullptr;
+    if (!t || tree_has_dependent_name_ref(*t)) return false;
+    if (semantics::int_kind_of(*t) || semantics::float_kind_of(*t, st.target_info())) return true;
+    const Declaration* const d = class_decl_for_type(*t, st, scope, st.instance_registry());
+    // (The body of a lambda has a copy: one enumeration, declared at one place.)
+    return d && d->ast_node && d->ast_node->kind == NodeKind::EnumDecl
+        && !(d->name == of.name && d->ast_node->start_loc.line == of.ast_node->start_loc.line
+             && d->ast_node->start_loc.column == of.ast_node->start_loc.column);
+}
+
+void check_enumeration_lists(const Node& n, const Scope* scope, const Node* returned, SymbolTable& st, Diagnostics& diag) {
+    // In an instance of a template these answer a question.
+    if (n.kind == NodeKind::TemplateDecl || n.kind == NodeKind::RequiresExpr || n.kind == NodeKind::DecltypeExpr) return;
+    if (const Scope* const s = st.scope_for(&n)) scope = s;
+    if (n.kind == NodeKind::FuncDef) returned = n.children.empty() ? nullptr : n.children[0].get();
+    if (n.kind == NodeKind::LambdaExpr) returned = nullptr;
+    const auto child = [&](std::size_t i) { return i < n.children.size() ? n.children[i].get() : nullptr; };
+    const Node* type = nullptr;
+    const Node* init = nullptr;
+    switch (n.kind) {
+    case NodeKind::VarDecl: type = child(0); init = child(2); break;
+    case NodeKind::CallExpr: type = child(0); init = child(1); break;
+    case NodeKind::NewExpr: type = child(n.is_pack ? 1 : 0); init = child(n.is_pack ? 2 : 1); break;
+    case NodeKind::ReturnStmt: type = returned; init = child(0); break;
+    default: break;
+    }
+    if (const Node* const x = sole_braced_element(init))
+        if (const Declaration* const e = x->kind == NodeKind::InitList ? nullptr : enumeration_without_base(type, st, scope))
+            if (initializes_no_enumeration(*x, *e, st, scope))
+                diag.error(loc_of(*x), "a braced number does not initialize the enumeration '" + std::string(e->name)
+                                           + "', whose underlying type is not fixed");
+    for (const auto& c : n.children)
+        if (c) check_enumeration_lists(*c, scope, returned, st, diag);
+}
+
 void check_integer_literals(const Node& n, const target::TargetInfo& ti,
                             Diagnostics& diag) {
     if (n.kind == NodeKind::IntegerLit && n.ud_suffix.empty()
@@ -541,6 +591,10 @@ void check_integer_literals(const Node& n, const target::TargetInfo& ti,
     }
 }
 }  // namespace
+
+void validate_enumeration_lists(SymbolTable& st, Diagnostics& diag, const Node& root) {
+    check_enumeration_lists(root, &st.root(), nullptr, st, diag);
+}
 
 void validate_integer_literals(SymbolTable& st, Diagnostics& diag,
                                const Node& root) {

@@ -1,0 +1,14 @@
+<unknown>:6:16: error: a braced number does not initialize the enumeration 'E', whose underlying type is not fixed
+<unknown>:7:24: error: a braced number does not initialize the enumeration 'E', whose underlying type is not fixed
+<unknown>:8:21: error: a braced number does not initialize the enumeration 'E', whose underlying type is not fixed
+<unknown>:11:7: error: a braced number does not initialize the enumeration 'E', whose underlying type is not fixed
+<unknown>:12:10: error: a braced number does not initialize the enumeration 'E', whose underlying type is not fixed
+<unknown>:13:13: error: a braced number does not initialize the enumeration 'E', whose underlying type is not fixed
+<unknown>:14:16: error: a braced number does not initialize the enumeration 'E', whose underlying type is not fixed
+<unknown>:15:18: error: a braced number does not initialize the enumeration 'E', whose underlying type is not fixed
+<unknown>:16:16: error: a braced number does not initialize the enumeration 'E', whose underlying type is not fixed
+<unknown>:16:27: error: a braced number does not initialize the enumeration 'E', whose underlying type is not fixed
+<unknown>:16:34: error: a braced number does not initialize the enumeration 'E', whose underlying type is not fixed
+<unknown>:16:41: error: a braced number does not initialize the enumeration 'E', whose underlying type is not fixed
+<unknown>:16:50: error: a braced number does not initialize the enumeration 'E', whose underlying type is not fixed
+<unknown>:16:63: error: a braced number does not initialize the enumeration 'E', whose underlying type is not fixed

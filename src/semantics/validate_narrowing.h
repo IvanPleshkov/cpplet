@@ -46,6 +46,10 @@ bool list_conversion_provably_narrows(const Node& expression,
 // diagnostic implies a genuinely ill-formed program.
 void validate_narrowing(SymbolTable& st, Diagnostics& diag, Node& root);
 
+// `E{1}`, `E e{1};` for an enumeration whose underlying type is not fixed: a number does not initialize one
+// ([dcl.init.list]/3.8). Asked when the names are pinned; templates are left out.
+void validate_enumeration_lists(SymbolTable& st, Diagnostics& diag, const Node& root);
+
 // [lex.icon]/4 — an integer literal that no type of its candidate list
 // can represent is ill-formed when no extended integer type can (cpplet
 // gives no literal the type `__int128`): `9223372036854775808`, `18446744073709551615` (no

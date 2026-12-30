@@ -1,0 +1,29 @@
+// What a braced list may hold for an enumeration, and what a requirement says of it (#3182).
+enum E { e0, e1 };
+enum F : int { f0 };
+enum class G { g0, g1 };
+struct A { E e; constexpr operator E() const { return e1; } };
+template <class T> concept L = requires { T{1}; };
+template <class T> concept N = requires { new T{1}; };
+template <class T> concept P = requires { T(1); };
+template <class T> concept S = requires { T{e1}; };
+template <class T> concept Z = requires { T{}; };
+template <class T, class = decltype(T{1})> int f(int) { return 1; }
+template <class T> int f(long) { return 2; }
+E returned() { return {e1}; }
+int main() {
+  E a{e1}, b = {e1}, c{}, d(E(1)), e{A{}};
+  if (a != e1 || b != e1 || c != e0 || d != e1 || e != e1 || returned() != e1) return 50;
+  F g{1}, h = F{e1};
+  G i{1}, j{e1};
+  if (g != 1 || h != 1 || i != G::g1 || j != G::g1) return 51;
+  A k{e1};
+  if (k.e != e1) return 52;
+  if (L<E> || !L<F> || !L<G> || !L<int>) return 53;
+  if (N<E> || !N<F>) return 54;
+  if (!P<E> || !P<G>) return 55;
+  if (!S<E> || !S<F> || !S<G>) return 56;
+  if (!Z<E> || !Z<F>) return 57;
+  if (f<E>(0) != 2 || f<F>(0) != 1) return 58;
+  return 42;
+}
