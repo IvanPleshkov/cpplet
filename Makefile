@@ -113,7 +113,7 @@ $(foreach l,$(RT_ALL),$(eval $(call RT_RULES,$(l))))
 # The coverage build (#981) is cleaned too: a stale build-cov/ next to a
 # fresh build/ is exactly the state that makes the coverage map lie about
 # which lines a test executed.
-clean: coverage-clean
+clean: coverage-clean asan-clean
 	rm -rf $(BUILD_DIR) $(TARGET) $(PROBE) $(HARNESS)
 
 # clangd/LSP compilation database. Regenerate after adding/removing a
@@ -190,3 +190,37 @@ $(COV_BUILD_DIR)/%.o: $(SRC_DIR)/%.cpp
 .PHONY: coverage-clean
 coverage-clean:
 	rm -rf $(COV_BUILD_DIR) $(COV_TARGET) $(COV_PROBE)
+
+# ---- the build that watches its own memory (#3549) -------------------------
+# cpplet, its probe and its harness with the address sanitizer, in build-asan/, for tools/memory-check.sh. A build by g++
+# reads a freed block without a sign, because the bytes are still there: 600 unit tests did for months.
+ASAN_BUILD_DIR := build-asan
+ASAN_CXXFLAGS  ?= -std=c++17 -O1 -g1 -fno-omit-frame-pointer -fsanitize=address -fsanitize-recover=address
+ASAN_BINARIES  := cpplet-asan rule-probe-asan cpplet-test-asan
+ASAN_OBJS      := $(patsubst $(SRC_DIR)/%.cpp,$(ASAN_BUILD_DIR)/%.o,$(SRCS))
+ASAN_LIB_OBJS  := $(filter-out $(ASAN_BUILD_DIR)/main.o,$(ASAN_OBJS))
+
+.PHONY: asan asan-clean
+asan: $(ASAN_BINARIES)
+
+cpplet-asan:      $(ASAN_OBJS)
+rule-probe-asan:  $(ASAN_BUILD_DIR)/tools/rule-probe.o $(ASAN_LIB_OBJS)
+cpplet-test-asan: $(ASAN_BUILD_DIR)/tools/cpplet-test.o $(ASAN_LIB_OBJS)
+$(ASAN_BINARIES):
+	@echo "  LINK $@"
+	$(Q)$(CXX) $(LDFLAGS) -fsanitize=address -o $@ $^
+
+$(ASAN_BUILD_DIR)/tools/%.o: tools/%.cpp
+	@mkdir -p $(dir $@)
+	@echo "  CXX  [asan] $<"
+	$(Q)$(CXX) $(CPPFLAGS) $(ASAN_CXXFLAGS) -MMD -MP -c -o $@ $<
+
+$(ASAN_BUILD_DIR)/%.o: $(SRC_DIR)/%.cpp
+	@mkdir -p $(dir $@)
+	@echo "  CXX  [asan] $<"
+	$(Q)$(CXX) $(CPPFLAGS) $(ASAN_CXXFLAGS) -MMD -MP -c -o $@ $<
+
+-include $(ASAN_OBJS:.o=.d) $(ASAN_BUILD_DIR)/tools/rule-probe.d $(ASAN_BUILD_DIR)/tools/cpplet-test.d
+
+asan-clean:
+	rm -rf $(ASAN_BUILD_DIR) $(ASAN_BINARIES)

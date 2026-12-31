@@ -22,6 +22,11 @@ cpplet-test
 /build-cov/
 cpplet-cov
 rule-probe-cov
+# The build under the address sanitizer (tools/memory-check.sh): objects and reports in build-asan/.
+/build-asan/
+cpplet-asan
+rule-probe-asan
+cpplet-test-asan
 /run/
 .DS_Store
 

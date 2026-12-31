@@ -211,6 +211,12 @@ A build with a sanitizer (address, hwaddress, thread, memory) does not contain t
 as before; valgrind's memcheck replaces them; `CPPLET_SYSTEM_HEAP=1` turns them off in any build. Generated
 programs (src/rt/) never have them.
 
+**The memory of the compiler**: `tools/memory-check.sh [-j N] [dir…]` builds cpplet with the address sanitizer (`make asan`,
+in build-asan/, beside the ordinary build) and runs the unit suite with it: a read of a freed node fails there and in no other
+suite, because the bytes of a freed block are still there (#3549: 600 tests did it for months). It must report nothing. Run it
+after a change of who owns a tree or an IR node; the gate and the nightly CI run it. A Declaration or a Scope names a node through
+`NodeLink` (src/parser/node_link.h), never through a `const Node*`: the node then lives as long as the link.
+
 **The differential tester**: `tools/diff-fuzz.py run --tip ./cpplet --base
 OLD/cpplet --minutes 10 -j 6` compares generated programs with g++, clang++ and an
 older cpplet (each binary with the `std/` beside it), reduces what it finds and

@@ -63,6 +63,18 @@ jobs:
           CPPLET_TARGET: aarch64-unknown-linux-gnu
           CPPLET_UNTYPED_STRICT: "1"
 
+  # The unit suite with a cpplet under the address sanitizer (tools/memory-check.sh): it reads no memory that is not its own.
+  # No other job sees that (#3549). Of its own, because the build and the suite take several times as long.
+  memory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unit suite under the address sanitizer
+        run: tools/memory-check.sh -j "$(nproc)"
+        env:
+          CPPLET_UNTYPED_STRICT: "1"
+
   # The unit suite as generated C (docs/design/codegen.md §8) where a push
   # does not go: optimised, through both compilers, and under the sanitizers,
   # which would show undefined behaviour of C that the generator let out. The
