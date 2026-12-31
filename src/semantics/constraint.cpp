@@ -6682,11 +6682,10 @@ ConstraintResult evaluate_constraint(const Node& expr,
     // time takes 2^n steps where each of n functions has two constraints that call the next. The value: did an atom in it
     // wait for the backend?
     static thread_local std::unordered_map<std::string, bool> undecided_within;
-    std::string key;
-    if (atom && question.outer) {
-        key = semantics::key_of_question({expr, mapping, pack_mapping, scope}) + '|'
-            + std::to_string(st.instance_registry() ? st.instance_registry()->entries().size() : 0);
-        if (const auto known = undecided_within.find(key); known != undecided_within.end()) {
+    const std::size_t instances = st.instance_registry() ? st.instance_registry()->entries().size() : 0;
+    const auto key = [&] { return semantics::key_of_question({expr, mapping, pack_mapping, scope}) + '|' + std::to_string(instances); };
+    if (atom && question.outer && !undecided_within.empty()) {
+        if (const auto known = undecided_within.find(key()); known != undecided_within.end()) {
             if (known->second) ++left_to_the_backend;
             return {true, nullptr, true};
         }
@@ -6702,7 +6701,7 @@ ConstraintResult evaluate_constraint(const Node& expr,
         else if (semantics::is_atom_without_value(expr, mapping, pack_mapping, scope)
                  && refused_as_a_requirement(expr, mapping, pack_mapping, st, scope)) return {false, &expr, false, true};
     }
-    if (atom && asked && r.undecided && cuts == g_cut_evaluations) undecided_within.emplace(std::move(key), left != left_to_the_backend);
+    if (atom && asked && r.undecided && cuts == g_cut_evaluations) undecided_within.emplace(key(), left != left_to_the_backend);
     return r;
 }
 

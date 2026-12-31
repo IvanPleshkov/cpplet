@@ -59,6 +59,17 @@ struct NotingNoAtoms {
     NotingNoAtoms(const NotingNoAtoms&) = delete;
     NotingNoAtoms& operator=(const NotingNoAtoms&) = delete;
 };
+// While one lives the condition of an `explicit` or a `noexcept`, `condition`, is asked as a constraint is. Who asks has
+// `condition_with_all_templates` as a second answer, so an atom of it that no constraint asks waits for the backend only
+// without that.
+struct AskingForACondition {
+    explicit AskingForACondition(const Node& condition);
+    ~AskingForACondition();
+    AskingForACondition(const AskingForACondition&) = delete;
+    AskingForACondition& operator=(const AskingForACondition&) = delete;
+private:
+    const Node* outer_;
+};
 // Asks for the function of each atom noted that has none. True when one is new.
 bool request_functions_of_noted_atoms(SymbolTable& st);
 // Runs those that `module` has. True when a value is not what the run has assumed: what was chosen is to be chosen

@@ -3,6 +3,7 @@
 // The other files of the subject: docs/maps/resolve.md.
 
 #include "semantics/instantiate_internal.h"
+#include "semantics/constraint_values.h"
 
 bool asks_a_requirement(const Node& n);
 
@@ -961,6 +962,7 @@ static std::optional<bool> explicit_condition_value(const Node& condition, Symbo
     while ((expression->kind == NodeKind::ParenExpr || expression->kind == NodeKind::ParenGroup)
            && expression->children.size() == 1 && expression->children[0])
         expression = expression->children[0].get();
+    const semantics::AskingForACondition asks(*expression);
     const ConstraintResult value = evaluate_constraint(*expression, {}, {}, st, scope);
     return value.undecided ? condition_with_all_templates(*expression, st, scope) : std::optional<bool>(value.satisfied);
 }

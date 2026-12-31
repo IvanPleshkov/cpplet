@@ -22,6 +22,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace semantics {
@@ -35,6 +36,7 @@ struct NotedAtom {
     std::vector<std::pair<std::string_view, std::vector<NodePtr>>> packs;
     Scope* scope = nullptr;
     bool of_closures = false;
+    bool of_a_constraint = false;              // and not only of a condition (`AskingForACondition`)
     const Node* function_template = nullptr;   // once it is asked for
     bool has_no_function = false;              // it was asked for, and none could be made
 
@@ -71,6 +73,7 @@ UnsettledAtom g_unsettled;
 int g_functions_made = 0;
 bool g_noting = false;
 int g_not_noting = 0;   // `NotingNoAtoms`
+const Node* g_condition = nullptr;   // `AskingForACondition`
 bool g_only_asking = false;   // `request_functions_of_noted_atoms` asks itself
 
 void append_place(const Node& n, std::string& out) {
@@ -292,11 +295,21 @@ const Node* made_function(const NotedAtom& a, SymbolTable& st) {
     return made ? made->ast_node : nullptr;
 }
 
+bool is_part_of(const Node& n, const Node& tree) {
+    return &n == &tree || std::any_of(tree.children.begin(), tree.children.end(),
+                                      [&](const NodePtr& c) { return c && is_part_of(n, *c); });
+}
+
 // Writes down that `atom` was asked in this run.
 void write_down(std::string key, const Node& atom, const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
                 SymbolTable& st, Scope* at, bool of_closures) {
-    if (noted_atoms().count(key)) return;
+    const bool of_a_constraint = !g_condition || !is_part_of(atom, *g_condition);
+    if (const auto known = noted_atoms().find(key); known != noted_atoms().end()) {
+        known->second.of_a_constraint |= of_a_constraint;
+        return;
+    }
     NotedAtom noted;
+    noted.of_a_constraint = of_a_constraint;
     noted.atom = deep_copy(atom);
     for (const auto& [name, arg] : mapping)
         if (arg) noted.mapping.emplace_back(st.intern(name), deep_copy(*arg));
@@ -337,6 +350,7 @@ void forget_noted_atoms(bool note) {
     noted_atoms().clear();
     g_noting = note;
     g_not_noting = 0;
+    g_condition = nullptr;
     g_functions_made = 0;
 }
 void forget_values_of_atoms() {
@@ -346,6 +360,8 @@ void forget_values_of_atoms() {
 
 NotingNoAtoms::NotingNoAtoms() { ++g_not_noting; }
 NotingNoAtoms::~NotingNoAtoms() { --g_not_noting; }
+AskingForACondition::AskingForACondition(const Node& condition) : outer_(std::exchange(g_condition, &condition)) {}
+AskingForACondition::~AskingForACondition() { g_condition = outer_; }
 
 bool has_noted_atoms() {
     return std::any_of(noted_atoms().begin(), noted_atoms().end(),
@@ -403,7 +419,8 @@ bool request_functions_of_noted_atoms(SymbolTable& st) {
             g_only_asking = true;
             const bool to_compute = can_be_computed(noted, st)
                 && (noted.of_closures || has_value
-                    || evaluate_constraint(*noted.atom, noted.single(), noted.several(), st, noted.scope).undecided);
+                    || (evaluate_constraint(*noted.atom, noted.single(), noted.several(), st, noted.scope).undecided
+                        && (noted.of_a_constraint || !condition_with_all_templates(*noted.atom, st, noted.scope))));
             g_only_asking = false;
             if (!to_compute) {
                 if (!has_value) noted_atoms().erase(key);

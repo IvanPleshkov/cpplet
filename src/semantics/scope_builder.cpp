@@ -13,6 +13,7 @@
 #include "semantics/desugar_tuple_like_bindings.h"
 #include "semantics/canonical_name.h"
 #include "semantics/fold_constants.h"
+#include "semantics/lower_lambdas.h"
 #include "semantics/lookup.h"
 #include "semantics/merge_out_of_line_template_members.h"
 #include "semantics/overload.h"
@@ -3507,6 +3508,8 @@ void register_lambda_expr(SymbolTable& st, const Node& le, Scope* parent) {
     if (g_call_rereads && !le.text.empty()) {
         st.note_lambda_site(le.text, parent);
     }
+    if (semantics::is_generic_lambda(le) && classify_lambda_pointer_conversion(le) != LambdaPointerConversion::Unavailable)
+        st.note_generic_closure_as_pointer();
 
     // Captures — name binds in the inner scope; the init expression
     // (when present) is evaluated in `parent`.

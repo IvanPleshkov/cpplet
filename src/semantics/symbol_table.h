@@ -91,6 +91,9 @@ public:
     // (`int f(this X& self)`)? Asked before each call is read for one.
     bool has_explicit_object_functions() const { return has_explicit_object_functions_; }
     void note_explicit_object_function() { has_explicit_object_functions_ = true; }
+    // Is there a generic lambda whose closure converts to a pointer to a function?
+    bool has_generic_closures_as_pointers() const { return has_generic_closures_as_pointers_; }
+    void note_generic_closure_as_pointer() { has_generic_closures_as_pointers_ = true; }
     // The names of static member functions that the program reads through an object without a call
     // (`name_functions_of_objects`, overload.h); hardly ever one.
     std::unordered_set<std::string_view> functions_of_objects;
@@ -601,6 +604,7 @@ public:
 private:
     const target::Target& target_;
     bool has_explicit_object_functions_ = false;
+    bool has_generic_closures_as_pointers_ = false;
     mutable std::shared_ptr<semantics::AstLayoutCache> ast_layout_cache_;
     std::vector<std::unique_ptr<Scope>> scopes_;
     std::vector<std::unique_ptr<Declaration>> decls_;

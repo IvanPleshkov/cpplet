@@ -13,6 +13,7 @@
 #include "semantics/aggregate.h"
 #include "semantics/builtin_kinds.h"
 #include "semantics/constraint.h"
+#include "semantics/constraint_values.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
 #include "semantics/fold_variable_templates.h"
@@ -324,6 +325,7 @@ EvalCtx outside(const EvalCtx& ctx, Scope* written_in = nullptr) {
 // resolution cycle (`constexpr int a = b; constexpr int b = a;`); every
 // other leg passes it through untouched.
 FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx);
+bool concept_arg_is_dependent(const Node& n, const SymbolTable& st);
 
 // The value of `e` where it is an operand that has been evaluated.
 const FoldedValue* known_value(const Node& e, const EvalCtx& ctx) {
@@ -5181,6 +5183,17 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
             with.known = &known;
             return unless_unseen(eval_class_operator(expr, depth, with));
         }
+        // `constexpr K kind = requires { typename V::m; } ? K::a : K::b;`, and the same with a concept-id.
+        case NodeKind::RequiresExpr:
+        case NodeKind::TemplateId: {
+            if (!ctx.symbols || (expr.kind == NodeKind::TemplateId && !is_concept_id_node(expr, ctx.call_scope))
+                || tree_has_dependent_name_ref(expr) || concept_arg_is_dependent(expr, *ctx.symbols)) return {};
+            const semantics::NotingNoAtoms unnoted;   // the constraint that reads the constant is noted
+            const ConstraintResult r = evaluate_constraint(expr, {}, {}, *ctx.symbols,
+                                                           ctx.call_scope ? ctx.call_scope : &ctx.symbols->root());
+            if (r.undecided || r.ill_formed) return {};
+            return {FoldedValue::Bool, 0, r.satisfied};
+        }
         case NodeKind::TernaryExpr: {
             // Only the SELECTED branch is evaluated, per [expr.const].
             // That is load-bearing rather than an optimisation: the
@@ -8849,6 +8862,7 @@ std::optional<bool> evaluate_exception_condition(const Node& condition,
         const NodePtr folded = try_fold_constant(*read, st, scope);
         if (const auto v = folded ? literal_truth(*folded) : std::nullopt) return v;
     }
+    const semantics::AskingForACondition asks(condition);
     const ConstraintResult r = evaluate_constraint(condition, {}, {}, st, scope);
     if (r.undecided) return condition_with_all_templates(condition, st, scope, trait_waits);
     return r.satisfied;

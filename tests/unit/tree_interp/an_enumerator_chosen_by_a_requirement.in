@@ -1,0 +1,45 @@
+// The initializer of a constant of an enumeration type asks a requirement, `requires { typename R::m; } ? K::a : K::b`, as
+// `std::format_kind` does. With an `int` the front end had its value, with an enumeration only the backend had: a
+// constraint that reads it was a guess first and all was compiled again.
+enum class K : unsigned char { no, map, set, list };
+enum Plain { none = 3, some = 5 };
+struct V { int* begin(); };
+struct S { int* begin(); using key_type = int; };
+struct M { int* begin(); using key_type = int; using mapped_type = long; };
+
+template <class R> concept keyed = requires { typename R::key_type; };
+template <class R> concept range = requires(R r) { r.begin(); };
+
+template <class R> constexpr K kind = K::no;
+template <range R> constexpr K kind<R> = !requires { typename R::key_type; } ? K::list
+    : requires { typename R::mapped_type; } ? K::map : K::set;
+template <class R> constexpr Plain plain = keyed<R> ? some : none;
+template <class R> constexpr K refused = requires(R r) { r.end(); } ? K::list : K::no;
+
+template <class R> struct F { static constexpr int v = 1; };
+template <class R> requires (kind<R> != K::no) struct F<R> { static constexpr int v = 2; };
+template <class R> requires (kind<R> == K::map) int which(R) { return 3; }
+template <class R> requires (kind<R> == K::set) int which(R) { return 4; }
+template <class R> requires (kind<R> == K::list) int which(R) { return 5; }
+template <class R> requires (kind<R> == K::no) int which(R) { return 6; }
+template <class R> requires (plain<R> == some) int g(R) { return 2; }
+template <class R> int g(R) { return 1; }
+template <class R> requires (refused<R> != K::no) int h(R) { return 2; }
+template <class R> int h(R) { return 1; }
+
+static_assert(kind<V> == K::list && kind<S> == K::set && kind<M> == K::map && kind<int> == K::no);
+int counts[kind<S> == K::set ? 7 : 8];
+
+int main() {
+    if (F<V>::v != 2 || F<S>::v != 2 || F<M>::v != 2) return 50;
+    if (F<int>::v != 1) return 51;
+    if (which(M{}) != 3) return 52;
+    if (which(S{}) != 4) return 53;
+    if (which(V{}) != 5) return 54;
+    if (which(1) != 6) return 55;
+    if (g(S{}) != 2 || g(V{}) != 1) return 56;
+    if (h(V{}) != 1) return 57;
+    if (sizeof(counts) / sizeof(counts[0]) != 7) return 58;
+    if constexpr (kind<M> != K::map) return 59;
+    return 42;
+}

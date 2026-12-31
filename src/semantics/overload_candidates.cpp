@@ -4005,6 +4005,7 @@ struct NamesInInitializer {
     bool for_constructor(const std::vector<Node*>& clauses, const Node* list, const Node& type, const Scope* scope,
                          bool direct) const {
         const bool waits = std::any_of(clauses.begin(), clauses.end(), [&](const Node* c) { return waits_for_a_target(*c); });
+        if (!waits && !st.has_generic_closures_as_pointers()) return false;
         const Node* const core = list_type_core(&type, st, scope, &registry);
         if (!core || core->kind == NodeKind::ArrayType || core->kind == NodeKind::BuiltinType
             || core->kind == NodeKind::PointerType) return false;
