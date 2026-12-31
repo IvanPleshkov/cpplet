@@ -208,10 +208,11 @@ struct __empty_fn {
 // has; no pointer into a range that ends with the expression.
 template<class I> struct __is_contiguous;  // defined in <iterator>, behind the concept
 template<class T> concept __stays_alive = is_lvalue_reference_v<T> || enable_borrowed_range<remove_cv_t<T>>;
-template<class T> concept __gives_data = requires(T& t) {
-    requires is_pointer_v<decay_t<decltype(t.data())>> && is_object_v<remove_pointer_t<decay_t<decltype(t.data())>>>;
-};
-template<class T> concept __begins_contiguous = requires(T& t) { requires __is_contiguous<decltype(__begin_fn{}(t))>::value; };
+template<class P> concept __pointer_to_object = is_pointer_v<decay_t<P>> && is_object_v<remove_pointer_t<decay_t<P>>>;
+template<class T> concept __gives_data = requires(T& t) { { t.data() } -> __pointer_to_object; };
+template<class I> concept __is_contiguous_iterator = __is_contiguous<I>::value;
+template<class T> concept __begins_contiguous = requires(T& t) { { t.begin() } -> __is_contiguous_iterator; }
+    || (!__cpo_helpers::__member_begin<T&> && requires(T& t) { { __begin_fn{}(t) } -> __is_contiguous_iterator; });
 struct __data_fn {
     template<class T>
         requires __stays_alive<T> && __gives_data<T>

@@ -625,6 +625,15 @@ NodePtr infer_decltype_type(const Node& decltype_expr, SymbolTable& st, const Sc
 namespace deduce_internal {
 namespace {
 
+// Is `a` the specifier `b`, copied to another place?
+bool is_copy_of(const Node& a, const Node& b) {
+    if (a.tu_index != b.tu_index || a.start_loc.line != b.start_loc.line || a.start_loc.column != b.start_loc.column) return false;
+    std::string x, y;
+    append_node_shape(a, x);
+    append_node_shape(b, y);
+    return x == y;
+}
+
 NodePtr decltype_type_now(const Node& decltype_expr, SymbolTable& st, const Scope* scope,
                           const InstanceRegistry* registry) {
     if (decltype_expr.kind != NodeKind::DecltypeExpr) return nullptr;
@@ -877,9 +886,15 @@ NodePtr decltype_type_now(const Node& decltype_expr, SymbolTable& st, const Scop
         NodePtr* core = &ty;
         while (((*core)->kind == NodeKind::QualifiedType || (*core)->kind == NodeKind::ReferenceType)
                && !(*core)->children.empty() && (*core)->children[0]) core = &(*core)->children[0];
-        if ((*core)->kind == NodeKind::DecltypeExpr)
+        if ((*core)->kind == NodeKind::DecltypeExpr) {
+            // `decltype(U<char>().h()) U<char>::h()`: the function has this type.
+            if (is_copy_of(**core, decltype_expr)) {
+                note_cut_evaluation();
+                return nullptr;
+            }
             if (NodePtr denoted = infer_decltype_type(**core, st, scope, registry))
                 *core = std::move(denoted);
+        }
     }
     const Declaration* entity =
         (inner->kind == NodeKind::NameRef || inner->kind == NodeKind::QualifiedName)

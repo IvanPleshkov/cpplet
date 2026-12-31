@@ -1,0 +1,3 @@
+<unknown>:4:20: error: the type in this definition of a member names the member itself: it is not the type of the declaration in the class ([temp.type])
+<unknown>:5:20: error: the type in this definition of a member names the member itself: it is not the type of the declaration in the class ([temp.type])
+<unknown>:6:20: error: the type in this definition of a member names the member itself: it is not the type of the declaration in the class ([temp.type])

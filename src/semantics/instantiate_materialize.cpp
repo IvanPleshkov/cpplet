@@ -23,6 +23,8 @@ void set_instantiation_depth_cap(int cap) {
     g_instantiation_depth_exceeded = false;
 }
 
+int instantiation_depth_cap() { return instantiate_internal::g_instantiation_depth_cap; }
+
 bool instantiation_depth_exceeded() { return g_instantiation_depth_exceeded; }
 
 int enclosing_instance_depth() { return g_enclosing_instance_depth; }

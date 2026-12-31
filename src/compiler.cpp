@@ -940,7 +940,19 @@ int Compiler::run_pipeline(Stage stop) {
         return 1;
     };
     for (;;) {
-        if (const std::optional<int> result = run_once(stop)) return *result;
+        try {
+            if (const std::optional<int> result = run_once(stop)) return *result;
+        } catch (const EndlessConstraint& found) {   // nothing is known about what asked for it
+            DiagnosticLocation loc;
+            loc.line = static_cast<std::uint32_t>(found.at.line);
+            loc.column = static_cast<std::uint32_t>(found.at.column);
+            loc.tu_index = found.tu_index;
+            diagnostics_.error(loc, found.too_deep
+                ? "this requirement asks for others without an end: the constraints are nested too deep"
+                : "the value of this constraint depends on itself ([temp.constr.atomic])");
+            diagnostics_.emit_to(std::cerr);
+            return 1;
+        }
         diagnostics_ = before;
         if (const auto atom = semantics::atom_that_does_not_settle())
             return does_not_settle({0, atom->line, atom->column}, atom->tu_index, "constraint");
@@ -1345,8 +1357,18 @@ std::optional<int> Compiler::run_once(Stage stop) {
     // `template <class T> T C<T>::f() { … }` — fold the out-of-line
     // definition back into the primary template's ClassBody so every
     // later phase sees an ordinary in-class member (see the header).
-    STEP("merge_out_of_line_template_members",
-         semantics::merge_out_of_line_template_members(*root));
+    const auto merge_out_of_line_members = [&] {
+        for (const Node* const definition : semantics::merge_out_of_line_template_members(*root)) {
+            DiagnosticLocation loc;
+            loc.line = static_cast<std::uint32_t>(definition->start_loc.line);
+            loc.column = static_cast<std::uint32_t>(definition->start_loc.column);
+            loc.tu_index = definition->tu_index;
+            if (!diagnostics_.has_error_at(loc))
+                diagnostics_.error(loc, "the type in this definition of a member names the member itself: it is not the type of the"
+                                        " declaration in the class ([temp.type])");
+        }
+    };
+    STEP("merge_out_of_line_template_members", merge_out_of_line_members());
     STEP("validate_requires_placement", validate_requires_placement(*root, diagnostics_));
     STEP("validate_fold_operands", validate_fold_operands(*root, diagnostics_));
     STEP("validate_default_arguments", validate_default_arguments(*root, diagnostics_));
@@ -1362,8 +1384,7 @@ std::optional<int> Compiler::run_once(Stage stop) {
     // #2977 — an out-of-line definition of an ABBREVIATED member
     // (`int X::f(auto k) { … }`) becomes a member template only now, so
     // the merge above (which needs the TemplateDecl) left it unbound.
-    STEP("merge_out_of_line_template_members#abbreviated",
-         semantics::merge_out_of_line_template_members(*root));
+    STEP("merge_out_of_line_template_members#abbreviated", merge_out_of_line_members());
     STEP("fold_noexcept_operator", semantics::fold_noexcept_operator(*root, target_->info));
     STEP("desugar_range_for_loops", desugar_range_for_loops(st, *root));
     // #2300 T7d-1 — P2741: a non-literal static_assert message becomes

@@ -1538,6 +1538,53 @@ bool find_function_typed_member_target(Node& body, const Node& name,
     return true;
 }
 
+// The definitions whose type is not that of the declaration in the class.
+thread_local std::vector<const Node*>* g_contradicting = nullptr;
+
+bool written_alike(const Node& a, const Node& b) {
+    return a.kind == b.kind && a.text == b.text && a.punct_id == b.punct_id && a.keyword_id == b.keyword_id
+        && a.int_value == b.int_value && a.children.size() == b.children.size()
+        && std::equal(a.children.begin(), a.children.end(), b.children.begin(), [](const NodePtr& x, const NodePtr& y) {
+               return x && y ? written_alike(*x, *y) : !x && !y; });
+}
+
+template <class Is> bool any_part(const Node& n, const Is& is) {
+    return is(n) || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && any_part(*c, is); });
+}
+
+// `template <class T> decltype(U<T>::t) U<T>::t = 3;`, where the class says `static T t;`: two types that depend on a
+// template parameter are one where they are written alike ([temp.type]/4). The type of the definition names the member, and the
+// declaration in the class does not.
+bool contradicts_the_declaration(const Node& def, const Node& declared) {
+    const Node *const type = def.children[0].get(), *const name = def.children[1].get();
+    const Node* const own = !declared.children.empty() ? declared.children[0].get() : nullptr;
+    if (!type || !own || !name->children.back()
+        || !any_part(*type, [&](const Node& n) { return n.kind == NodeKind::QualifiedName && written_alike(n, *name); })
+        || any_part(*own, [&](const Node& n) { return n.kind == NodeKind::NameRef && n.text == name->children.back()->text; }))
+        return false;
+    if (g_contradicting) g_contradicting->push_back(&def);
+    return true;
+}
+
+// `template <> decltype(U<int>::t) U<int>::t = 3;`: the type of the declaration in the class, `declared`, takes the place of a
+// `decltype` that names the member `name`, for that one would ask the definition for its type.
+void name_type_of_the_declaration(NodePtr& type, const Node& name, const Node& declared) {
+    if (!type || declared.children.empty() || !declared.children[0]) return;
+    if (type->kind == NodeKind::DecltypeExpr && !type->children.empty() && type->children[0]) {
+        const Node* operand = type->children[0].get();
+        if (operand->kind == NodeKind::CallExpr && !operand->children.empty() && operand->children[0]) operand = operand->children[0].get();
+        // `decltype(U<int>().h())` names the member of an object.
+        const bool of_object = operand->kind == NodeKind::MemberAccess && operand->children.size() == 2 && name.children.size() == 2
+            && operand->children[0] && operand->children[1] && operand->children[0]->kind == NodeKind::CallExpr
+            && !operand->children[0]->children.empty() && operand->children[0]->children[0]
+            && written_alike(*operand->children[0]->children[0], *name.children[0])
+            && written_alike(*operand->children[1], *name.children[1]);
+        if (of_object || written_alike(*operand, name)) type = deep_copy(*declared.children[0]);
+        return;
+    }
+    for (NodePtr& part : type->children) name_type_of_the_declaration(part, name, declared);
+}
+
 // An out-of-line definition of a STATIC DATA MEMBER whose owner is a
 // class template — the primary (`template <class T> int X<T>::n = 1;`),
 // a partial specialisation (`template <class T> int X<T*>::n = 2;`) —
@@ -1625,7 +1672,8 @@ bool try_merge_static_member_def(const std::vector<ChildList*>& scope,
         return false;
     }
     Slot target;
-    if (!find_static_var_target(*owner.body, member->text, true, target)) {
+    if (!find_static_var_target(*owner.body, member->text, true, target)
+        || contradicts_the_declaration(def, *target.node())) {
         return false;
     }
     NodePtr vd = std::move(slot);
@@ -1786,6 +1834,9 @@ bool try_merge_member_def(const std::vector<ChildList*>& scope, NodePtr& src,
         }
         function_typed = true;
     }
+
+    if (head && lay.name_idx == 1 && contradicts_the_declaration(def, *target.node())) return false;
+    if (!head && lay.name_idx == 1) name_type_of_the_declaration(def.children[0], qn, *target.node());
 
     // `C<T>::f` → `f`, then move the whole definition (its `const` /
     // `noexcept` / return type / params / body payload intact) into the
@@ -2750,7 +2801,9 @@ Node* splice_member_variable_template_spec(Node& class_decl, const Node& def,
 
 }  // namespace
 
-void merge_out_of_line_template_members(Node& root) {
+std::vector<const Node*> merge_out_of_line_template_members(Node& root) {
+    std::vector<const Node*> contradicting;
+    g_contradicting = &contradicting;
     nest_specialization_names(root);
     std::set<std::string> spec_leaves;
     collect_specialized_static_leaves(root, spec_leaves);
@@ -2758,6 +2811,8 @@ void merge_out_of_line_template_members(Node& root) {
     NamespaceLists scopes;
     walk(root, root, ns_path, true, spec_leaves, scopes);
     for (const auto& [path, lists] : scopes) inherit_default_arguments(lists);
+    g_contradicting = nullptr;
+    return contradicting;
 }
 
 // See the header.
@@ -2831,6 +2886,7 @@ Node* splice_member_specialization(Node& class_decl, const Node& def,
         }
         NodePtr vd = deep_copy(def);
         vd->children[1] = deep_copy(*vq.children.back());
+        name_type_of_the_declaration(vd->children[0], vq, *vt.node());
         vd->is_out_of_line_static_def = true;
         Node* spliced = vd.get();
         ChildList& vlist = *vt.list;
@@ -2959,6 +3015,7 @@ Node* splice_member_specialization(Node& class_decl, const Node& def,
     // re-materialisation of the instance.
     NodePtr fn = deep_copy(def);
     fn->children[lay.name_idx] = deep_copy(*bare);
+    if (lay.name_idx == 1) name_type_of_the_declaration(fn->children[0], qn, *target.node());
     carry_default_args(*target.node(), *fn);
     // erase + insert, not assign: `ChildList` caches each child's kind.
     Node* spliced = fn.get();

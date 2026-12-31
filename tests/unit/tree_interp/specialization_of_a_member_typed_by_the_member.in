@@ -1,0 +1,40 @@
+// #3494: outside a template `decltype(U<int>::t)` is the type of the declaration in the class, and may be the one of the
+// definition: of a member of an explicit specialization, and of the explicit specialization of a member. The compiler ended
+// with signal 11, for the definition was asked for its own type.
+template <class T> struct U {
+    static T a;
+    static T f();
+    static const T& r();
+    static T f(int);
+    T m();
+};
+template <class T> T U<T>::a = 10;
+template <class T> T U<T>::f() { return 30; }
+template <class T> const T& U<T>::r() { return a; }
+template <class T> T U<T>::f(int v) { return v; }
+template <class T> T U<T>::m() { return 1; }
+
+template <> decltype(U<long>::a) U<long>::a = 11;
+template <> decltype(U<long>::f()) U<long>::f() { return 31; }
+template <> decltype(U<long>::r()) U<long>::r() { static const long own = 12; return own; }
+template <> decltype(U<long>::f(1)) U<long>::f(int v) { return v + 1; }
+
+template <> struct U<char> {
+    static int t;
+    static int g();
+    int h();
+};
+decltype(U<char>::t) U<char>::t = 5;
+decltype(U<char>::g()) U<char>::g() { return 7; }
+decltype(U<char>().h()) U<char>::h() { return 8; }
+
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+int main() {
+    if (U<int>::a != 10 || U<int>::f() != 30 || U<int>::r() != 10 || U<int>::f(2) != 2 || U<int>().m() != 1) return 50;
+    if (U<long>::a != 11 || U<long>::f() != 31 || U<long>::r() != 12 || U<long>::f(2) != 3) return 51;
+    if (U<char>::t != 5 || U<char>::g() != 7 || U<char>().h() != 8) return 52;
+    if (!same<decltype(U<long>::a), long> || !same<decltype(U<long>::f()), long> || !same<decltype(U<long>::r()), const long&>) return 53;
+    if (!same<decltype(U<char>::t), int> || !same<decltype(U<char>::g()), int> || !same<decltype(U<char>().h()), int>) return 54;
+    return 42;
+}

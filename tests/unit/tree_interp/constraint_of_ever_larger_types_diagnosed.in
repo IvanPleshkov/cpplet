@@ -1,0 +1,5 @@
+// #3494: `C<T>` asks for `g(Id<T>)`, whose clause asks for `C<Id<T>>`, and so on without an end.
+template <class T> struct Id { T t; };
+template <class T> concept C = requires { g(Id<T>{}); };
+template <class T> requires C<T> int g(T) { return 1; }
+int main() { return g(1); }

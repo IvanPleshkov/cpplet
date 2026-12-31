@@ -173,6 +173,13 @@ void append_exact(const Node& n, std::string& out);
 void note_cut_evaluation();
 // Where the atom stands that was asked first, asked itself and so has no value, since the last call.
 std::optional<SourceLocation> take_atom_asking_itself();
+// Thrown for a requirement that needs its own value, or that asks for another and that for one more without an end: an error
+// of the program that ends the compilation, for nothing that has asked is known.
+struct EndlessConstraint {
+    SourceLocation at;
+    std::uint32_t tu_index = 0;
+    bool too_deep = false;
+};
 long cut_evaluation_count();
 
 // Would `requires { atom; }` be false for these arguments?

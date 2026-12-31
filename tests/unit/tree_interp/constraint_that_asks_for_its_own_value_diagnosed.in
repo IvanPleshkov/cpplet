@@ -1,0 +1,7 @@
+// #3494: the clause of the operator asks for `s << t`, and for that it is a candidate with the same arguments: its value
+// depends on itself ([temp.constr.atomic]/3). The compiler asked again until its stack was used up.
+template <class C> struct Os { Os& operator<<(int); };
+using O = Os<char>;
+template <class S, class T> requires requires(S& s, const T& t) { s << t; } S&& operator<<(S&&, const T&);
+template <class T> concept P = requires(O& o, const T& t) { o << t; };
+int main() { return P<int> ? 42 : 1; }

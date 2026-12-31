@@ -828,6 +828,7 @@ bool constraint_reaches_decltype(const Node& constraint);
 // depth 1 forever. `set_instantiation_depth_cap` is set once per run
 // from the flag (compiler.cpp run_pipeline).
 void set_instantiation_depth_cap(int cap);
+int instantiation_depth_cap();
 // True once a request raised from an instance BODY (under an
 // `EnclosingInstanceDepth`) was refused for depth in this run; the
 // resolve fixpoints stop on it (that chain can only re-request the same

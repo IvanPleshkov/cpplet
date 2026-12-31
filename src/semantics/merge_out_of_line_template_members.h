@@ -47,7 +47,9 @@ namespace semantics {
 // same owner walk and replaces the in-class declaration, stamped
 // `is_out_of_line_static_def` (parser/ast.h) — only when the owner is the
 // class template itself, never a class nested in it (`O<T>::J::n`).
-void merge_out_of_line_template_members(Node& root);
+//
+// The result: the definitions that stay where they are because their type is not that of the declaration in the class.
+std::vector<const Node*> merge_out_of_line_template_members(Node& root);
 
 // An explicit specialization of ONE member of a class template, with no
 // explicit specialization of the class itself (#556):

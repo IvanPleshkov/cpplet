@@ -2591,7 +2591,8 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
     const semantics::RequirementParameters requirement(node);
     Scope* here = current;
     if (Scope* s = st.scope_for(&node)) here = s;
-    if (NodePtr type = decltype_of_this(node, here)) node = std::move(*type);
+    if (node.kind == NodeKind::DecltypeExpr)
+        if (NodePtr type = decltype_of_this(node, here)) node = std::move(*type);
     // (An instance has a copy of what is written in the template: it is written in the instance.)
     if (node.kind == NodeKind::DecltypeExpr
         && (!node.decltype_definition_scope

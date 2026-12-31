@@ -34,6 +34,7 @@
 #include <cstdlib>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -191,22 +192,17 @@ bool nodes_equivalent(const Node& a, const Node& b) {
 // An atom written in two requires-clauses is two expressions
 // ([temp.constr.atomic]/2): `requires (sizeof(T) > 2)` and `requires
 // (sizeof(T) > 2) && D<T>` are not ordered.
+//
+// The clauses that `&&` and `||` make of an atom share its tree: nobody writes to it.
 struct Atom {
     const Node* source = nullptr;
-    NodePtr tree;
+    std::shared_ptr<const Node> tree;
 };
 
 bool atoms_equivalent(const Atom& a, const Atom& b) {
     if (a.source != b.source) return false;
-    if (!a.tree || !b.tree) return a.tree == b.tree;
-    return nodes_equivalent(*a.tree, *b.tree);
-}
-
-Atom copy_atom(const Atom& a) {
-    Atom out;
-    out.source = a.source;
-    out.tree = a.tree ? deep_copy(*a.tree) : nullptr;
-    return out;
+    if (a.tree == b.tree) return true;
+    return a.tree && b.tree && nodes_equivalent(*a.tree, *b.tree);
 }
 
 // Normal-form representation. For DNF, the outer vector is a
@@ -748,8 +744,8 @@ NormalForm combine(NormalForm lhs, NormalForm rhs, bool distribute) {
         for (const Clause& cr : rhs.clauses) {
             Clause merged;
             merged.reserve(cl.size() + cr.size());
-            for (const Atom& a : cl) merged.push_back(copy_atom(a));
-            for (const Atom& a : cr) merged.push_back(copy_atom(a));
+            for (const Atom& a : cl) merged.push_back(a);
+            for (const Atom& a : cr) merged.push_back(a);
             out.clauses.push_back(std::move(merged));
         }
     }
@@ -1082,6 +1078,24 @@ std::size_t requirement_extent(const Node& body, std::size_t i) {
     return 1;
 }
 
+// A requirement is asked within `deep` others of its kind. The stack of the compiler has room for so many: each one is an
+// overload resolution with all that it asks, of types that may grow from one to the next.
+static void refuse_too_deep(int deep, const Node& at) {
+    if (deep >= std::min(instantiation_depth_cap(), 200)) throw EndlessConstraint{at.start_loc, at.tu_index, true};
+}
+
+// Has its value back at the end of the block, by an exception too.
+template <class T> class Restored {
+public:
+    explicit Restored(T& value) : value_(value), kept_(value) {}
+    ~Restored() { value_ = kept_; }
+    Restored(const Restored&) = delete;
+    Restored& operator=(const Restored&) = delete;
+private:
+    T& value_;
+    T kept_;
+};
+
 namespace {
 
 // An answer that is not final. Within one question (deduce.h, `DecltypeAnswersKept`) it is the same
@@ -1091,10 +1105,15 @@ struct OpenAnswer {
     bool undecided = false;
     bool waits = false, guesses = false, nameless = false;   // counted again for whoever asks
 };
+struct OpenAssociated {
+    ConstraintResult result;
+    bool waits = false, guesses = false, nameless = false;
+};
 struct OpenAnswers {
     unsigned long question = 0;
     std::size_t instances = 0;
     std::unordered_map<std::string, OpenAnswer> known;
+    std::unordered_map<std::string, OpenAssociated> associated;   // `evaluate_associated_constraints`
 };
 
 struct SatisfactionCache {
@@ -1122,8 +1141,22 @@ SatisfactionCache& satisfaction_cache(const SymbolTable& st) {
     return cache;
 }
 
-// Is `n` a type whose names are all bound to their declarations?
-bool every_name_is_bound(const Node& n) {
+// The answers of the question that is open now; those of another one, or from before the last instance, are gone.
+OpenAnswers& open_answers(SymbolTable& st) {
+    OpenAnswers& open = satisfaction_cache(st).open;
+    const std::size_t instances = st.instance_registry() ? st.instance_registry()->entries().size() : 0;
+    if (open.question != DecltypeAnswersKept::question() || open.instances != instances) {
+        open.known.clear();
+        open.associated.clear();
+        open.question = DecltypeAnswersKept::question();
+        open.instances = instances;
+    }
+    return open;
+}
+
+// Is `n` a type whose names are all bound to their declarations? `expression`: a `decltype` in it calls or has an
+// operator, whose functions are looked up in the namespace that asks.
+bool every_name_is_bound(const Node& n, bool& expression) {
     switch (n.kind) {
         case NodeKind::NameRef:
         case NodeKind::BuiltinType:
@@ -1136,6 +1169,13 @@ bool every_name_is_bound(const Node& n) {
         case NodeKind::QualifiedName:
         case NodeKind::IntegerLit:
         case NodeKind::BoolLit:
+        case NodeKind::DecltypeExpr:
+        case NodeKind::ArgList:
+            break;
+        case NodeKind::UnaryOp:
+        case NodeKind::CallExpr:
+            if (n.kind == NodeKind::CallExpr && (n.children.empty() || !n.children[0] || n.children[0]->kind == NodeKind::NameRef)) return false;
+            expression = true;
             break;
         default:
             return false;
@@ -1143,7 +1183,7 @@ bool every_name_is_bound(const Node& n) {
     if (n.kind == NodeKind::QualifiedName && n.resolved_decl) return true;
     if (n.kind == NodeKind::NameRef && !n.resolved_decl) return false;
     return std::all_of(n.children.begin(), n.children.end(),
-                       [](const NodePtr& c) { return !c || every_name_is_bound(*c); });
+                       [&](const NodePtr& c) { return !c || every_name_is_bound(*c, expression); });
 }
 
 std::string address(const void* p) { return std::to_string(reinterpret_cast<std::uintptr_t>(p)); }
@@ -1155,10 +1195,10 @@ std::string satisfaction_key(std::string constraint, const SubstitutionMap& mapp
     std::vector<std::string> parts;
     // Satisfaction does not depend on the place that asks; a name still to
     // be looked up does.
-    bool closed = true;
+    bool closed = true, expression = false;
     const auto add = [&](std::string_view name, const Node* arg) {
         if (!arg || tree_has_dependent_name_ref(*arg)) return false;
-        closed = closed && every_name_is_bound(*arg);
+        closed = closed && every_name_is_bound(*arg, expression);
         std::string part(name);
         part += '=';
         append_node_shape(*arg, part);
@@ -1176,7 +1216,9 @@ std::string satisfaction_key(std::string constraint, const SubstitutionMap& mapp
         }
     }
     std::sort(parts.begin(), parts.end());
-    std::string key = std::move(constraint) + '|' + address(closed ? nullptr : scope);
+    const Scope* place = closed && !expression ? nullptr : scope;
+    while (closed && place && place->kind != ScopeKind::Namespace && place->kind != ScopeKind::Class) place = place->parent;
+    std::string key = std::move(constraint) + '|' + address(place);
     for (const std::string& part : parts) key += '|' + part;
     return key;
 }
@@ -1219,17 +1261,7 @@ ConstraintResult kept_satisfaction(const std::string& key, const Node& atom, con
     if (const auto hit = known.find(key); hit != known.end())
         return {hit->second, hit->second ? nullptr : &atom, false};
     const DecltypeAnswersKept one_question;
-    const auto open_answers = [&]() -> OpenAnswers& {
-        OpenAnswers& open = satisfaction_cache(st).open;
-        const std::size_t instances = st.instance_registry() ? st.instance_registry()->entries().size() : 0;
-        if (open.question != DecltypeAnswersKept::question() || open.instances != instances) {
-            open.known.clear();
-            open.question = DecltypeAnswersKept::question();
-            open.instances = instances;
-        }
-        return open;
-    };
-    if (const auto hit = open_answers().known.find(key); hit != open_answers().known.end()) {
+    if (const auto hit = open_answers(st).known.find(key); hit != open_answers(st).known.end()) {
         const OpenAnswer& a = hit->second;
         if (a.waits) note_class_request_waited_for();
         if (a.guesses) note_undecided_alias_pick();
@@ -1253,7 +1285,7 @@ ConstraintResult kept_satisfaction(const std::string& key, const Node& atom, con
         && nameless == nameless_requests())
         satisfaction_cache(st).satisfied.emplace(key, result.satisfied);
     else if (cuts == g_cut_evaluations)
-        open_answers().known.emplace(key, OpenAnswer{result.satisfied, result.undecided,
+        open_answers(st).known.emplace(key, OpenAnswer{result.satisfied, result.undecided,
                                                      waits != class_requests_waited_for(),
                                                      undecided != undecided_alias_pick_count(),
                                                      nameless != nameless_requests()});
@@ -1342,19 +1374,14 @@ ConstraintResult eval_concept_id(const Node& tid,
     }
     return kept_satisfaction(satisfaction_key(address(cd), inner_mapping, inner_packs, scope), tid, inner_mapping, inner_packs, st, scope,
                              [&]() -> ConstraintResult {
-        // A concept whose satisfaction depends on itself has no value.
         static thread_local int depth = 0;
-        if (depth >= 200) {
-            note_cut_evaluation();
-            return {true, nullptr, true};
-        }
+        refuse_too_deep(depth, tid);
+        const Restored<int> around(depth);
+        ++depth;
         const Scope* const written = tid.requires_definition_scope;
         const SubstitutionContext written_in(written && !scope_of_a_concept(written)
             ? scope_in_instance(written, scope) : nullptr);
-        ++depth;
-        const ConstraintResult result = evaluate_constraint(*ce, inner_mapping, inner_packs, st, scope);
-        --depth;
-        return result;
+        return evaluate_constraint(*ce, inner_mapping, inner_packs, st, scope);
     });
 }
 
@@ -6124,8 +6151,8 @@ private:
 
 // Every candidate of a call asks, and the operators of the library have the same candidates each time: an answer is kept
 // for the same constraints, the same arguments and the same place. It is stale when an instance is added, and gone with
-// the pass (`clear_satisfaction_cache`): within a pass nobody rewrites a constraint. What is undecided, waits for a class
-// or was cut short is not kept.
+// the pass (`clear_satisfaction_cache`): within a pass nobody rewrites a constraint. What is undecided or waits for a class
+// is kept for the question that is open (`OpenAnswers`); what was cut short is not.
 ConstraintResult evaluate_associated_constraints(
         const AssociatedConstraints& c, const SubstitutionMap& mapping,
         const SubstitutionPackMap& pack_mapping, SymbolTable& st,
@@ -6162,11 +6189,23 @@ ConstraintResult evaluate_associated_constraints(
         }
         return answer;
     }
+    const DecltypeAnswersKept one_question;
+    if (const auto hit = open_answers(st).associated.find(key); hit != open_answers(st).associated.end()) {
+        const OpenAssociated& a = hit->second;
+        if (a.waits) note_class_request_waited_for();
+        if (a.guesses) note_undecided_alias_pick();
+        if (a.nameless) note_nameless_request();
+        return a.result;
+    }
     const ConstraintResult result = judge();
     // The judgement itself can make the class whose member an argument names, after the tests have read the name.
     if (!result.satisfied && before != instances() && NamedArguments(mapping, st, scope).changed())
         return evaluate_associated_constraints(c, mapping, pack_mapping, st, scope);
     if (final_answer(result)) satisfaction_cache(st).associated[key] = {result, before};
+    else if (cuts == g_cut_evaluations && before == instances())
+        open_answers(st).associated.emplace(key, OpenAssociated{result, waits != class_requests_waited_for(),
+                                                                guesses != undecided_alias_pick_count(),
+                                                                nameless != nameless_requests()});
     return result;
 }
 
@@ -6665,14 +6704,20 @@ ConstraintResult evaluate_constraint(const Node& expr,
         const SubstitutionPackMap& packs;
         const Scope* scope;
         const Asked* outer;
+        int within_atoms, within_requires;
     };
     static thread_local const Asked* asked = nullptr;
-    const Asked question{expr, mapping, pack_mapping, scope, asked};
-    if (atom)
+    const bool in_requires = asked && asked->atom.kind == NodeKind::RequiresExpr;
+    const Asked question{expr, mapping, pack_mapping, scope, asked, asked ? asked->within_atoms + !in_requires : 0,
+                         asked ? asked->within_requires + in_requires : 0};
+    const bool asks = atom || expr.kind == NodeKind::RequiresExpr;
+    if (asks)
         for (const Asked* a = asked; a; a = a->outer)
             if (a->atom.kind == expr.kind && a->atom.start_loc.line == expr.start_loc.line
                 && a->atom.start_loc.column == expr.start_loc.column
                 && semantics::is_one_question({a->atom, a->mapping, a->packs, a->scope}, {expr, mapping, pack_mapping, scope})) {
+                // `s << t` in the clause of an `operator<<` that takes these operands. No answer comes from anywhere else.
+                if (!atom) throw EndlessConstraint{expr.start_loc, expr.tu_index};
                 note_cut_evaluation();
                 while (a->outer) a = a->outer;
                 atom_asking_itself = a->atom.start_loc;
@@ -6684,24 +6729,28 @@ ConstraintResult evaluate_constraint(const Node& expr,
     static thread_local std::unordered_map<std::string, bool> undecided_within;
     const std::size_t instances = st.instance_registry() ? st.instance_registry()->entries().size() : 0;
     const auto key = [&] { return semantics::key_of_question({expr, mapping, pack_mapping, scope}) + '|' + std::to_string(instances); };
-    if (atom && question.outer && !undecided_within.empty()) {
+    if (atom && question.within_atoms && !undecided_within.empty()) {
         if (const auto known = undecided_within.find(key()); known != undecided_within.end()) {
             if (known->second) ++left_to_the_backend;
             return {true, nullptr, true};
         }
     }
-    if (atom) asked = &question;
     const long left = left_to_the_backend, cuts = g_cut_evaluations;
-    const ConstraintResult r = evaluate_here(expr, mapping, pack_mapping, st, scope);
-    asked = question.outer;
-    if (!asked) undecided_within.clear();
+    const ConstraintResult r = [&] {
+        if (!asks) return evaluate_here(expr, mapping, pack_mapping, st, scope);
+        refuse_too_deep(atom ? question.within_atoms : question.within_requires, expr);
+        const Restored<const Asked*> outer(asked);
+        asked = &question;
+        return evaluate_here(expr, mapping, pack_mapping, st, scope);
+    }();
+    if (!question.within_atoms) undecided_within.clear();
     if (atom && r.undecided && left == left_to_the_backend) {
         if (semantics::note_atom(expr, mapping, pack_mapping, st, scope)) ++left_to_the_backend;
         // What is no valid expression with these arguments is not satisfied ([temp.constr.atomic]/3).
         else if (semantics::is_atom_without_value(expr, mapping, pack_mapping, scope)
                  && refused_as_a_requirement(expr, mapping, pack_mapping, st, scope)) return {false, &expr, false, true};
     }
-    if (atom && asked && r.undecided && cuts == g_cut_evaluations) undecided_within.emplace(key(), left != left_to_the_backend);
+    if (atom && question.within_atoms && r.undecided && cuts == g_cut_evaluations) undecided_within.emplace(key(), left != left_to_the_backend);
     return r;
 }
 

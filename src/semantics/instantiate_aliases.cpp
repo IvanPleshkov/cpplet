@@ -2439,6 +2439,24 @@ NodePtr try_reduce_decltype_arg(const Node& a, SymbolTable& st,
             return deep_copy(*known->second.type);
         }
     }
+    // `decltype(U<char>().h()) U<char>::h()` asks the function for its type, and that is this `decltype`.
+    struct Reduced {
+        const std::string& key;
+        const Reduced* outer;
+    };
+    static thread_local const Reduced* being_reduced = nullptr;
+    for (const Reduced* r = being_reduced; r && !key.empty(); r = r->outer)
+        if (r->key == key) {
+            note_cut_evaluation();
+            return nullptr;
+        }
+    const Reduced now{key, being_reduced};
+    struct Around {
+        const Reduced*& top;
+        const Reduced* outer;
+        ~Around() { top = outer; }
+    } around{being_reduced, being_reduced};
+    being_reduced = &now;
     const long cuts = cut_evaluation_count(), waits = class_requests_waited_for();
     const long guesses = undecided_alias_pick_count();
     NodePtr type = decltype_arg_now(a, st, scope);

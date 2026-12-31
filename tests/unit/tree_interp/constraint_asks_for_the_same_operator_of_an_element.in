@@ -1,0 +1,21 @@
+// #3494: a requirement that asks for the operator that it constrains has a value where each question has other arguments,
+// one level after the other, 100 of them here.
+struct S { int n = 0; S& operator<<(int) { ++n; return *this; } };
+struct Point { int x, y; };
+S& operator<<(S& s, const Point& p) { return s << p.x << p.y; }
+template <class T> struct Box { T t; };
+template <class T> requires requires(S& s, const T& t) { s << t; } S& operator<<(S& s, const Box<T>& b) { return s << b.t; }
+template <class T> concept printed = requires(S& s, const T& t) { s << t; };
+struct None {};
+template <int N> struct I {};
+template <int N> concept counted = N == 0 || requires { h(I<N - 1>{}); };
+template <int N> requires counted<N> int h(I<N>) { return N; }
+int main() {
+    if (!printed<int> || !printed<Point> || !printed<Box<int>> || !printed<Box<Box<Point>>>) return 50;
+    if (printed<None> || printed<Box<None>> || printed<Box<Box<None>>>) return 51;
+    S s;
+    s << Box<Box<Point>>{{{1, 2}}} << Box<int>{3};
+    if (s.n != 3) return 52;
+    if (h(I<100>{}) != 100) return 53;
+    return 42;
+}

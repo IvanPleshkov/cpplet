@@ -1,0 +1,7 @@
+// #3494: two types that depend on a template parameter are one where they are written alike ([temp.type]/4), and the class
+// says `T`. The type of each definition asked the member for its type, and that is the definition again.
+template <class T> struct U { static T t; static const T c; static T f(); };
+template <class T> decltype(U<T>::t) U<T>::t = 3;
+template <class T> const decltype(U<T>::c) U<T>::c = 3;
+template <class T> decltype(U<T>::f()) U<T>::f() { return 3; }
+int main() { return U<int>::t + U<int>::c + U<int>::f(); }
