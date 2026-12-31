@@ -1,0 +1,5 @@
+// The address of a variable that nothing defines, in an initializer that is no constant expression (#2878).
+extern int g;
+struct Q { int* a; int b; };
+Q q{&g, 4};
+int main() { return *q.a == 0 ? 42 : 50; }

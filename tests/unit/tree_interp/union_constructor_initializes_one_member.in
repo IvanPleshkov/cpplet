@@ -1,0 +1,36 @@
+// A default member initializer of a union is used when the constructor names no member of it ([class.base.init]/9).
+// It ran for every constructor, and `calls` was 1 after `U u(3);`.
+int calls = 0;
+int f() { ++calls; return 5; }
+union U { int a; int b = f(); U(int q) : a(q) {} U() {} U(long) : b(9) {} U(char) : U() {} };
+union V { int a; int b = f(); };
+struct Holds { U u; int z = 1; Holds() : u(4) {} Holds(int) {} };
+struct Tag { int kind; union { int i; long l = f(); }; Tag(int k) : kind(k), i(k) {} Tag() : kind(0) {} };
+int main() {
+    U u(3);
+    if (calls != 0 || u.a != 3) return 50;
+    U w;
+    if (calls != 1 || w.b != 5) return 51;
+    U l(1L);
+    if (calls != 1 || l.b != 9) return 52;
+    U d('a');
+    if (calls != 2 || d.b != 5) return 53;
+    V v{7};
+    if (calls != 2 || v.a != 7) return 54;
+    V z{};
+    if (calls != 3 || z.b != 5) return 55;
+    Holds h;
+    if (calls != 3 || h.u.a != 4) return 56;
+    Holds k(1);
+    if (calls != 4 || k.u.b != 5) return 57;
+    Tag t(6);
+    if (calls != 4 || t.i != 6) return 58;
+    Tag e;
+    if (calls != 5 || e.l != 5) return 59;
+    U* p = new U(8);
+    U q[2] = {U(1), U(2)};
+    U copy = q[1];
+    if (calls != 5 || p->a != 8 || copy.a != 2) return 60;
+    delete p;
+    return 42;
+}

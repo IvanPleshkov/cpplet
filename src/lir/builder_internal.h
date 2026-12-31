@@ -231,7 +231,7 @@ public:
     std::optional<Wide> constant(const IrNode& n, TypePtr t, std::string* failure = nullptr);
     // Writes the constant initialiser `n` into `d`; false (`d` unchanged)
     // when it is none.
-    bool constant_data(const IrNode& n, TypePtr t, std::uint32_t d);
+    bool constant_data(const IrNode& n, TypePtr t, std::uint32_t d, bool required);
     // `required`: a `constexpr` or `constinit` variable. Its arithmetic
     // initialiser is evaluated whatever it contains, and `failure` says why
     // it is no constant expression.
@@ -315,6 +315,7 @@ private:
     std::unordered_map<const ir::Variable*, std::uint32_t> statics_;
     std::unordered_map<const void*, std::uint32_t> guards_;
     std::unordered_map<const ir::GlobalVar*, std::string> coded_;   // thread_local ones
+    bool required_constant_ = false;   // of the object that `constant_data` fills
     std::unordered_set<const ir::Variable*> exit_guards_;
     std::unordered_map<const ir::Function*, std::uint32_t> plain_;
     std::unordered_map<const void*, std::uint32_t> exits_;

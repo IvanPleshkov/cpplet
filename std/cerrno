@@ -4,7 +4,7 @@
 // https://en.cppreference.com/w/cpp/error/errno
 // https://en.cppreference.com/w/cpp/error/errno_macros
 
-extern int errno;
+inline thread_local int errno;
 #define errno errno
 
 // The numbers of Linux, one table for all three targets (asm-generic/errno.h):

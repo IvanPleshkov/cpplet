@@ -1,0 +1,13 @@
+// `return;` where nothing is returned, or where the type is not known from the declaration.
+using Nothing = void;
+template <class T> T f(int& x) { ++x; return; }
+Nothing g(int& x) { ++x; return; }
+auto h(int& x) { ++x; return; }
+struct S { int& x; S(int& x) : x(x) { ++x; return; } ~S() { ++x; return; } decltype(auto) k() { ++x; return; } };
+int m(int& x) { auto l = [&] { ++x; return; }; struct In { static void n(int& x) { ++x; return; } }; l(); In::n(x); return x; }
+auto t(int& x) -> void { ++x; return; }
+int main() {
+    int x = 0;
+    f<void>(x); g(x); h(x); { S s(x); s.k(); } m(x); t(x);
+    return x == 9 ? 42 : 50 + x;
+}

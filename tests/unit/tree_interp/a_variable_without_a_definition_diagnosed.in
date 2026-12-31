@@ -1,0 +1,8 @@
+// `extern int g;` alone: the linker of every compiler refuses the program (#2878). It read 0.
+extern "C" void __cpplet_write_stdout(const char* bytes, long count);
+extern int g;
+int read() { return g; }
+int main() {
+    __cpplet_write_stdout("runs\n", 5);
+    return read() == 0 ? 42 : 50;
+}

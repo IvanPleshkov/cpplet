@@ -552,6 +552,7 @@ Place FunctionBuilder::place(const IrNode& n) {
         case IrKind::GlobalRef: {
             if (!n.global_ref) unsupported(&n, "a reference to no variable");
             const ir::GlobalVar& g = *n.global_ref;
+            if (g.declared_only) trap("variable '" + std::string(g.name) + "' has no definition");
             const Reg a = reg(Ty::Ptr);
             const std::uint32_t id = mb_.global(g, &n);
             if (const std::uint32_t ready = mb_.thread_init(g); ready != kNoReg)

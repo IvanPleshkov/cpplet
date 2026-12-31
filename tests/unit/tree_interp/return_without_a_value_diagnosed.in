@@ -1,0 +1,5 @@
+// `return;` in a function that returns a value was accepted, and the call had no value.
+struct S { int f() { return; } static const char* g(bool b) { if (b) return; return "x"; } operator int() const { return 1; } };
+template <class T> T& h(T& t) { return; }
+auto k() -> long { return; }
+int main() { return; }

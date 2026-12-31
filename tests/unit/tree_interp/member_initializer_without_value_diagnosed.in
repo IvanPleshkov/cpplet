@@ -1,0 +1,11 @@
+// A default member initializer that cpplet cannot evaluate stops the program that uses it: the member was 0 without a
+// word. The first objects give the member another value.
+template <class T> constexpr int number = 9;
+template <> constexpr int number<long> = 11;
+struct Q;
+struct S { int m = number<decltype(unknown(Q::k))>; S() {} S(int k) : m(k) {} };
+struct Agg { int a; int m = number<decltype(unknown(Q::k))>; };
+int main() {
+    if (S(5).m != 5 || Agg{1, 6}.m != 6) return 50;
+    return S().m;
+}

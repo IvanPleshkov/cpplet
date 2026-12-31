@@ -3706,6 +3706,7 @@ void register_var_decl(SymbolTable& st, const Node& vd, Scope* parent,
         // every `C::x` read folded to a constant and the member
         // became unassignable (#385). `constexpr` implies
         // `inline` for a static data member ([dcl.constexpr]/1).
+        bool says_extern = false;
         for (const Node* m = mods;
              m && m->kind == NodeKind::DeclModifierList
                 && !m->children.empty();
@@ -3718,8 +3719,11 @@ void register_var_decl(SymbolTable& st, const Node& vd, Scope* parent,
                 } else if (kw->keyword_id == KeywordId::Inline) {
                     in_class->is_inline = true;
                 }
+                says_extern = says_extern || kw->keyword_id == KeywordId::Extern;
             }
         }
+        // `int N::x;` defines the `extern int x;` of `N`; `extern int N::x;` says it once more.
+        if (!says_extern || (vd.children.size() >= 3 && vd.children[2])) in_class->is_extern_decl = false;
         // #2639 — the initializer of the DEFINITION is in the scope of
         // the entity's owner: [basic.scope.class]/[class.static.data]/3
         // ("the initializer expression in the definition of a static

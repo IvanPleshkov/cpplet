@@ -1,0 +1,4 @@
+runs
+cpplet: cps-interp: variable 'g' has no definition (near 4:21)
+  #0 read called from 7:12
+  #1 main called from <entry>

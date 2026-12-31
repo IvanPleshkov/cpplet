@@ -2170,6 +2170,12 @@ std::optional<int> Compiler::run_once(Stage stop) {
             return std::any_of(said.entries().begin(), said.entries().end(), [&](const Diagnostic& d) {
                 return d.location.line == loc.line && d.location.tu_index == loc.tu_index; });
         };
+        // One error a place: "the only constructor of 'D' that matches is explicit" says more than "no viable conversion".
+        const Diagnostics said_before = diagnostics_;
+        const auto said_there = [&](const DiagnosticLocation& loc) {
+            return std::any_of(said_before.entries().begin(), said_before.entries().end(), [&](const Diagnostic& d) {
+                return d.location.line == loc.line && d.location.column == loc.column && d.location.tu_index == loc.tu_index; });
+        };
         const auto report = [&](const std::vector<ir::Module::UntypedSite>& sites, bool unless_reported) {
             for (const auto& site : sites) {
                 if (site.unless_reported != unless_reported || (site.fn && !live.count(site.fn))) continue;
@@ -2177,7 +2183,7 @@ std::optional<int> Compiler::run_once(Stage stop) {
                 loc.line = site.line;
                 loc.column = site.column;
                 loc.tu_index = site.tu_index;
-                if (unless_reported && said_on_the_line(diagnostics_, loc)) continue;
+                if (said_there(loc) || (unless_reported && said_on_the_line(diagnostics_, loc))) continue;
                 diagnostics_.error(loc, site.text);
                 body_error_reported = true;
             }

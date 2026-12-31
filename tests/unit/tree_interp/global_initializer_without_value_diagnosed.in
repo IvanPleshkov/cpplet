@@ -1,0 +1,6 @@
+// A variable of a namespace whose initializer cpplet cannot evaluate stops the program: it was 0 without a word.
+template <class T> constexpr int number = 9;
+template <> constexpr int number<long> = 11;
+struct Q;
+constexpr int r = number<decltype(unknown(Q::k))>;
+int main() { return r; }

@@ -1,0 +1,43 @@
+// What names a variable and does not use it needs no definition: an unevaluated operand, a constant expression that asks
+// for the address, a template argument, a function that nobody calls. And a definition may stand behind the use.
+#include <cerrno>
+#include <cstdlib>
+#include <new>
+extern int g;
+extern int g;
+template <int* P> struct Named { static constexpr int v = 42; };
+constexpr bool there = &g != nullptr;
+struct Q { int* a; int b; };
+constexpr Q q{&g, 4};
+inline int never() { return g; }
+template <class T> int no_instance() { return g; }
+
+extern const int later;
+int behind() { extern const int later; return later; }
+const int later = 7;
+extern "C" { extern int of_c; }
+extern "C" int of_c;
+int of_c = 8;
+
+// A definition outside of the namespace makes the variable at the start, read or not.
+int calls = 0;
+int next() { return ++calls; }
+namespace N { extern int z; }
+int N::z = next();
+struct D { ~D() { calls = -1; } };
+extern D nowhere;
+
+int main() {
+    if (sizeof(g) != 4 || !noexcept(g)) return 50;
+    if (Named<&g>::v != 42) return 51;
+    if (!there || q.b != 4) return 52;
+    if (behind() != 7) return 53;
+    if (of_c != 8) return 54;
+    if (calls != 1 || N::z != 1 || calls != 1) return 56;
+    int* const p = new (std::nothrow) int(3);
+    errno = 0;
+    std::strtol("99999999999999999999999", nullptr, 10);
+    const bool ok = errno == ERANGE && *p == 3;
+    delete p;
+    return ok ? 42 : 55;
+}

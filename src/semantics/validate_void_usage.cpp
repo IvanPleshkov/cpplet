@@ -229,17 +229,34 @@ void check_sizeof_operand(const Node& n, Scope* from, SymbolTable& st,
                                + "': the class is defined later");
 }
 
-// `void_ret` is the enclosing function's return-type slot when that
-// function is declared `void`, else null. Reset on every nested
+// `returns` is what the declaration of the enclosing function says. Reset on every nested
 // function definition so a helper inside a class body inside a void
 // function is judged by its own signature.
-void walk(Node& n, Scope* current, bool in_void_fn, SymbolTable& st,
+enum class Returns { Unknown, Nothing, AValue };
+
+// A name may stand for `void`, and `auto` for anything.
+Returns what_returns(const Node* t) {
+    if (is_void_type(t)) return Returns::Nothing;
+    while (t && t->kind == NodeKind::QualifiedType && !t->children.empty()) t = t->children[0].get();
+    if (!t) return Returns::Unknown;
+    const Node* named = t;   // `auto& f() { return; }` is refused where the type is deduced
+    while ((named->kind == NodeKind::PointerType || named->kind == NodeKind::ReferenceType || named->kind == NodeKind::QualifiedType)
+           && !named->children.empty() && named->children[0]) named = named->children[0].get();
+    if (named->kind == NodeKind::ConstrainedAutoType || (named->kind == NodeKind::BuiltinType && named->keyword_id == KeywordId::Auto))
+        return Returns::Unknown;
+    const bool a_value = t->kind == NodeKind::PointerType || t->kind == NodeKind::ReferenceType
+        || (t->kind == NodeKind::BuiltinType && t->keyword_id != KeywordId::Void && t->keyword_id != KeywordId::Auto
+            && t->text.find("auto") == std::string_view::npos && t->text.find("void") == std::string_view::npos);
+    return a_value ? Returns::AValue : Returns::Unknown;
+}
+
+void walk(Node& n, Scope* current, Returns returns, SymbolTable& st,
           Diagnostics& diag) {
-    bool child_in_void_fn = in_void_fn;
+    Returns child_returns = returns;
     switch (n.kind) {
         case NodeKind::FuncDef:
         case NodeKind::FuncDecl:
-            child_in_void_fn = is_void_type(declared_return_type(n));
+            child_returns = what_returns(declared_return_type(n));
             break;
         // Every other body-introducing shape gets its own (non-void or
         // deduced) return type, so the enclosing function's `void` must
@@ -255,7 +272,7 @@ void walk(Node& n, Scope* current, bool in_void_fn, SymbolTable& st,
         case NodeKind::DtorDecl:
         case NodeKind::OutOfLineDtorDef:
         case NodeKind::RequiresExpr:
-            child_in_void_fn = false;
+            child_returns = Returns::Unknown;
             break;
         default:
             break;
@@ -284,11 +301,15 @@ void walk(Node& n, Scope* current, bool in_void_fn, SymbolTable& st,
     }
 
     // [stmt.return]/2 — `return expr;` in a void function.
-    if (in_void_fn && n.kind == NodeKind::ReturnStmt && !n.children.empty()
+    if (returns == Returns::Nothing && n.kind == NodeKind::ReturnStmt && !n.children.empty()
         && n.children[0]
         && definitely_non_void(n.children[0].get(), current, st)) {
         diag.error(loc_of(n),
                    "returning a value from a function with return type 'void'");
+    }
+
+    if (returns == Returns::AValue && n.kind == NodeKind::ReturnStmt && n.children.empty()) {
+        diag.error(loc_of(n), "this function returns a value: 'return' needs one");
     }
 
     // [dcl.init] — `T y = f();` where `f()` is void.
@@ -308,12 +329,12 @@ void walk(Node& n, Scope* current, bool in_void_fn, SymbolTable& st,
     if (n.kind == NodeKind::SizeofExpr || n.kind == NodeKind::SizeofType) check_sizeof_operand(n, current, st, diag);
 
     for (auto& c : n.children) {
-        if (c) walk(*c, child_scope, child_in_void_fn, st, diag);
+        if (c) walk(*c, child_scope, child_returns, st, diag);
     }
 }
 
 }  // namespace
 
 void validate_void_usage(SymbolTable& st, Diagnostics& diag, Node& root) {
-    walk(root, &st.root(), /*in_void_fn=*/false, st, diag);
+    walk(root, &st.root(), Returns::Unknown, st, diag);
 }

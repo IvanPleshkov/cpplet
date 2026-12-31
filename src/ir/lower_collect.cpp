@@ -5430,8 +5430,7 @@ void Lowerer::lower_global_initializers() {
         // ([dcl.init.aggr]/16, a single own array member swallows a
         // flat list), designated-initializer slotting and the nested
         // brace-list recursion (#272). It returns null when a member
-        // needs a real ctor call, in which case the global keeps its
-        // zero value, same as the generic fallback below.
+        // needs a real ctor call that nothing here can choose.
         if (gv->type
             && gv->type->kind == TypeKind::Struct
             && gv->type->class_def
@@ -5439,7 +5438,7 @@ void Lowerer::lower_global_initializers() {
             if (auto out = lower_class_construct(
                     init_ast, gv->type->class_def, gv->type)) {
                 gv->init = std::move(out);
-            } else if (written != vd.children[2].get()) {
+            } else {
                 gv->init = no_object();
             }
             continue;
@@ -5472,14 +5471,9 @@ void Lowerer::lower_global_initializers() {
             gv->init = std::move(out);
             continue;
         }
-        // Generic init: lower as a regular expression. Reference-
-        // typed globals would need `bind_ref` plumbing — V1
-        // accepts the simple value-init path only. Drop the init
-        // when lowering produces a Placeholder — the global then
-        // defaults to its zero value, which is the right answer
-        // for cases like `int _t = (compile_time_metafunction(), 0);`
-        // where the comma-expr has a side effect at compile time
-        // and the runtime value doesn't matter.
+        // Generic init: lower as a regular expression. A Placeholder is
+        // kept, and the program stops where the variable is initialised:
+        // without its initializer the variable would be a silent zero.
         // #690 — the global's declared type is the [over.over]
         // target, same as at the local-var site in `lower_var_decl`:
         // `int (*gp)(double) = f;` picks the matching overload.
@@ -5563,11 +5557,7 @@ void Lowerer::lower_global_initializers() {
                     if (Variable* tmp = module_->init_temps[t].get(); tmp && tmp->discarded_operand_temp)
                         tmp->is_static = tmp->is_thread_local = false;
             }
-            // #1106 — a HARD Placeholder is kept, as below.
-            if (bound && (bound->kind != IrKind::Placeholder
-                          || bound->int_value == 1)) {
-                gv->init = std::move(bound);
-            }
+            if (bound) gv->init = std::move(bound);
             // #3228 — [class.temporary]/6 with [basic.start.term]/3: the
             // temporary the reference binds lives as long as the
             // reference, so it is destroyed at exit, in the reverse order
@@ -5642,12 +5632,7 @@ void Lowerer::lower_global_initializers() {
         if (ir && ir->kind != IrKind::Placeholder) {
             ir = promote_integral_if_needed(gv->type, std::move(ir), init_ast);
         }
-        // #1106 — a HARD Placeholder (`hard_placeholder`) is kept: `P g
-        // = P(7, 3);` on a declared-only ctor must trap at startup, not
-        // zero-fill.
-        if (ir && (ir->kind != IrKind::Placeholder || ir->int_value == 1)) {
-            gv->init = std::move(ir);
-        }
+        if (ir) gv->init = std::move(ir);
         // `T g({…});` of a class none of whose constructors is known to take the list.
         const bool lone_list = init_ast.kind == NodeKind::ParenExpr && init_ast.children.size() == 1
             && init_ast.children[0] && init_ast.children[0]->kind == NodeKind::InitList;
@@ -9190,11 +9175,8 @@ void Lowerer::mark_nsdmi_ctor_owned() {
         c->needs_initializer = !ctor_template
             && c->aggregate_verdict > static_cast<signed char>(semantics::AggregateVerdict::Aggregate)
             && !pick_constructor(c, std::vector<TypePtr>{});
-        // Unions keep the bitwise/eager model wholesale (the
-        // synthesis pass skips them too).
-        if (c->ast_back && c->ast_back->keyword_id == KeywordId::Union) {
-            continue;
-        }
+        // (Of a union too: the synthesis pass gives it no constructor, so
+        // one without a constructor of the program keeps the eager build.)
         bool any_own_init = false;
         for (std::size_t i = 0; i < c->fields.size()
                                 && i < c->field_init_ast.size(); ++i) {
@@ -9850,12 +9832,8 @@ void Lowerer::lower_member_initializers() {
             // that is simply not `field_cls` is the "conversion
             // declined" row and is none of this guard's business).
             //
-            // The refusal must be HARD. The store two comments down
-            // deliberately DROPS a soft Placeholder and zero-fills
-            // (#466: a closure's init-capture is unlowerable outside
-            // its function and arrives through Construct instead), so
-            // a soft one here would be the same silence in a new
-            // spelling. `int_value = 1` is the documented mark
+            // The refusal must be HARD: a soft one is dropped below for
+            // a closure. `int_value = 1` is the documented mark
             // (`hard_placeholder`, lower_internal.h); minting it on the
             // funnel's own node keeps ONE reason spelling and ONE
             // census tally for the firing.
@@ -9867,17 +9845,13 @@ void Lowerer::lower_member_initializers() {
                     ir = std::move(ph);
                 }
             }
-            // Mirror lower_global_initializers: never store a
-            // Placeholder init — `default_value` would evaluate it
-            // and boom. The canonical case is a closure class whose
-            // init-capture references an enclosing-function local
-            // (unlowerable outside that function); the capture
-            // value arrives via the Construct/ctor path instead,
-            // so zero-fill is the right default here. #466.
-            // #1106 — except a HARD one (`hard_placeholder`): a
-            // declared-only ctor behind `P p{7, 3};` must trap when the
-            // member is built, not zero-fill.
-            if (ir->kind == IrKind::Placeholder && ir->int_value != 1) {
+            // The init-capture of a closure may name a local of the function
+            // around it, which has no value here: the capture gets its value
+            // where the closure is made (#466), so the gap is dropped. Of any
+            // other class it stays, and stops the program that builds the
+            // member with it; without it the member would be a silent zero.
+            if (ir->kind == IrKind::Placeholder && ir->int_value != 1
+                && class_is_closure(unit_cls)) {
                 continue;
             }
             cls->field_init_ir[i] = std::move(ir);

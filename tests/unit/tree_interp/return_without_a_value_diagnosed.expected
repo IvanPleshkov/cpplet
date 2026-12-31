@@ -1,0 +1,5 @@
+<unknown>:2:22: error: this function returns a value: 'return' needs one
+<unknown>:2:70: error: this function returns a value: 'return' needs one
+<unknown>:3:33: error: this function returns a value: 'return' needs one
+<unknown>:4:20: error: this function returns a value: 'return' needs one
+<unknown>:5:14: error: this function returns a value: 'return' needs one

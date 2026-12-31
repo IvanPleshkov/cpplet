@@ -24,7 +24,7 @@ public:
 // https://en.cppreference.com/w/cpp/memory/new/nothrow_t
 struct nothrow_t { explicit nothrow_t() = default; };
 // https://en.cppreference.com/w/cpp/memory/new/nothrow
-extern const nothrow_t nothrow;
+inline constexpr nothrow_t nothrow{};
 
 // https://en.cppreference.com/w/cpp/memory/new/new_handler
 using new_handler = void(*)();

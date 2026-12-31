@@ -258,7 +258,7 @@ std::uint32_t ModuleBuilder::global(const ir::GlobalVar& g, const IrNode* at) {
     if (g.init && (g.is_constexpr || g.is_constinit) && required_constant(*g.init, g.type, id, failure)) return id;
     // (The address of the array of a list is constant; the temporaries the
     // elements were made with end after it.)
-    if (g.init ? g.init_cleanup || !constant_data(*g.init, g.type, id) : has_defaults(g.type, ir::NsdmiMode::Eager)) {
+    if (g.init ? g.init_cleanup || !constant_data(*g.init, g.type, id, g.is_constexpr || g.is_constinit) : has_defaults(g.type, ir::NsdmiMode::Eager)) {
         if ((g.is_constexpr || g.is_constinit) && g.init && asks_constant_evaluated(*g.init))
             unsupported(at, "a constant class object whose value depends on being one");
         if (g.is_thread_local) {
@@ -392,7 +392,9 @@ bool ModuleBuilder::constant_address(const IrNode& n, Reloc& r) {
                    && !(n.type && n.type->member_of) && constant_address(*n.children[0], r);
         case IrKind::GlobalRef:
             if (!n.global_ref || !n.global_ref->type || n.global_ref->is_thread_local
-                || n.global_ref->type->kind == TypeKind::Reference)
+                || n.global_ref->type->kind == TypeKind::Reference
+                // `int* p = &g;` with `extern int g;` alone traps when it runs.
+                || (n.global_ref->declared_only && !required_constant_))
                 return false;
             r.id = global(*n.global_ref, &n);
             return true;
@@ -488,7 +490,8 @@ bool ModuleBuilder::required_constant(const IrNode& n, TypePtr t, std::uint32_t 
     return bits.has_value();
 }
 
-bool ModuleBuilder::constant_data(const IrNode& n, TypePtr t, std::uint32_t id) {
+bool ModuleBuilder::constant_data(const IrNode& n, TypePtr t, std::uint32_t id, bool required) {
+    required_constant_ = required;
     Data d = out->data[id];
     if (!constant_bytes(n, t, d, 0)) return false;   // (it may have added data)
     out->data[id] = std::move(d);

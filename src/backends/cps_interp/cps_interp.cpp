@@ -2013,6 +2013,8 @@ private:
     bool global_bytes(const GlobalVar* g, Place& out) {
         if (unchanging_only_ && g && !g->is_constexpr && !g->part_of_initializer)
             refuse_changeable(g->name);
+        // `extern int g;` alone: what a linker says of it. Its address is a constant in a constant expression.
+        if (g && g->declared_only && !const_eval_) boom("variable '" + std::string(g->name) + "' has no definition");
         if (!global_storage(g, out)) return false;
         if (!global_is_reference(g)) return true;
         const std::uint64_t n = static_cast<std::uint64_t>(
@@ -2229,6 +2231,7 @@ private:
         ord.insert(ord.end(), moved.begin(), moved.end());
     }
     void run_global_init(const GlobalVar* g) {
+        if (g && g->declared_only) return;   // `extern T g;` is no object
         run_global_init_body(g);
         // #2385 — its initialisation COMPLETED (one that exits via an
         // exception terminates instead): destroyed at exit in reverse.

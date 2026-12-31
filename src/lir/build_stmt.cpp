@@ -284,7 +284,7 @@ void FunctionBuilder::var_decl(const IrNode& n) {
         }
         if (n.requires_constant_init && is_object(v.type)) unsupported(&n, "a block-scope `constinit` class object");
         const ir::NsdmiMode mode = ir::declared_storage_mode(n);
-        const bool dynamic = init ? !mb_.constant_data(*init, v.type, id) : mb_.has_defaults(v.type, mode);
+        const bool dynamic = init ? !mb_.constant_data(*init, v.type, id, v.is_constexpr) : mb_.has_defaults(v.type, mode);
         const bool ends = mb_.exit_function(&v) != kNoReg;
         if (!dynamic && !ends) return;
         if (!dynamic && mb_.exit_guard(&v)) { reached_statics_.push_back(&v); return; }
