@@ -1,0 +1,18 @@
+// `int()` as the default argument of a value parameter is 0. Where the list was written out it became a function type, so
+// `Q<>` was a second class, whose members had no value and whose `int z[N + 2]` had no bound.
+template <int N = int()> struct Q { static constexpr int k = N; int m() { return N; } int w = N + 1; int z[N + 2] = {N, N}; };
+template <class T, T V = T()> struct R { T v = V; T a[V + 3] = {}; };
+template <int N = int()> int f() { return N + 3; }
+template <class T = int()> struct F { static constexpr bool function = false; };
+template <> struct F<int()> { static constexpr bool function = true; };
+int main() {
+    Q<> a;
+    Q<0> same = a;
+    if (a.k != 0 || a.m() != 0 || same.w != 1) return 50;
+    if (sizeof(a.z) != 2 * sizeof(int)) return 51;
+    R<char> r;
+    if (sizeof(r.a) != 3 || r.v != 0) return 52;
+    if (f<>() != 3) return 53;
+    if (!F<>::function || !F<int()>::function || F<int>::function) return 54;
+    return 42;
+}

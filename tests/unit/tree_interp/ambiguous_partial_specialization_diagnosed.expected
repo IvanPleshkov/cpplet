@@ -1,0 +1,13 @@
+<unknown>:21:18: error: ambiguous partial specializations: none of those that match these arguments is more specialized than the others
+<unknown>:22:17: error: ambiguous partial specializations: none of those that match these arguments is more specialized than the others
+<unknown>:23:14: error: ambiguous partial specializations: none of those that match these arguments is more specialized than the others
+<unknown>:26:5: error: ambiguous partial specializations: none of those that match these arguments is more specialized than the others
+<unknown>:27:5: error: ambiguous partial specializations: none of those that match these arguments is more specialized than the others
+<unknown>:28:39: error: ambiguous partial specializations: none of those that match these arguments is more specialized than the others
+<unknown>:29:23: error: ambiguous partial specializations: none of those that match these arguments is more specialized than the others
+<unknown>:30:22: error: ambiguous partial specializations: none of those that match these arguments is more specialized than the others
+<unknown>:31:21: error: ambiguous partial specializations: none of those that match these arguments is more specialized than the others
+<unknown>:32:29: error: ambiguous partial specializations: none of those that match these arguments is more specialized than the others
+<unknown>:33:23: error: ambiguous partial specializations: none of those that match these arguments is more specialized than the others
+<unknown>:34:19: error: ambiguous partial specializations: none of those that match these arguments is more specialized than the others
+<unknown>:35:31: error: ambiguous partial specializations: none of those that match these arguments is more specialized than the others

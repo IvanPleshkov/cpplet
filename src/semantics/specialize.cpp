@@ -5008,6 +5008,7 @@ SpecMatch select_specialization(SymbolTable& st,
                 SpecMatch amb;
                 amb.ambiguous = true;
                 amb.constraint_undecided = kept_undecided;
+                amb.unproven = kept_wildcard;
                 return amb;
             }
             winner = i;
@@ -5017,6 +5018,7 @@ SpecMatch select_specialization(SymbolTable& st,
         SpecMatch amb;
         amb.ambiguous = true;
         amb.constraint_undecided = kept_undecided;
+        amb.unproven = kept_wildcard;
         return amb;
     }
     SpecMatch out;

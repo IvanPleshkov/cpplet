@@ -1558,7 +1558,7 @@ std::optional<int> Compiler::run_once(Stage stop) {
         STEP("convert_objects_to_constants", convert_objects_to_constants(st, registry, diagnostics_, *root));
         STEP("fold_concept_id_args", semantics::fold_concept_id_args(*root, st));
         STEP("reduce_member_alias_args", reduce_member_alias_args(*root, st));
-        STEP("validate_volatile_template_args", semantics::validate_volatile_template_args(*root, diagnostics_, st.target_info()));
+        STEP("validate_template_arguments", semantics::validate_template_arguments(*root, st, &st.root(), diagnostics_));
         // A fold may free the root of a requires-clause; no re-bind is
         // needed after it, because `Declaration::associated_constraints()` reads
         // the root out of its clause on every call (CB-213, which this

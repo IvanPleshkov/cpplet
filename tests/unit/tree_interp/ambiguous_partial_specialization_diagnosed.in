@@ -1,0 +1,37 @@
+// #1598, #1299: two partial specializations match the arguments and none is more specialized than the others; where the
+// class or the variable has to be defined, the program is ill-formed ([temp.spec.partial.match]/1.3). The primary template
+// was taken, silently.
+template <class T, class U> struct Two { static constexpr int v = 1; int x; static int f() { return 1; } };
+template <class A> struct Two<A, int> { static constexpr int v = 2; long y; static int f() { return 2; } };
+template <class B> struct Two<char, B> { static constexpr int v = 3; char z; static int f() { return 3; } };
+template <class T, class U = void> struct Defaulted { static int tag() { return 1; } };
+template <class X> struct Defaulted<X*> { static int tag() { return 2; } };
+template <class X, class Y> struct Defaulted<X**, Y> { static int tag() { return 4; } };
+template <class T> concept atleast_four = sizeof(T) >= 4;
+template <class T> concept atmost_eight = sizeof(T) <= 8;
+template <class T> struct Constrained { static constexpr int v = 1; };
+template <atleast_four T> struct Constrained<T*> { static constexpr int v = 2; };
+template <atmost_eight T> struct Constrained<T*> { static constexpr int v = 3; };
+template <class T, class U> constexpr int variable = 1;
+template <class A> constexpr int variable<A, int> = 2;
+template <class B> constexpr int variable<char, B> = 3;
+using Alias = Two<char, int>;
+template <class T> using With = Two<T, int>;
+
+struct Derived : Two<char, int> {};
+struct Holder { Two<char, int> member; };
+int by_value(Alias p) { return 1; }
+
+int main() {
+    Two<char, int> object;
+    Alias through_an_alias[2];
+    const unsigned long size = sizeof(Two<char, int>);
+    const int value = Two<char, int>::v;
+    auto* made = new Two<char, int>;
+    const int tag = Defaulted<int**>::tag();
+    const int constrained = Constrained<int*>::v;
+    const int named = variable<char, int>;
+    static_assert(Two<char, int>::v > 0);
+    const int of_a_template = With<char>::v + With<int>::v;
+    return 0;
+}

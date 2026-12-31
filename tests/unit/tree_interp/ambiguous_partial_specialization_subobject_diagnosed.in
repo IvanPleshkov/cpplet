@@ -1,0 +1,23 @@
+// #1598: the same for the bases and the members of a class that is made from a template.
+template <class T, class U> struct Two { static constexpr int v = 1; };
+template <class A> struct Two<A, int> { static constexpr int v = 2; };
+template <class B> struct Two<char, B> { static constexpr int v = 3; };
+
+template <class T> struct Member {
+    int k = 0;
+    Two<T, int> m[2];
+};
+template <class T> struct Base : Two<T, int> {};
+template <class T> struct Named {
+    using type = Two<T, int>;
+    type* m = nullptr;
+    static type declared;
+};
+
+int main() {
+    Named<char> named;
+    Member<int> right;
+    Member<char> member;
+    Base<char> base;
+    return named.m == nullptr && right.k == 0 ? member.k : 1;
+}

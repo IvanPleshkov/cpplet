@@ -1615,11 +1615,10 @@ Instance* materialize_one(const Node& template_decl,
             return nullptr;
         }
         if (spec_match.ambiguous && std::getenv("CPPLET_DBG_CHAIN")) {
-            // [temp.spec.partial.match]/1.3 makes this use ill-formed
-            // when the class is implicitly instantiated; cpplet still
-            // uses the PRIMARY, silently, as before — arming the
-            // diagnostic needs the [temp.inst] consumer points and the
-            // alias-spelled ordering misses first (#1598).
+            // [temp.spec.partial.match]/1.3 makes this ill-formed where the
+            // definition is needed: `ambiguous_specialization_in` tells it
+            // there (constraint.h). The key alone may only be named, so the
+            // PRIMARY is made for it.
             std::string key;
             if (!spell_canonical(template_decl, mapping, st, pack_mapping,
                                  key)) {
@@ -1627,7 +1626,7 @@ Instance* materialize_one(const Node& template_decl,
             }
             std::fprintf(stderr,
                          "[DBG-CHAIN] ambiguous partial specializations of"
-                         " %s (primary used, #1598)\n",
+                         " %s (primary used)\n",
                          key.c_str());
         }
         if (spec_match.spec) {

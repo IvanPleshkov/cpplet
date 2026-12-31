@@ -76,12 +76,13 @@ struct SpecMatch {
     std::vector<std::size_t> values_not_compared;
     // Two or more partial specialisations matched and none is more
     // specialised than all the others ([temp.spec.partial.match]/1.3:
-    // the use is ambiguous, ill-formed). `spec` stays null and every
-    // caller still uses the PRIMARY, silently (materialize_one prints a
-    // CPPLET_DBG_CHAIN line); the diagnostic is #1598, which needs the
-    // [temp.inst] consumer points and the alias-spelled ordering misses
-    // closed first — until then "none dominates" is not proof.
+    // ill-formed where the definition is needed, which
+    // `ambiguous_specialization_in` tells, constraint.h). `spec` stays
+    // null and every caller uses the PRIMARY.
     bool ambiguous = false;
+    // One of those that matched was kept because nothing is known against it
+    // (`X<T, std::vector<int>::iterator>` before the class is made).
+    bool unproven = false;
     // #2172 — no specialisation matched, but ONLY because an argument
     // in a non-type position is not a value yet and the evaluate-first
     // pick (#2058 / #2171) could not make it one (`sm<T>::value` read

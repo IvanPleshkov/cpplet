@@ -2926,6 +2926,33 @@ inline NodePtr take_param_list_from(Node& pg_node) {
     if (pg_node.children.size() == 1 && is_vexing_param_binop(only.get())) {
         return make_vexing_param_list(*only);
     }
+    // `template <int (*...F)(int a, long)>`: the list is still its tokens, `int`, `a`, `,`, `long`.
+    if (pg_node.children.size() > 1) {
+        std::vector<std::vector<NodePtr*>> parts(1);
+        for (NodePtr& c : pg_node.children) {
+            if (!c) continue;
+            if (is_punct(c.get(), PunctuatorId::Comma)) parts.emplace_back();
+            else parts.back().push_back(&c);
+        }
+        const auto ellipsis = [&](const std::vector<NodePtr*>& part) {
+            return &part == &parts.back() && part.size() == 1 && is_punct(part[0]->get(), PunctuatorId::Ellipsis); };
+        if (std::all_of(parts.begin(), parts.end(), [&](const std::vector<NodePtr*>& part) {
+                return ellipsis(part) || (!part.empty() && part.size() <= 2 && reads_as_type_id(part[0]->get())
+                                          && (part.size() == 1 || (*part[1])->kind == NodeKind::NameRef)); })) {
+            for (const std::vector<NodePtr*>& part : parts) {
+                Node& last = **part.back();
+                if (ellipsis(part)) { pl->children.push_back(fresh(NodeKind::VariadicEllipsis, last, last)); continue; }
+                auto pd = fresh(NodeKind::ParamDecl, **part[0], last);
+                const bool variadic = &part == &parts.back() && part.size() == 1 && last.kind == NodeKind::PackExpansion
+                    && names_no_pack(&last);   // `char...`
+                pd->children.push_back(variadic ? std::move(last.children[0]) : take_type_id(std::move(*part[0])));
+                if (part.size() == 2) pd->children.push_back(std::move(*part[1]));
+                pl->children.push_back(std::move(pd));
+                if (variadic) pl->children.push_back(fresh(NodeKind::VariadicEllipsis, last, last));
+            }
+            return pl;
+        }
+    }
     if (reads_as_type_id(only.get())) {
         auto pd = fresh(NodeKind::ParamDecl, *only, *only);
         const bool variadic = only->kind == NodeKind::PackExpansion && names_no_pack(only.get());

@@ -498,10 +498,11 @@ private:
 // dependent bound (`T[N + 1]` in a pattern) stays as written.
 void fold_concept_id_args(Node& root, SymbolTable& st);
 
-// Diagnose proven volatile reads in concrete value template arguments before
-// variable-template folding can replace the enclosing expression.
-void validate_volatile_template_args(const Node& root, Diagnostics& diag,
-                                     const target::TargetInfo& ti);
+// Diagnose proven volatile reads in concrete value template arguments, arguments that no converted constant
+// expression makes the value of their parameter (`C<2>` with `template<double> struct C`), and arguments that
+// two partial specializations match equally well where a definition is needed, before variable-template folding
+// can replace the enclosing expression. `declared`: `root` declares an object and does not define it.
+void validate_template_arguments(const Node& root, SymbolTable& st, const Scope* scope, Diagnostics& diag, bool declared = false);
 
 // Diagnose a constant expression that reads a variable whose initializer comes later (`extern const int n; T<n> t;
 // const int n = 3;`), before anything is folded, and one that calls a function whose definition comes later.

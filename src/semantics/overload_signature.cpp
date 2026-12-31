@@ -1433,7 +1433,8 @@ static bool judge_signature_type(const Node& t,
                     *sub.tree->children[0], {}, {}, st, scope, nullptr, MemberWanted::Any)) return true;
             if (!sub.ok) return false;
             if (qualified_name_provably_inaccessible(*sub.tree, st, scope, g_substitution_scope)) return true;
-            if (class_constraints_fail(*sub.tree, st, scope)) return true;   // of a class or an alias
+            if (class_constraints_fail(*sub.tree, st, scope)   // of a class or an alias
+                || unconverted_template_argument(*sub.tree, st, scope)) return true;
             const Scope* alias_scope = nullptr;
             NodePtr unfolded = unfold_alias_template_once(*sub.tree, st, scope, &alias_scope);
             if (!unfolded) return false;
@@ -1601,6 +1602,18 @@ static bool judge_used_template_default(const Node& template_decl,
     std::size_t index = 0;
     for (const auto& tp : template_decl.children[0]->children) {
         const std::size_t this_index = index++;
+        // `pk<0.5>` with `int... N`
+        if (tp && tp->kind == NodeKind::TemplateNonTypeParam && tp->is_pack && this_index < explicit_count
+            && !tp->children.empty() && tp->children[0]) {
+            const SubstitutionResult type = substitute(*tp->children[0], mapping, pack_mapping, st.target_info());
+            const Scope* const written = st.scope_for(&template_decl);
+            for (std::size_t k = this_index; type.ok && type.tree && k < explicit_count; ++k) {
+                const Node* const value = explicit_template_args->children[k].get();
+                if (!value || value->kind == NodeKind::PackExpansion) break;
+                if (constant_does_not_convert(*value, *type.tree, st, scope, written ? written : scope)) return true;
+            }
+            continue;
+        }
         if (tp && tp->kind == NodeKind::TemplateNonTypeParam && !tp->is_pack) {
             // `int = vt<T>`: a template-id there names something for `T`.
             const bool given = this_index < explicit_count;

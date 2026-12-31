@@ -1,0 +1,2 @@
+<unknown>:6:41: error: ambiguous partial specializations: none of those that match these arguments is more specialized than the others
+<unknown>:8:5: error: ambiguous partial specializations: none of those that match these arguments is more specialized than the others

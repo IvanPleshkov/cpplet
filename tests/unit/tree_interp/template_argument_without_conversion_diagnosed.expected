@@ -1,0 +1,12 @@
+<unknown>:19:10: error: conversion from 'int' to 'double' in a converted constant expression
+<unknown>:20:18: error: conversion from 'const int' to 'double' in a converted constant expression
+<unknown>:21:10: error: conversion from 'E' to 'double' in a converted constant expression
+<unknown>:22:12: error: conversion from 'double' to 'float' in a converted constant expression
+<unknown>:23:14: error: conversion from 'double' to 'int' in a converted constant expression
+<unknown>:24:16: error: conversion from 'int' to 'double' in a converted constant expression
+<unknown>:25:13: error: conversion from 'int' to 'int*' in a converted constant expression
+<unknown>:26:10: error: conversion from 'int' to 'unsigned char' in a converted constant expression
+<unknown>:27:22: error: conversion from 'int' to 'double' in a converted constant expression
+<unknown>:28:22: error: conversion from 'int' to 'double' in a converted constant expression
+<unknown>:29:11: error: conversion from 'int' to 'double' in a converted constant expression
+<unknown>:30:17: error: the type 'int&*' cannot be formed

@@ -1,0 +1,70 @@
+// #1598, the valid neighbours: a type that is only named needs no definition ([temp.inst]/2), and one of the
+// specializations that match is the most specialized one.
+#include <type_traits>
+#include <vector>
+template <class T, class U> struct Two { static constexpr int v = 1; };
+template <class A> struct Two<A, int> { static constexpr int v = 2; };
+template <class B> struct Two<char, B> { static constexpr int v = 3; };
+using Alias = Two<char, int>;
+
+Alias* global = nullptr;
+extern Alias never_defined;
+Two<char, int> declared(Two<char, int>);
+int takes(Two<char, int>*) { return 5; }
+int refers(const Alias&);
+template <class T> struct Box { T* p = nullptr; };
+struct Holder {
+    Two<char, int>* m = nullptr;
+    static Two<char, int> s;
+};
+template <class T> int names() { return 7; }
+template <class T> int unused() { return Two<T, int>::v; }
+
+namespace a { struct D {}; }
+using AD = a::D;
+using IP = int*;
+template <class T, class U> struct Ordered { static constexpr int v = 1; };
+template <class T> struct Ordered<T, a::D> { static constexpr int v = 2; };
+template <class T> struct Ordered<T*, AD> { static constexpr int v = 3; };
+template <class T> struct Ordered<T, IP> { static constexpr int v = 4; };
+template <class T, class U> struct Ordered<T, U*> { static constexpr int v = 5; };
+template <class T> struct Explicit { static constexpr int v = 1; };
+template <class T> struct Explicit<T*> { static constexpr int v = 2; };
+template <class T> struct Explicit<const T*> { static constexpr int v = 3; };
+template <> struct Explicit<IP> { static constexpr int v = 4; };
+template <class T, class U> struct Settled { static constexpr int v = 1; };
+template <class A> struct Settled<A, int> { static constexpr int v = 2; };
+template <class B> struct Settled<char, B> { static constexpr int v = 3; };
+template <> struct Settled<char, int> { static constexpr int v = 4; };
+template <class T> concept four = sizeof(T) >= 4;
+template <class T> concept four_integral = four<T> && std::is_integral_v<T>;
+template <class T> struct Subsumed { static constexpr int v = 1; };
+template <four T> struct Subsumed<T*> { static constexpr int v = 2; };
+template <four_integral T> struct Subsumed<T*> { static constexpr int v = 3; };
+template <class T, class = void> struct Guarded { static constexpr int v = 1; };
+template <class T> struct Guarded<T, std::enable_if_t<std::is_integral_v<T>>> { static constexpr int v = 2; };
+template <class T> struct Guarded<T, std::enable_if_t<std::is_pointer_v<T>>> { static constexpr int v = 3; };
+template <class... T> struct Pack { static constexpr int v = 1; };
+template <class T, class... U> struct Pack<T, U...> { static constexpr int v = 2; };
+template <class T> struct Pack<T> { static constexpr int v = 3; };
+template <class T, class U> constexpr int variable = 1;
+template <class A> constexpr int variable<A, int> = 2;
+template <class B> constexpr int variable<char, B> = 3;
+
+int main() {
+    Two<char, int>* p = nullptr;
+    Box<Two<char, int>> box;
+    Holder holder;
+    if (p || box.p || holder.m || global || names<Two<char, int>>() != 7) return 50;
+    if (takes(nullptr) != 5) return 51;
+    if (sizeof(Two<char, int>*) != sizeof(void*)) return 52;
+    if (Two<int, int>::v != 2 || Two<char, char>::v != 3 || Two<int, char>::v != 1) return 53;
+    if (Ordered<int, a::D>::v != 2 || Ordered<int*, a::D>::v != 3 || Ordered<int, int*>::v != 4 || Ordered<int, char*>::v != 5) return 54;
+    if (Explicit<int*>::v != 4 || Explicit<const int*>::v != 3 || Explicit<char*>::v != 2 || Settled<char, int>::v != 4) return 55;
+    if (Subsumed<int*>::v != 3 || Subsumed<float*>::v != 2 || Subsumed<char*>::v != 1) return 56;
+    if (Guarded<int>::v != 2 || Guarded<int*>::v != 3 || Guarded<double>::v != 1) return 57;
+    if (Pack<>::v != 1 || Pack<int>::v != 3 || Pack<int, int>::v != 2) return 58;
+    if (variable<char, char> != 3 || variable<int, int> != 2 || variable<int, char> != 1) return 59;
+    std::vector<Two<char, int>*> pointers(2);
+    return pointers.size() == 2 && std::is_same_v<Alias, Two<char, int>> ? 42 : 60;
+}

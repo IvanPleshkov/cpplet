@@ -10,6 +10,8 @@
 #include "parser/ast.h"
 #include "semantics/aggregate.h"
 #include "semantics/ast_helpers.h"
+#include "semantics/canonical_name.h"
+#include "semantics/constraint.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
 #include "semantics/fold_constants.h"
@@ -304,6 +306,8 @@ struct InitializerCheck {
             || n.kind == NodeKind::RequiresExpr || n.kind == NodeKind::DecltypeExpr) return;
         const Scope* const around = s;
         if (const Scope* const own = st.scope_for(&n)) s = own;
+        if (fn)   // (in ordinary code `validate_template_arguments` has asked)
+            if (const ::Node* const type = ambiguous_specialization_in(n, st, s)) report(*type, kAmbiguousSpecialization);
         switch (n.kind) {
         case NodeKind::VarDecl: {
             // `C C::one{1};` is written in the scope of the class ([class.static.data]/4).

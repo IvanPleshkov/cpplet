@@ -1,0 +1,53 @@
+// #2692: the arguments that are converted constant expressions of the type of their parameter, and the overload that a
+// number of the other kind chooses.
+#include <type_traits>
+enum E { X, Y };
+enum class K { P, Q };
+struct S { static constexpr int k = 2; static constexpr double d = 2; };
+template<int A, double B> int pick() { return 1; }
+template<int A, int B> int pick() { return 2; }
+template<int N> int one() { return 1; }
+template<double D> int one() { return 2; }
+template<int N = 1, int M = 2> int dflt() { return N + M; }
+template<double D = 0.5, int M = 2> int dflt() { return 50; }
+template<int... N> int whole() { return sizeof...(N); }
+template<double... D> int real() { return sizeof...(D); }
+template<int... N> int which() { return 1; }
+template<double... D> int which() { return 2; }
+template<double D> struct Real { static constexpr double v = D; };
+template<float F> struct Single { static constexpr float v = F; };
+template<int N> struct Int { static constexpr int v = N; };
+template<long N> struct Long { static constexpr long v = N; };
+template<unsigned N> struct Unsigned { static constexpr unsigned v = N; };
+template<char C> struct Char { static constexpr char v = C; };
+template<bool B> struct Bool { static constexpr bool v = B; };
+template<E e> struct Enum { static constexpr int v = e; };
+template<K k> struct Scoped { static constexpr K v = k; };
+template<const int* P> struct Address { static constexpr const int* v = P; };
+template<int (*F)(int)> struct Function { static int call(int x) { return F(x); } };
+template<class T, T V> struct Constant { static constexpr T v = V; };
+template<auto V> struct Any { static constexpr auto v = V; };
+template<class T> concept RealOfK = requires { typename Real<T::k>; };
+template<class T> concept RealOfD = requires { typename Real<T::d>; };
+template<class T> concept IntOfK = requires { typename Int<T::k>; };
+template<class T, class = void> struct Fits { static constexpr bool v = false; };
+template<class T> struct Fits<T, std::void_t<Real<T::k>>> { static constexpr bool v = true; };
+constexpr int n = 5;
+constexpr long ln = 6;
+constexpr int place = 7;
+int twice(int x) { return 2 * x; }
+
+int main() {
+    if (pick<1, 2>() != 2 || pick<1, 2.0>() != 1 || one<2>() != 1 || one<2.0>() != 2 || one<(2.5 > 1)>() != 1) return 50;
+    if (dflt<3>() != 5 || which<1, 2>() != 1 || which<1.0, 2.0>() != 2) return 51;
+    if (whole<>() != 0 || whole<1, 'a', 3L, Y>() != 4 || real<1.0, 2.0>() != 2) return 52;
+    if (Real<2.5>::v != 2.5 || Real<S::d>::v != 2 || Real<double(2)>::v != 2 || Real<n * 1.0>::v != 5) return 53;
+    if (Single<0.5f>::v != 0.5f || Int<'a'>::v != 'a' || Int<Y>::v != 1 || Int<ln>::v != 6 || Int<true>::v != 1) return 54;
+    if (Int<sizeof(int)>::v != 4 || Int<int(2.5)>::v != 2 || Int<S::k>::v != 2 || Long<n>::v != 5 || Long<-1>::v != -1) return 55;
+    if (Unsigned<2>::v != 2 || Char<65>::v != 'A' || Bool<true>::v != true || Bool<(n > 3)>::v != true || Bool<1>::v != true) return 56;
+    if (Enum<Y>::v != 1 || Enum<E(0)>::v != 0 || Scoped<K::Q>::v != K::Q) return 57;
+    if (Address<&place>::v != &place || Address<nullptr>::v != nullptr || Function<twice>::call(3) != 6 || Function<&twice>::call(4) != 8) return 58;
+    if (Constant<double, 1.5>::v != 1.5 || Constant<int, 'b'>::v != 'b' || Constant<E, Y>::v != Y || Any<2.5>::v != 2.5 || Any<2>::v != 2) return 59;
+    if (RealOfK<S> || !RealOfD<S> || !IntOfK<S> || Fits<S>::v) return 60;
+    return 42;
+}

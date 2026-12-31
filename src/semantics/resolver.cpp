@@ -1944,7 +1944,8 @@ void walk(SymbolTable& st, Node& node, Scope* current) {
         for (auto& c : node.children) {
             if (c) try_functional_cast_template_arg(*c, here, st);
             if (c) try_call_template_arg(*c, here, st);
-            if (c) try_functype_template_arg(*c, here, st);
+            // (The default argument of `template <int N = int()>` is a value.)
+            if (c && !c->is_default_filled_arg) try_functype_template_arg(*c, here, st);
             if (c) try_array_type_template_arg(*c, here, st);
             if (c) try_subscript_template_arg(*c, here, st);
             if (c) drop_parameter_names(*c);

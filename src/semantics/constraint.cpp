@@ -1002,9 +1002,10 @@ static bool assigns_by_a_member_open_to(const Node& e, SymbolTable& st, const Sc
     return cls && deleted_or_inaccessible(selected, &st.root(), cls, st) && !deleted_or_inaccessible(selected, from, cls, st);
 }
 
-bool class_constraints_fail(const Node& tid, SymbolTable& st, const Scope* scope) {
+// The template of a class, of variables or of aliases that `tid` names, null when it is not known.
+static const Declaration* named_type_or_variable_template(const Node& tid, SymbolTable& st, const Scope* scope) {
     if (tid.kind != NodeKind::TemplateId || tid.children.size() < 2 || !tid.children[0]
-        || !tid.children[1]) return false;
+        || !tid.children[1]) return nullptr;
     const Node& name = *tid.children[0];
     const Declaration* d = name.resolved_decl;
     if (!d && name.kind == NodeKind::QualifiedName && !name.children.empty() && name.children.back()) {
@@ -1017,8 +1018,126 @@ bool class_constraints_fail(const Node& tid, SymbolTable& st, const Scope* scope
             if (members.found && !members.unknown && members.found->size() == 1) d = members.found->front();
         }
     }
-    return d && (d->kind == DeclKind::Type || d->kind == DeclKind::Variable)
-        && template_constraints_fail(*d, *tid.children[1], st, scope);
+    return d && (d->kind == DeclKind::Type || d->kind == DeclKind::Variable) ? d : nullptr;
+}
+
+bool class_constraints_fail(const Node& tid, SymbolTable& st, const Scope* scope) {
+    const Declaration* const d = named_type_or_variable_template(tid, st, scope);
+    return d && template_constraints_fail(*d, *tid.children[1], st, scope);
+}
+
+// See constraint.h.
+const Node* unconverted_template_argument(const Node& tid, SymbolTable& st, const Scope* scope, NodePtr* parameter) {
+    const Declaration* const d = named_type_or_variable_template(tid, st, scope);
+    const Node* const td = d && d->is_template ? d->template_decl_node : nullptr;
+    const Node* const params = td && td->kind == NodeKind::TemplateDecl ? ast_helpers::child_at(*td, 0) : nullptr;
+    const Node& args = *tid.children[tid.children.size() < 2 ? 0 : 1];
+    if (!params || args.kind != NodeKind::TemplateArgList) return nullptr;
+    const auto takes_a_value = [](const NodePtr& p) {
+        return p && p->kind == NodeKind::TemplateNonTypeParam && !p->children.empty() && p->children[0]; };
+    if (std::none_of(params->children.begin(), params->children.end(), takes_a_value)) return nullptr;
+    const Scope* const written = st.scope_for(td);
+    for (std::size_t i = 0, k = 0; i < params->children.size() && k < args.children.size(); ++i) {
+        const NodePtr& p = params->children[i];
+        if (!p) return nullptr;
+        for (bool first = true; k < args.children.size() && (first || p->is_pack); first = false, ++k) {
+            const Node* const a = args.children[k].get();
+            if (!a || a->kind == NodeKind::PackExpansion) return nullptr;
+            if (!takes_a_value(p)) continue;
+            const Node* type = p->children[0].get();
+            NodePtr made;
+            if (tree_has_dependent_name_ref(*type)) {   // `template<class T, T value>`
+                SubstitutionMap mapping;
+                SubstitutionPackMap packs;
+                std::vector<NodePtr> storage;
+                if (tree_has_dependent_name_ref(args)
+                    || !build_concept_arg_mapping(*d, args, {}, {}, storage, mapping, packs, st, scope)) continue;
+                SubstitutionResult of = substitute(*type, mapping, packs, st.target_info());
+                if (!of.ok || !of.tree) continue;
+                made = std::move(of.tree);
+                type = made.get();
+            }
+            // The value of an enumerator may already stand for its name.
+            if (enum_decl_of_type_node(type, false, st, written ? written : scope) && semantics::is_template_arg_literal(*a)) continue;
+            if (!overload_internal::constant_does_not_convert(*a, *type, st, scope, written ? written : scope)) continue;
+            if (parameter) *parameter = made ? std::move(made) : deep_copy(*type);
+            return a;
+        }
+    }
+    return nullptr;
+}
+
+// Is the template-id `type`, or what the alias `type` stands for, one whose specialization is ambiguous? Then that node.
+static const Node* ambiguous_specialization(const Node* type, SymbolTable& st, const Scope* scope, DeclKind of) {
+    const Node* const written = type;
+    NodePtr denoted;
+    if (of == DeclKind::Type) {
+        for (type = ast_helpers::peel_cv(type); type && type->kind == NodeKind::ArrayType;)
+            type = ast_helpers::peel_cv(ast_helpers::child_at(*type, 0));
+        if (type && (type->kind == NodeKind::NameRef || type->kind == NodeKind::QualifiedName))
+            type = ast_helpers::peel_cv(peel_type_alias_chain(type, st, scope, st.instance_registry()));
+        if (type && type->kind == NodeKind::QualifiedName && !type->children.empty()) type = type->children.back().get();
+        // `X<char>` with `template <class T> using X = Two<T, int>;`
+        const Declaration* const named = type && !tree_has_dependent_name_ref(*type) ? named_type_or_variable_template(*type, st, scope) : nullptr;
+        if (named && named->is_template && named->ast_node && ast_helpers::alias_target_of(*named->ast_node)) {
+            denoted = alias_reduce_hook(st)(*type);
+            type = denoted.get();
+        }
+    }
+    if (!type || type->kind != NodeKind::TemplateId || tree_has_dependent_name_ref(*type)) return nullptr;
+    const Declaration* const d = named_type_or_variable_template(*type, st, scope);
+    const Node* const td = d && d->kind == of && d->is_template ? d->template_decl_node : nullptr;
+    const Node* const params = td && td->kind == NodeKind::TemplateDecl ? ast_helpers::child_at(*td, 0) : nullptr;
+    // (One in a class template has to know the instance around it.)
+    if (!params || (d->owning_scope && d->owning_scope->kind == ScopeKind::Class) || st.specializations_of(d).size() < 2) return nullptr;
+    const NodePtr filled = complete_defaulted_template_args(*type, st.target_info());
+    const Node& args = *(filled ? *filled : *type).children[1];
+    const bool pack = !params->children.empty() && params->children.back() && params->children.back()->is_pack;
+    if (pack ? args.children.size() + 1 < params->children.size() : args.children.size() != params->children.size()) return nullptr;
+    std::vector<const Node*> requested;
+    for (const NodePtr& a : args.children) {
+        if (!a || a->kind == NodeKind::PackExpansion) return nullptr;
+        requested.push_back(a.get());
+    }
+    const SpecMatch pick = select_specialization(st, *const_cast<Declaration*>(d), requested);
+    return pick.ambiguous && !pick.unproven && !pick.undecided && !pick.constraint_undecided ? written : nullptr;
+}
+
+// See constraint.h.
+const Node* ambiguous_class_specialization(const Node* type, SymbolTable& st, const Scope* scope) {
+    return ambiguous_specialization(type, st, scope, DeclKind::Type);
+}
+
+const Node* ambiguous_specialization_in(const Node& n, SymbolTable& st, const Scope* scope, bool declared) {
+    const auto complete = [&](const Node* type) { return ambiguous_class_specialization(type, st, scope); };
+    switch (n.kind) {
+        case NodeKind::VarDecl:
+            return declared ? nullptr : complete(ast_helpers::child_at(n, 0));
+        case NodeKind::SizeofType: case NodeKind::TypeidExpr:
+            return complete(ast_helpers::child_at(n, 0));
+        case NodeKind::NewExpr:   // the arguments of a placement are in front
+            return complete(ast_helpers::child_at(n, n.is_pack ? 1 : 0));
+        case NodeKind::BaseSpec:
+            return n.children.empty() ? nullptr : complete(n.children.back().get());
+        case NodeKind::CallExpr:
+            return complete(ast_helpers::child_at(n, 0));
+        case NodeKind::QualifiedName:
+            for (std::size_t i = 0; i + 1 < n.children.size(); ++i)
+                if (const Node* const found = complete(n.children[i].get())) return found;
+            return nullptr;
+        case NodeKind::FuncDef: {
+            if (const Node* const found = complete(ast_helpers::child_at(n, 0))) return found;
+            for (const NodePtr& part : n.children)
+                for (std::size_t i = 0; part && part->kind == NodeKind::ParamList && i < part->children.size(); ++i)
+                    if (const Node* const p = part->children[i].get(); p && p->kind == NodeKind::ParamDecl)
+                        if (const Node* const found = complete(ast_helpers::child_at(*p, 0))) return found;
+            return nullptr;
+        }
+        case NodeKind::TemplateId:
+            return ambiguous_specialization(&n, st, scope, DeclKind::Variable);
+        default:
+            return nullptr;
+    }
 }
 
 // See constraint.h.
@@ -2576,7 +2695,8 @@ ConstraintResult eval_requires_expr(const Node& re,
             return formed;
         }
         // `T1<V>{}`, `T1<V>::f()` where the constraints of `T1` refuse `V`.
-        if (e.kind == NodeKind::TemplateId && class_constraints_fail(e, st, eval_scope)) return false;
+        if (e.kind == NodeKind::TemplateId
+            && (class_constraints_fail(e, st, eval_scope) || unconverted_template_argument(e, st, eval_scope))) return false;
         // `t.~T()` calls the destructor of a class, and none for a scalar ([expr.prim.id.dtor]).
         if (e.kind == NodeKind::CallExpr && !e.children.empty() && e.children[0]
             && e.children[0]->is_destructor_name && !e.children[0]->children.empty()

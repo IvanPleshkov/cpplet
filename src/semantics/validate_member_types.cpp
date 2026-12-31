@@ -78,11 +78,16 @@ private:
     std::unordered_set<const Node*> laid_out_;   // those whose bases and members are looked at
     std::vector<const Node*> open_;              // the ones being looked at, the innermost last
 
-    void incomplete(const Node& type, const std::string& why) {
+    static DiagnosticLocation loc_of(const Node& n) {
         DiagnosticLocation loc;
-        loc.line = static_cast<std::uint32_t>(type.start_loc.line);
-        loc.column = static_cast<std::uint32_t>(type.start_loc.column);
-        loc.tu_index = type.tu_index;
+        loc.line = static_cast<std::uint32_t>(n.start_loc.line);
+        loc.column = static_cast<std::uint32_t>(n.start_loc.column);
+        loc.tu_index = n.tu_index;
+        return loc;
+    }
+
+    void incomplete(const Node& type, const std::string& why) {
+        const DiagnosticLocation loc = loc_of(type);
         std::string name;
         if (canonical::spell(type, name, st_.target_info())) name = " '" + name + "'";
         if (!diag_.has_error_at(loc)) diag_.error(loc, "a base or a member has the incomplete type" + name + why);
@@ -117,6 +122,10 @@ private:
         for (t = peel_cv(t); t && t->kind == NodeKind::ArrayType;) t = peel_cv(child_at(*t, 0));
         if (!t || (t->kind != NodeKind::NameRef && t->kind != NodeKind::QualifiedName && t->kind != NodeKind::TemplateId)
             || tree_has_dependent_name_ref(*t)) return;
+        if (ambiguous_class_specialization(t, st_, s)) {
+            if (const DiagnosticLocation at = loc_of(*t); !diag_.has_error_at(at)) diag_.error(at, kAmbiguousSpecialization);
+            return;
+        }
         const Declaration* const cls = class_instance_for_type(*t, st_, s, &registry_);
         if (!cls || !cls->ast_node) return;
         if (std::find(open_.begin(), open_.end(), cls->ast_node) != open_.end())

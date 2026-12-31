@@ -1,0 +1,33 @@
+// #2692 [temp.arg.nontype]/1: the argument of a parameter `double D` is a converted constant expression of type
+// `double`, in which no integer becomes a floating-point number, no floating-point number an integer, nothing a
+// pointer, and no value is lost ([expr.const]/18).
+enum E { X, Y };
+struct S { static constexpr int k = 2; };
+template<double D> struct Real { static constexpr int v = 1; };
+template<float F> struct Single { static constexpr int v = 1; };
+template<int... N> struct Whole { static constexpr int v = 1; };
+template<double... D> struct Reals { static constexpr int v = 1; };
+template<int* P> struct Address { static constexpr int v = 1; };
+template<unsigned char C> struct Byte { static constexpr int v = 1; };
+template<class T, T V> struct Constant { static constexpr int v = 1; };
+template<double D> constexpr int variable = 1;
+template<double D> using Alias = int;
+template<class T> struct Box { static constexpr int v = 1; };
+using Reference = int&;
+
+int main() {
+    Real<2> a;                                  // error
+    int b = Real<S::k>::v;                      // error
+    Real<X> c;                                  // error
+    Single<0.1> d;                              // error
+    Whole<1, 2.5> e;                            // error
+    Reals<1.0, 2> f;                            // error
+    Address<0> g;                               // error
+    Byte<300> h;                                // error (g++: a warning)
+    Constant<double, 1> i;                      // error
+    int j = variable<3>;                        // error
+    Alias<4> k = 1;                             // error
+    int l = Box<Reference*>::v;                 // error: no type, a pointer to a reference (#1376)
+    Whole<1, 'a', 3L, Y> fine;
+    return a.v + b + c.v + d.v + e.v + f.v + g.v + h.v + i.v + j + k + l + fine.v;
+}

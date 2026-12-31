@@ -12,6 +12,7 @@
 #include "semantics/ast_layout.h"
 #include "semantics/aggregate.h"
 #include "semantics/builtin_kinds.h"
+#include "semantics/canonical_name.h"
 #include "semantics/constraint.h"
 #include "semantics/constraint_values.h"
 #include "semantics/declaration.h"
@@ -27,6 +28,7 @@
 #include "semantics/symbol_table.h"
 #include "semantics/value_category.h"
 #include "semantics/overload.h"
+#include "semantics/overload_internal.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -11234,26 +11236,6 @@ void validate_volatile_nttp_args(const Node& tid, Diagnostics& diag, const targe
     }
 }
 
-// The integral BUILTIN (bool included) that template parameter `i` of the
-// template `d` declares, or null (a pack, a type, a template, any other
-// type, an index past the list).
-const Node* integral_nttp_type_at(const Declaration& d, std::size_t i) {
-    if (!d.template_decl_node) return nullptr;
-    const Node& td = *d.template_decl_node;
-    if (td.kind != NodeKind::TemplateDecl || td.children.empty()
-        || !td.children[0] || td.children[0]->kind != NodeKind::TemplateParamList)
-        return nullptr;
-    const Node& params = *td.children[0];
-    for (std::size_t k = 0; k <= i && k < params.children.size(); ++k)
-        if (!params.children[k] || params.children[k]->is_pack) return nullptr;
-    if (i >= params.children.size()) return nullptr;
-    const Node* p = params.children[i].get();
-    if (p->kind != NodeKind::TemplateNonTypeParam || p->children.empty()
-        || !p->children[0]) return nullptr;
-    const Node* t = nttp_param_builtin(*p->children[0]);
-    return t && int_kind_of(*t) ? t : nullptr;
-}
-
 std::string builtin_spelling(KeywordId kw, std::uint8_t mods) {
     std::string s;
     if (mods & kTypeModUnsigned) s += "unsigned ";
@@ -11263,48 +11245,6 @@ std::string builtin_spelling(KeywordId kw, std::uint8_t mods) {
     const std::string_view k = keyword_spelling(kw);
     s.append(k.data(), k.size());
     return s;
-}
-
-// #2605 review F2 — [temp.arg.nontype]/1: the argument of a parameter of
-// integral type is a converted constant expression of that type, and
-// [expr.const]/10 admits no floating-integral conversion in one: a
-// floating argument (`S<2.5L>`, `S<2.5 * 2>`) is ill-formed, never its
-// truncated value. CLASS templates only — a class template name is never
-// overloaded, so the head's template IS the one the argument goes to. A
-// FUNCTION template is judged where overload resolution sees every
-// candidate (ordinary lookup, ADL, friends, using-declarations):
-// `rank_template_candidate` (overload_signature.cpp) makes such a candidate not
-// viable, so `f<0.5>(ns::X{})` reaches an ADL `template<double D>` one
-// and a call with no viable candidate stays loud (r3: the r2 arm built
-// the overload set from one scope and refused valid ADL calls).
-void validate_floating_integral_nttp_args(const Node& tid, Diagnostics& diag,
-                                          const target::TargetInfo& ti) {
-    if (tid.kind != NodeKind::TemplateId || tid.children.size() != 2
-        || !tid.children[0] || !tid.children[1]
-        || tid.children[1]->kind != NodeKind::TemplateArgList) return;
-    const Node& head = *tid.children[0];
-    const Declaration* d = head.resolved_decl;
-    if (!d && head.kind == NodeKind::QualifiedName && !head.children.empty()
-        && head.children.back()) d = head.children.back()->resolved_decl;
-    if (!d || !d->template_decl_node || !d->ast_node
-        || d->ast_node->kind != NodeKind::ClassDecl) return;
-    const std::vector<const Declaration*> templates{d};
-    const Node& args = *tid.children[1];
-    for (std::size_t i = 0; i < args.children.size(); ++i) {
-        if (!args.children[i]) continue;
-        const Node* type = nullptr;
-        for (const Declaration* t : templates) {
-            type = integral_nttp_type_at(*t, i);
-            if (!type) break;
-        }
-        if (!type) continue;
-        const NodePtr f = fold_floating_constant(*args.children[i], ti);
-        if (!f) continue;
-        diag.error(loc_of_node(*args.children[i]),
-            "conversion from '" + builtin_spelling(f->keyword_id, f->type_modifiers)
-            + "' to '" + builtin_spelling(type->keyword_id, type->type_modifiers)
-            + "' in a converted constant expression");
-    }
 }
 
 // `why`: what in the evaluation is not constant ([expr.const]/5).
@@ -11535,16 +11475,41 @@ const Node* never_constant_in(const Node& expr) {
     return nullptr;
 }
 
-void validate_volatile_template_args(const Node& n, Diagnostics& diag,
-                                     const target::TargetInfo& ti) {
+void validate_template_arguments(const Node& n, SymbolTable& st, const Scope* scope, Diagnostics& diag, bool declared) {
     // Dependent bodies and substitution requirements own their diagnostics;
     // eagerly copied member ASTs are not evidence that a body is instantiated.
     if (n.kind == NodeKind::TemplateDecl || n.kind == NodeKind::RequiresExpr)
         return;
-    validate_volatile_nttp_args(n, diag, ti);
-    validate_floating_integral_nttp_args(n, diag, ti);   // #2605 r2 F2
+    if (const Scope* const own = st.scope_for(&n)) scope = own;
+    if (const Node* const type = ambiguous_specialization_in(n, st, scope, declared); type && !diag.has_error_at(loc_of_node(*type)))
+        diag.error(loc_of_node(*type), kAmbiguousSpecialization);
+    declared = n.kind == NodeKind::DeclModifierList && std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& m) {
+        return m && m->kind == NodeKind::TokenKw && (m->keyword_id == KeywordId::Extern
+            || (m->keyword_id == KeywordId::Static && scope && scope->kind == ScopeKind::Class)); });
+    if (n.kind == NodeKind::TemplateId) {
+        validate_volatile_nttp_args(n, diag, st.target_info());
+        // `Box<R*>` with `using R = int&;`
+        if (n.children.size() > 1 && n.children[1] && n.children[1]->kind == NodeKind::TemplateArgList)
+            for (const NodePtr& a : n.children[1]->children)
+                if (a && (a->kind == NodeKind::PointerType || a->kind == NodeKind::ReferenceType || a->kind == NodeKind::ArrayType)
+                    && !tree_has_dependent_name_ref(*a) && overload_internal::compound_type_cannot_be_formed(*a, st, scope)
+                    && !diag.has_error_at(loc_of_node(*a))) {
+                    std::string text;
+                    diag.error(loc_of_node(*a), "the type " + (canonical::spell(*a, text, st.target_info()) ? "'" + text + "'" : "written here")
+                                                    + " cannot be formed");
+                }
+        // Of a function template the candidates of the call are judged, by `rank_template_candidate`.
+        NodePtr parameter;
+        if (const Node* const a = unconverted_template_argument(n, st, scope, &parameter);
+            a && !diag.has_error_at(loc_of_node(*a))) {
+            const NodePtr of = infer_operand_type(*ast_helpers::peel_parens(a), st, scope, st.instance_registry());
+            std::string from, to;
+            if (of && canonical::spell(*of, from, st.target_info()) && canonical::spell(*parameter, to, st.target_info()))
+                diag.error(loc_of_node(*a), "conversion from '" + from + "' to '" + to + "' in a converted constant expression");
+        }
+    }
     for (const auto& child : n.children) {
-        if (child) validate_volatile_template_args(*child, diag, ti);
+        if (child) validate_template_arguments(*child, st, scope, diag, declared);
     }
 }
 

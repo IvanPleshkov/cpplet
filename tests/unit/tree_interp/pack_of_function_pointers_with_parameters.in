@@ -1,0 +1,32 @@
+// `template <int (*...Fs)(int, long)>`: the type of the parameters had only the first of `int, long`.
+#include <type_traits>
+int over(int a, long b) { return a + static_cast<int>(b); }
+int over(int a) { return a * 100; }
+int over(int a, char b) { return a * 1000 + b; }
+int minus(int a, long b) { return a - static_cast<int>(b); }
+int counted(int n, ...) { return n; }
+struct S { int v; };
+int members(S a, S* b, const S& c) { return a.v * 100 + b->v * 10 + c.v; }
+
+template <int (*...Fs)(int, long)> int sum(int a, long b) { return (Fs(a, b) + ... + 0); }
+template <int (*...Fs)(int a, long b)> int named(int a, long b) { return (Fs(a, b) * ... * 1); }
+template <int (*...Fs)(int, ...)> int variadic() { return (Fs(2, 3, 4) + ... + 0); }
+template <int (*...Fs)(int...)> int without_comma() { return (Fs(5, 3L, 'a') + ... + 0); }
+template <int (*...Fs)(S, S*, const S&)> int classes(S s) { return (Fs(s, &s, s) + ... + 0); }
+template <class T> struct Taken;
+template <class R, class... P> struct Taken<R (*)(P...)> { static constexpr int parameters = sizeof...(P); };
+template <int (*...Fs)(int, long)> int parameters() { return (Taken<decltype(Fs)>::parameters + ... + 0); }
+template <int (*...Fs)(int, long)> struct Table {
+    static int at(int i) { int (*all[])(int, long) = {Fs...}; return all[i](7, 2); }
+};
+
+int main() {
+    if (sum<over>(3, 4) != 7 || sum<over, minus>(3, 4) != 6 || sum<>(3, 4) != 0) return 50;
+    if (named<over, minus>(5, 2) != 21) return 51;
+    if (variadic<counted, counted>() != 4) return 52;
+    if (classes<members>(S{3}) != 333) return 53;
+    if (parameters<over, minus>() != 4) return 54;
+    if (Table<over, minus>::at(0) != 9 || Table<over, minus>::at(1) != 5) return 55;
+    if (without_comma<counted, counted>() != 10) return 56;
+    return 42;
+}

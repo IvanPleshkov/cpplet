@@ -1,0 +1,13 @@
+// #1598: the same in a function made from a template, reported where the template has it.
+template <class T, class U> struct Two { static int f() { return 1; } };
+template <class T, class U> struct Two<T*, U> { static int f() { return 2; } };
+template <class T, class U> struct Two<T, U*> { static int f() { return 3; } };
+
+template <class T> int calls() { return Two<T, T>::f(); }
+template <class T> int makes() {
+    Two<T, T> object;
+    return object.f();
+}
+template <class T> int unused() { return Two<T, T>::f(); }
+
+int main() { return calls<int>() + calls<int*>() + makes<char>() + makes<char*>(); }
