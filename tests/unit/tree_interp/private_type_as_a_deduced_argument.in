@@ -1,0 +1,46 @@
+// The type of an argument may be a private class of the function that has it: a requires-clause that asks something of
+// the deduced `U` needs no access to that name ([temp.deduct.general]/8 is about the names of the template itself).
+template <class A, class B> inline constexpr bool same = false;
+template <class A> inline constexpr bool same<A, A> = true;
+template <class U> concept NotInt = !same<U, int>;
+
+template <class U> requires (!same<U, int>) int f(U&& u) { return u.integer; }
+template <class U> int f(const U&, ...) { return 0; }
+template <NotInt U> int g(U&& u) { return u.integer; }
+template <NotInt U> struct W { int operator()(U u) const { return u.integer; } };
+
+template <class T> struct Opt {
+    T value; bool has = false;
+    template <class U = T> requires (!same<U, Opt>) Opt(U&& u) : value(static_cast<U&&>(u)), has(true) {}
+};
+
+// `typename T::type` is a name of the template: a private `type` is no `type`.
+template <class T> requires (!same<typename T::type, int>) int h(T) { return 1; }
+int h(...) { return 2; }
+struct Shown { using type = long; };
+class Hidden { using type = long; };
+
+class P {
+    struct Number { int kind = 0; int integer = 0; };
+    static P::Number make(bool t) { return Number{7, t ? 42 : 1}; }
+    static Opt<Number> closure(bool b) {
+        const auto truth = [](bool t) { return Number{7, t ? 42 : 1}; };
+        return truth(b);
+    }
+public:
+    static int run() {
+        const auto truth = [](bool t) { return Number{7, t ? 42 : 1}; };
+        if (f(make(true)) != 42) return 50;
+        if (f(truth(true)) != 42) return 51;
+        if (g(make(true)) != 42) return 52;
+        if (g(truth(true)) != 42) return 53;
+        if (W<P::Number>()(make(true)) != 42) return 54;
+        P::Number n = make(true);
+        if (f(n) != 42 || g(n) != 42) return 55;
+        const Opt<Number> r = closure(true);
+        if (!r.has || r.value.kind != 7 || r.value.integer != 42) return 56;
+        if (closure(false).value.integer != 1) return 57;
+        return h(Shown()) == 1 ? h(Hidden()) == 2 ? 42 : 59 : 58;
+    }
+};
+int main() { return P::run(); }

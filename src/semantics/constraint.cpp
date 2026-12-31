@@ -2414,6 +2414,22 @@ bool names_missing_member(const Node& n, SymbolTable& st, const Scope* scope) {
     });
 }
 
+// Has a substitution made a name in `n` (the `B` of `B::type` for `typename T::type`)?
+bool holds_substituted_name(const Node& n) {
+    return n.replaces_template_param || std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) {
+        return c && holds_substituted_name(*c); });
+}
+
+// Marks the members that `n` names as those of an argument whose names the one who wrote it, or the function that
+// has such a result, has access to (`Node::replaces_template_param`). The first name keeps its lookup.
+void open_the_members_named_in(Node& n) {
+    for (std::size_t i = 0; i < n.children.size(); ++i) {
+        if (!n.children[i]) continue;
+        if (n.kind == NodeKind::QualifiedName && i > 0) n.children[i]->replaces_template_param = true;
+        open_the_members_named_in(*n.children[i]);
+    }
+}
+
 // `same<typename T::type, int>`: an argument of the concept that names nothing makes the atoms
 // where its parameter stands not satisfied ([temp.constr.atomic]/3), and those alone.
 bool names_missing_argument(const Node& atom, const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
@@ -2425,8 +2441,14 @@ bool names_missing_argument(const Node& atom, const SubstitutionMap& mapping, co
                 || std::any_of(n.children.begin(), n.children.end(),
                                [&](const NodePtr& c) { return c && self(self, *c); });
         };
-        return a && qualified(qualified, *a) && !tree_has_dependent_name_ref(*a)
-            && type_provably_ill_formed(*a, st, scope);
+        if (!a || !qualified(qualified, *a) || tree_has_dependent_name_ref(*a) || !type_provably_ill_formed(*a, st, scope))
+            return false;
+        // `U` deduced as the private class `P::Number` from the result of a function of `P`: the clause around `U` need
+        // not have access to it. The `B::type` that `typename T::type` stands for is named here.
+        if (holds_substituted_name(*a)) return true;
+        const NodePtr given = deep_copy(*a);
+        open_the_members_named_in(*given);
+        return type_provably_ill_formed(*given, st, scope);
     };
     if (atom.kind == NodeKind::RequiresExpr || atom.kind == NodeKind::LambdaExpr) return false;
     if (atom.kind == NodeKind::NameRef) {
