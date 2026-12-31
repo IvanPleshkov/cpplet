@@ -4535,7 +4535,7 @@ static const Node* ast_enum_decl_of_type_name(const Node& t) {
     auto enum_of = [](const Node* n) -> const Node* {
         return n && n->resolved_decl && n->resolved_decl->ast_node
                 && n->resolved_decl->ast_node->kind == NodeKind::EnumDecl
-            ? n->resolved_decl->ast_node : nullptr;
+            ? n->resolved_decl->ast_node.get() : nullptr;
     };
     if (const Node* d = enum_of(&t)) return d;
     if (t.kind == NodeKind::QualifiedName && !t.children.empty()) {

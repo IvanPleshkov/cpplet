@@ -344,7 +344,7 @@ bool args_are_concrete_at(const Node& subtree,
             && !head.children.empty() && head.children.back()) {
             hd = head.children.back()->resolved_decl;
         }
-        const Node* td = hd ? hd->template_decl_node : nullptr;
+        const Node* td = hd ? hd->template_decl_node.get() : nullptr;
         if (td && !td->children.empty() && td->children[0]
             && td->children[0]->kind == NodeKind::TemplateParamList) {
             const auto& params = td->children[0]->children;

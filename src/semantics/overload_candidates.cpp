@@ -844,7 +844,7 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
             for (std::size_t k = 0; k < survivors.size(); ++k) {
                 const Candidate& c = survivors[k];
                 if (c.ranks.size() != args.size() + off) continue;
-                const Node* td = c.is_template ? c.decl->template_decl_node
+                const Node* td = c.is_template ? c.decl->template_decl_node.get()
                                                : nullptr;
                 const Node* fn = td ? template_wrapped_decl(*td)
                                     : c.decl->ast_node;
@@ -1465,7 +1465,7 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
             // old tier.
             const Declaration* prim = survivors[si].decl->specialization_of;
             if (prim && !st.specializations_of(prim).empty()) return false;
-            const Node* prim_td = prim ? prim->template_decl_node : nullptr;
+            const Node* prim_td = prim ? prim->template_decl_node.get() : nullptr;
             if (!prim_td) return false;
             for (std::size_t t : templates) {
                 const Node* td_t = survivors[t].decl->template_decl_node;

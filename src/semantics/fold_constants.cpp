@@ -416,7 +416,7 @@ FoldedValue category_constant(const target::TargetInfo& ti, const Scope* root, s
                                     category, DeclKind::Type);
     const Declaration* c = member(cls ? cls->introduced_scope : nullptr,
                                   name, DeclKind::Variable);
-    const Node* var = c ? c->ast_node : nullptr;
+    const Node* var = c ? c->ast_node.get() : nullptr;
     if (!var || var->kind != NodeKind::VarDecl || var->children.size() < 3
         || !var->children[2]) {
         return {};
@@ -2055,7 +2055,7 @@ ConstantSubobject constructed_object(const Node& type, const std::vector<const N
         if (!ctx.symbols) return {};
         def = constexpr_constructor(*ctx.symbols, *cls, args, written_in(ctx));
         const Declaration* const f = def.function;
-        chosen = def.tree ? def.tree.get() : f ? f->ast_node : nullptr;
+        chosen = def.tree ? def.tree.get() : f ? f->ast_node.get() : nullptr;
         if (!chosen || (f && ((!f->is_constexpr && !f->is_consteval && !chosen->is_defaulted) || class_with_member(*f) != cls))) return {};
         scope = def.tree ? def.scopes.front().get() : f->introduced_scope;
         if (chosen->is_defaulted && !args.empty()) {   // a copy
@@ -4173,7 +4173,7 @@ FoldedValue eval_member_function(const Declaration* d, const Node& x, const Fold
     const Node* const made = complete ? complete->type : type_of_complete_object(x, depth);
     const Declaration* const cls = d ? class_of_object(made, *d) : nullptr;
     if (d && may_override && !copy && may_be_virtual(*d)) d = final_overrider(*d, cls);
-    const Node* const fn = copy ? copy->tree.get() : d ? d->ast_node : nullptr;
+    const Node* const fn = copy ? copy->tree.get() : d ? d->ast_node.get() : nullptr;
     if (!d || d->kind != DeclKind::Function || (!d->is_constexpr && !d->is_consteval) || (d->is_template && !copy)
         || !fn || fn->kind != NodeKind::FuncDef || fn->children.empty() || !fn->children[0]
         || ast_helpers::has_explicit_object_parameter(*fn) || too_deep(depth)) return {};
@@ -4965,7 +4965,7 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                                 return value;
                             return value_from_the_backend([&] {
                                 const Declaration* const made = def.instance();
-                                return made ? made->ast_node : nullptr;
+                                return made ? made->ast_node.get() : nullptr;
                             }, arg_nodes, depth, ctx);
                         }
                         d = def.function;
@@ -5763,7 +5763,7 @@ std::optional<IntKind> call_result_kind(const Node& expr, const EvalCtx& ctx) {
     if (ctx.selected_definition) def = (*ctx.selected_definition)(*call, ctx.call_scope);
     const Declaration* f = def.function ? def.function : call->children[0]->resolved_decl;
     const Node* tree = def.tree ? def.tree.get()
-        : f && f->kind == DeclKind::Function && !f->is_template ? f->ast_node : nullptr;
+        : f && f->kind == DeclKind::Function && !f->is_template ? f->ast_node.get() : nullptr;
     if (const Node* const lambda = lambda_called(*call)) tree = lambda;
     if (!tree || (tree->kind != NodeKind::FuncDef && tree->kind != NodeKind::LambdaExpr) || tree->children.empty()
         || !tree->children[0]) return std::nullopt;
@@ -6361,7 +6361,7 @@ const Node* underlying_type_intrinsic_arg(const Node& n) {
 
 const Node* enumeration_named(const Node& type) {
     const Declaration* d = enumeration_type_decl_named(type);
-    return d ? d->ast_node : nullptr;
+    return d ? d->ast_node.get() : nullptr;
 }
 
 bool enumeration_value_keyable(const Declaration& enumeration) {
@@ -7133,7 +7133,7 @@ bool request_class_and_bases(const Node& type, SymbolTable& st, const Scope* sco
     if (!t || depth > 16) return false;
     if (request_class_instance(*t, st) || request_qualifying_classes(*t, st)) return true;
     const Declaration* const cls = class_instance_for_type(*t, st, scope, st.instance_registry());
-    const Node* const def = cls && !cls->is_template && !cls->template_decl_node ? cls->ast_node : nullptr;
+    const Node* const def = cls && !cls->is_template && !cls->template_decl_node ? cls->ast_node.get() : nullptr;
     if (!def || def->kind != NodeKind::ClassDecl) return false;
     const Scope* const inner = cls->introduced_scope ? cls->introduced_scope : scope;
     bool waits = false;
@@ -7671,7 +7671,7 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
         // inner call's own specification is its operand's (below).
         if (!st) return Throws::Undecided;
         const Declaration* d = callee.children[0]->resolved_decl;
-        const Node* fn = d && !d->is_template ? d->ast_node : nullptr;
+        const Node* fn = d && !d->is_template ? d->ast_node.get() : nullptr;
         if (fn && (fn->kind == NodeKind::FuncDecl || fn->kind == NodeKind::FuncDef)
             && !fn->children.empty()) {
             through_type = called_function_type(fn->children[0].get());
@@ -7771,7 +7771,7 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
         && callee.children[0] && callee.children[0]->kind == NodeKind::NameRef) {
         if (!st) return Throws::Undecided;
         const Declaration* d = callee.children[0]->resolved_decl;
-        const Node* var = d ? d->ast_node : nullptr;
+        const Node* var = d ? d->ast_node.get() : nullptr;
         if (var && (var->kind == NodeKind::ParamDecl || var->kind == NodeKind::VarDecl)
             && var->children.size() >= 2 && var->children[0]) {
             const Node* t = through_pinned_aliases(var->children[0].get());
@@ -8651,7 +8651,7 @@ const Node* exception_spec_of(const Node& fn) {
 // `sizeof(u)` with `template <class T> int f(T u)`: no name in it is dependent.
 static bool names_parameter_of_dependent_type(const Node& n) {
     const Declaration* const d = n.kind == NodeKind::NameRef ? n.resolved_decl : nullptr;
-    const Node* const p = d && d->kind == DeclKind::Variable ? d->ast_node : nullptr;
+    const Node* const p = d && d->kind == DeclKind::Variable ? d->ast_node.get() : nullptr;
     if (p && !d->synthesized_type && p->kind == NodeKind::ParamDecl && !p->children.empty() && p->children[0]
         && tree_has_dependent_name_ref(*p->children[0])) return true;
     return std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) {
@@ -8953,7 +8953,7 @@ bool value_initialization_known_throwing(const Node& operand, SymbolTable& st) {
         d = callee->resolved_decl ? callee->resolved_decl
                                   : callee->children.back()->resolved_decl;
     }
-    const Node* cls = d && d->kind == DeclKind::Type ? d->ast_node : nullptr;
+    const Node* cls = d && d->kind == DeclKind::Type ? d->ast_node.get() : nullptr;
     if (!cls || cls->kind != NodeKind::ClassDecl) return false;
     const Node* body = nullptr;
     for (const auto& c : cls->children) {
@@ -9220,7 +9220,7 @@ const Node* template_named_by(const Node& tid) {
         return n && (n->kind == NodeKind::ClassDecl || n->kind == NodeKind::UsingAliasDecl || n->kind == NodeKind::VarDecl);
     };
     if (const Declaration* const d = h->resolved_decl ? h->resolved_decl : leaf ? leaf->resolved_decl : nullptr)
-        return fixes_arguments(d->ast_node) ? d->template_decl_node : nullptr;
+        return fixes_arguments(d->ast_node) ? d->template_decl_node.get() : nullptr;
     if (!leaf || leaf == h || leaf->kind != NodeKind::NameRef || h->children.size() < 2) return nullptr;
     const Node* const owner = h->children[h->children.size() - 2].get();
     if (!owner || owner->kind != NodeKind::TemplateId) return nullptr;
@@ -9362,7 +9362,7 @@ const Node* parameter_of_argument(const Node& tid, std::size_t index) {
     const Declaration* d = head ? head->resolved_decl : nullptr;
     if (!d && head && head->kind == NodeKind::QualifiedName && !head->children.empty() && head->children.back())
         d = head->children.back()->resolved_decl;
-    const Node* td = d ? d->template_decl_node : nullptr;
+    const Node* td = d ? d->template_decl_node.get() : nullptr;
     const Node* params = td && td->kind == NodeKind::TemplateDecl && !td->children.empty()
         ? td->children[0].get() : nullptr;
     if (!params || params->children.empty()) return nullptr;
@@ -9528,7 +9528,7 @@ static const Node* integral_parameter_type(const Node& tid, std::size_t at, Symb
     }
     const Node* type = nullptr;
     for (const Declaration* const d : named) {
-        const Node* const td = d ? d->template_decl_node : nullptr;
+        const Node* const td = d ? d->template_decl_node.get() : nullptr;
         const Node* const params = td && td->kind == NodeKind::TemplateDecl && !td->children.empty()
             ? td->children[0].get() : nullptr;
         if (!params || params->kind != NodeKind::TemplateParamList || params->children.empty()) continue;
@@ -11625,7 +11625,7 @@ private:
         const LookupResult found = lookup_visible_at(st_, req, call.tu_order);
         bool declared = false, defined = false;
         for (const Declaration* const d : found.candidates) {
-            const Node* const f = d ? d->ast_node : nullptr;
+            const Node* const f = d ? d->ast_node.get() : nullptr;
             if (!f || d->kind != DeclKind::Function || !d->owning_scope || d->is_compiler_builtin || d->has_specialization
                 || d->is_specialization || !f->tu_order || f->tu_index != call.tu_index
                 || !(d->is_constexpr || d->is_consteval)) return false;
@@ -11656,7 +11656,7 @@ private:
         if (args && args->kind == NodeKind::TemplateArgList)
             for (const auto& a : args->children) calls(a.get());
         const Declaration* const d = head ? constant_name_decl(*head) : nullptr;
-        const Node* const td = d ? d->template_decl_node : nullptr;
+        const Node* const td = d ? d->template_decl_node.get() : nullptr;
         const Node* const params = td && td->kind == NodeKind::TemplateDecl ? ast_helpers::child_at(*td, 0) : nullptr;
         if (!args || !params || args->kind != NodeKind::TemplateArgList) return;
         for (std::size_t i = 0; i < args->children.size() && i < params->children.size(); ++i) {
@@ -11690,7 +11690,7 @@ private:
     static const Node* later(const Node& name) {
         if ((name.kind != NodeKind::NameRef && name.kind != NodeKind::QualifiedName) || name.is_dependent) return nullptr;
         const Declaration* const d = constant_name_decl(name);
-        const Node* const var = d && d->kind == DeclKind::Variable && !d->is_dependent ? d->ast_node : nullptr;
+        const Node* const var = d && d->kind == DeclKind::Variable && !d->is_dependent ? d->ast_node.get() : nullptr;
         if (!var || var->kind != NodeKind::VarDecl || var->children.size() < 3 || !var->children[0] || !var->children[1] || !var->children[2]
             || !name.tu_order || var->tu_order <= name.tu_order || var->tu_index != name.tu_index) return nullptr;
         // The bodies of a class see all of its members, their initializers too ([class.mem.general]/7).
@@ -11707,7 +11707,7 @@ private:
         switch (e.kind) {
         case NodeKind::NameRef: case NodeKind::QualifiedName: {
             const Declaration* const d = constant_name_decl(e);
-            const Node* const var = d && d->kind == DeclKind::Variable ? d->ast_node : nullptr;
+            const Node* const var = d && d->kind == DeclKind::Variable ? d->ast_node.get() : nullptr;
             return var && var->kind == NodeKind::VarDecl && !var->children.empty() && var->children[0] && is_builtin(*var->children[0])
                 && nttp_param_builtin(*var->children[0])->keyword_id != KeywordId::Auto;
         }
@@ -11729,7 +11729,7 @@ private:
         const Node* const callee = ast_helpers::child_at(call, 0);
         const Declaration* const d = callee && (callee->kind == NodeKind::NameRef || callee->kind == NodeKind::QualifiedName)
             ? constant_function_decl(*callee) : nullptr;
-        const Node* const f = d && !d->is_template && !d->is_dependent ? d->ast_node : nullptr;
+        const Node* const f = d && !d->is_template && !d->is_dependent ? d->ast_node.get() : nullptr;
         return f && (f->kind == NodeKind::FuncDef || f->kind == NodeKind::FuncDecl) && f->children.size() > 2 && f->children[2]
                 && f->children[2]->kind == NodeKind::ParamList ? f : nullptr;
     }
@@ -12312,7 +12312,7 @@ bool names_constant_object(const Node& a, bool address = false) {
     const Declaration* d = constant_name_decl(a);
     if (!d) return false;
     if (d->kind == DeclKind::Function) return true;
-    const Node* var = d->kind == DeclKind::Variable ? d->ast_node : nullptr;
+    const Node* var = d->kind == DeclKind::Variable ? d->ast_node.get() : nullptr;
     if (!var || var->kind != NodeKind::VarDecl || var->children.empty()) return false;
     if (address && (d->is_static_local || d->is_static_member
                     || (d->owning_scope

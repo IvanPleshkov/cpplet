@@ -1394,7 +1394,7 @@ LogicalNotVerdict logical_not_verdict(const Node* t, const Node& operand,
         ed = v->children.back()->resolved_decl;
     const Node* enum_node =
         ed && ed->ast_node && ed->ast_node->kind == NodeKind::EnumDecl
-            ? ed->ast_node : nullptr;
+            ? ed->ast_node.get() : nullptr;
     if (!enum_node && operand.resolved_decl
         && operand.resolved_decl->kind == DeclKind::Enumerator
         && operand.resolved_decl->enum_decl_node

@@ -515,7 +515,7 @@ bool qualified_pattern_is_dependent(
         return true;
     }
     // `decltype(x)` with an earlier parameter `T x` ([basic.scope.param]).
-    if (const Node* const param = n.kind == NodeKind::NameRef && n.resolved_decl ? n.resolved_decl->ast_node : nullptr;
+    if (const Node* const param = n.kind == NodeKind::NameRef && n.resolved_decl ? n.resolved_decl->ast_node.get() : nullptr;
         param && param->kind == NodeKind::ParamDecl && !param->children.empty() && param->children[0]
         && qualified_pattern_is_dependent(*param->children[0], type_param_names)) return true;
     for (const auto& c : n.children) {

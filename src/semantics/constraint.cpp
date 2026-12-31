@@ -346,7 +346,7 @@ const Node* template_decl_for_head(const Node& tid, const Scope* scope) {
             }
         }
     }
-    return d ? d->template_decl_node : nullptr;
+    return d ? d->template_decl_node.get() : nullptr;
 }
 
 }  // namespace
@@ -1029,7 +1029,7 @@ bool class_constraints_fail(const Node& tid, SymbolTable& st, const Scope* scope
 // See constraint.h.
 const Node* unconverted_template_argument(const Node& tid, SymbolTable& st, const Scope* scope, NodePtr* parameter) {
     const Declaration* const d = named_type_or_variable_template(tid, st, scope);
-    const Node* const td = d && d->is_template ? d->template_decl_node : nullptr;
+    const Node* const td = d && d->is_template ? d->template_decl_node.get() : nullptr;
     const Node* const params = td && td->kind == NodeKind::TemplateDecl ? ast_helpers::child_at(*td, 0) : nullptr;
     const Node& args = *tid.children[tid.children.size() < 2 ? 0 : 1];
     if (!params || args.kind != NodeKind::TemplateArgList) return nullptr;
@@ -1086,7 +1086,7 @@ static const Node* ambiguous_specialization(const Node* type, SymbolTable& st, c
     }
     if (!type || type->kind != NodeKind::TemplateId || tree_has_dependent_name_ref(*type)) return nullptr;
     const Declaration* const d = named_type_or_variable_template(*type, st, scope);
-    const Node* const td = d && d->kind == of && d->is_template ? d->template_decl_node : nullptr;
+    const Node* const td = d && d->kind == of && d->is_template ? d->template_decl_node.get() : nullptr;
     const Node* const params = td && td->kind == NodeKind::TemplateDecl ? ast_helpers::child_at(*td, 0) : nullptr;
     // (One in a class template has to know the instance around it.)
     if (!params || (d->owning_scope && d->owning_scope->kind == ScopeKind::Class) || st.specializations_of(d).size() < 2) return nullptr;
@@ -2792,7 +2792,7 @@ ConstraintResult eval_requires_expr(const Node& re,
                     && !head->children.empty() && head->children.back())
                     head = head->children.back().get();
                 const Declaration* primary = head->resolved_decl;
-                const Node* cls = primary && primary->is_template ? primary->ast_node : nullptr;
+                const Node* cls = primary && primary->is_template ? primary->ast_node.get() : nullptr;
                 if (cls && cls->kind == NodeKind::ClassDecl
                     && std::none_of(cls->children.begin(), cls->children.end(),
                            [](const NodePtr& c) { return c && c->kind == NodeKind::ClassBody; })
@@ -6571,7 +6571,7 @@ static bool asks_a_concept(const Node& n, int depth) {
 
 const Node* requirement_behind_constant(const Node& name, int depth) {
     const Declaration* const d = name.kind == NodeKind::NameRef && depth < 16 ? name.resolved_decl : nullptr;
-    const Node* const var = d && d->kind == DeclKind::Variable && d->is_constexpr ? d->ast_node : nullptr;
+    const Node* const var = d && d->kind == DeclKind::Variable && d->is_constexpr ? d->ast_node.get() : nullptr;
     if (!var || var->kind != NodeKind::VarDecl || var->children.size() < 3 || !var->children[0] || !var->children[2]) return nullptr;
     const Node* const type = ast_helpers::peel_cv(var->children[0].get());
     return type && type->kind == NodeKind::BuiltinType && type->keyword_id == KeywordId::Bool

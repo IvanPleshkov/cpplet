@@ -294,7 +294,7 @@ bool names_differ(const Node* a, const Scope* a_scope, const Node* b, const Scop
                 for (const Declaration* const c : hit.candidates) out.found.push_back(c);
                 if (hit.candidates.size() == 1) d = hit.candidates[0];
             }
-            const Node* const made = d && d->kind == DeclKind::Type && !d->is_template ? d->ast_node : nullptr;
+            const Node* const made = d && d->kind == DeclKind::Type && !d->is_template ? d->ast_node.get() : nullptr;
             const std::size_t slot = made && made->kind == NodeKind::UsingAliasDecl ? 1 : 0;
             if (!made || (slot == 0 && made->kind != NodeKind::TypedefDecl) || made->children.size() <= slot
                 || !d->owning_scope) return out;
@@ -518,7 +518,7 @@ bool is_plain_type(const Node& type, const std::vector<std::string_view>& parame
             return !type.children.empty() && type.children[0] && is_plain_type(*type.children[0], parameters);
         case NodeKind::NameRef: {
             if (std::find(parameters.begin(), parameters.end(), type.text) != parameters.end()) return true;
-            const Node* const d = type.resolved_decl ? type.resolved_decl->ast_node : nullptr;
+            const Node* const d = type.resolved_decl ? type.resolved_decl->ast_node.get() : nullptr;
             return d && !type.resolved_decl->is_template
                 && (d->kind == NodeKind::ClassDecl || d->kind == NodeKind::EnumDecl);
         }

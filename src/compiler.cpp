@@ -1023,6 +1023,7 @@ std::optional<int> Compiler::run_once(Stage stop) {
         return !dump_after_pass_.empty() && dump_after_pass_ == name;
     };
 
+    NodeKeeper named_nodes;   // of the trees that go before the declarations which name them; it goes last
     NodePtr root;
     SymbolTable st(*target_);
     InstanceRegistry registry;

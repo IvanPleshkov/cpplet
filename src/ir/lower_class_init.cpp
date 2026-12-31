@@ -4284,7 +4284,7 @@ const Node* Lowerer::declared_scalar_builtin(const Node* n,
                     && !n->children.empty() && n->children.back()) {
                     d = n->children.back()->resolved_decl;
                 }
-                const Node* ad = d ? d->ast_node : nullptr;
+                const Node* ad = d ? d->ast_node.get() : nullptr;
                 if (ad && ad->children.size() >= 2
                     && ad->kind == NodeKind::UsingAliasDecl) {
                     n = ad->children[1].get();
@@ -4377,7 +4377,7 @@ const Node* Lowerer::enum_named_by(const Node& n) {
         && n.children.back()) {
         d = n.children.back()->resolved_decl;
     }
-    const Node* ad = d ? d->ast_node : nullptr;
+    const Node* ad = d ? d->ast_node.get() : nullptr;
     return ad && ad->kind == NodeKind::EnumDecl ? ad : nullptr;
 }
 
@@ -4425,7 +4425,7 @@ bool Lowerer::declared_pointer_cv(const Node* n, std::vector<unsigned>& out,
                     && !n->children.empty() && n->children.back()) {
                     d = n->children.back()->resolved_decl;
                 }
-                const Node* ad = d ? d->ast_node : nullptr;
+                const Node* ad = d ? d->ast_node.get() : nullptr;
                 if (ad && ad->children.size() >= 2
                     && ad->kind == NodeKind::UsingAliasDecl) {
                     n = ad->children[1].get();
@@ -4453,7 +4453,7 @@ bool Lowerer::declared_pointer_cv(const Node* n, std::vector<unsigned>& out,
             && t->children.back()) {
             d = t->children.back()->resolved_decl;
         }
-        const Node* ad = d ? d->ast_node : nullptr;
+        const Node* ad = d ? d->ast_node.get() : nullptr;
         if (ad && ad->children.size() >= 2
             && ad->kind == NodeKind::UsingAliasDecl) {
             return ad->children[1].get();
@@ -4501,7 +4501,7 @@ bool Lowerer::declared_pointer_cv(const Node* n, std::vector<unsigned>& out,
         && n->children.back()) {
         d = n->children.back()->resolved_decl;
     }
-    const Node* ad = d ? d->ast_node : nullptr;
+    const Node* ad = d ? d->ast_node.get() : nullptr;
     if (!ad || (ad->kind != NodeKind::ClassDecl
                 && ad->kind != NodeKind::EnumDecl)) {
         return false;
@@ -7008,7 +7008,7 @@ bool SemanticBindingVeto::selects(const Function& ctor, bool allow_explicit) con
         const ::Declaration* const decl = cs ? cs->owning_decl : nullptr;
         const ::Declaration* const best =
             decl ? best_constructor_if_plain(*decl, ranked_args(made), *st, scope, reg, allow_explicit) : nullptr;
-        chosen = best ? best->ast_node : nullptr;
+        chosen = best ? best->ast_node.get() : nullptr;
     }
     return chosen == ctor.ast_back;
 }

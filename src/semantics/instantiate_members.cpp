@@ -1617,7 +1617,7 @@ NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
     // w11-r2 — the member's initialiser is a BODY: its non-type
     // parameters carry their declared types (`stamp_nttp_arguments`).
     {
-        const Node* td = body_decl ? body_decl->template_decl_node : nullptr;
+        const Node* td = body_decl ? body_decl->template_decl_node.get() : nullptr;
         if (!td && primary) td = primary->template_decl_node;
         if (td && td->kind == NodeKind::TemplateDecl && !td->children.empty()) {
             stamp_nttp_arguments({td->children[0].get()}, mapping,

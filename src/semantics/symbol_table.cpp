@@ -260,7 +260,7 @@ void SymbolTable::forget_freed_nodes(
     // keeps, declaration.h): a single link is nulled, a list loses the
     // entry.
     auto gone = [&](const Node* p) { return p && freed.count(p) != 0; };
-    auto drop = [&](std::vector<const Node*>& v) {
+    auto drop = [&](std::vector<NodeLink>& v) {
         v.erase(std::remove_if(v.begin(), v.end(), gone), v.end());
     };
     for (const auto& up : decls_) {

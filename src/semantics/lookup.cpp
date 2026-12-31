@@ -3310,7 +3310,7 @@ void apply_global_qualifier(const SymbolTable& st, const Node& name_node,
 
 // See lookup.h.
 bool scope_of_a_concept(const Scope* scope) {
-    const Node* n = scope ? scope->ast_node : nullptr;
+    const Node* n = scope ? scope->ast_node.get() : nullptr;
     return n && n->kind == NodeKind::TemplateDecl
         && std::any_of(n->children.begin(), n->children.end(), [](const NodePtr& c) {
                return c && c->kind == NodeKind::ConceptDecl;

@@ -354,7 +354,7 @@ const Node* made_function(const NotedAtom& a, SymbolTable& st) {
     if (!a.function_template || !st.instance_registry()) return nullptr;
     const Declaration* const made = find_existing_instance(*a.function_template, a.single(), a.several(), nullptr, st,
                                                            *st.instance_registry());
-    return made ? made->ast_node : nullptr;
+    return made ? made->ast_node.get() : nullptr;
 }
 
 bool is_part_of(const Node& n, const Node& tree) {

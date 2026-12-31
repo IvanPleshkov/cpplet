@@ -1695,7 +1695,7 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
             // Quick path — already equal structurally.
             if (types_equal_with_identity(la, lp, st.target_info())) return true;
             const Node* tdecl = (primary && primary->template_decl_node)
-                ? primary->template_decl_node : nullptr;
+                ? primary->template_decl_node.get() : nullptr;
             const Node* params_list = nullptr;
             if (tdecl && tdecl->kind == NodeKind::TemplateDecl
                 && !tdecl->children.empty()

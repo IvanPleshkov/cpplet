@@ -487,8 +487,8 @@ bool converting_ctor_accepts(const Declaration& target_cls_ref,
         if (a.rank != b.rank) return a.rank < b.rank;
         if (a.by_reference && b.by_reference && a.bind != b.bind) return a.bind < b.bind;
         if (a.decl->is_template != b.decl->is_template) return b.decl->is_template;
-        const Node* const ta = a.decl->is_template ? a.decl->template_decl_node : nullptr;
-        const Node* const tb = ta ? b.decl->template_decl_node : nullptr;
+        const Node* const ta = a.decl->is_template ? a.decl->template_decl_node.get() : nullptr;
+        const Node* const tb = ta ? b.decl->template_decl_node.get() : nullptr;
         if (!tb) return false;
         if (is_more_specialized(*ta, *tb, st.target_info(), 1)) return true;
         return a.decl->associated_constraints() && !is_more_specialized(*tb, *ta, st.target_info(), 1)
@@ -765,7 +765,7 @@ Reason unknown_reason(const Node& arg_type, const Node& referent) {
             h = h->children.back().get();
         }
         const Declaration* hd = h ? h->resolved_decl : nullptr;
-        const Node* dn = hd ? hd->ast_node : nullptr;
+        const Node* dn = hd ? hd->ast_node.get() : nullptr;
         if (dn && dn->kind == NodeKind::TemplateDecl) {
             dn = template_wrapped_decl(*dn);
         }

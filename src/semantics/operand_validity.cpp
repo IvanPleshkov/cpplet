@@ -604,7 +604,7 @@ private:
             if (!d || !d->is_template || !st_.specializations_of(d).empty()) return false;
         }
         if (!d) d = type.resolved_decl;
-        const Node* cls = d && d->kind == DeclKind::Type ? d->ast_node : nullptr;
+        const Node* cls = d && d->kind == DeclKind::Type ? d->ast_node.get() : nullptr;
         if (cls && cls->kind == NodeKind::TemplateDecl && !cls->children.empty()) cls = cls->children.back().get();
         return cls && cls->kind == NodeKind::ClassDecl
             && std::none_of(cls->children.begin(), cls->children.end(), [](const NodePtr& c) {
@@ -2281,7 +2281,7 @@ private:
         // A constructor template of a parameter's class could convert an operand;
         // the ranking does not deduce it from the operand's cv and value category.
         const auto converts_by_template = [&](const Declaration* d) {
-            const Node* const fn = d ? d->ast_node : nullptr;
+            const Node* const fn = d ? d->ast_node.get() : nullptr;
             if (!second || (d && d->is_template)) return false;   // deduced, never converted to
             if (!fn || (fn->kind != NodeKind::FuncDef && fn->kind != NodeKind::FuncDecl)
                 || fn->children.size() < 3 || !fn->children[2]) return false;

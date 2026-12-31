@@ -532,7 +532,7 @@ const Declaration* enumeration_without_base(const Node* type, SymbolTable& st, c
     type = type ? ast_helpers::peel_cv(type) : nullptr;
     if (!type || (type->kind != NodeKind::NameRef && type->kind != NodeKind::QualifiedName) || tree_has_dependent_name_ref(*type)) return nullptr;
     const Declaration* const d = class_decl_for_type(*type, st, scope, st.instance_registry());
-    const Node* const e = d ? d->ast_node : nullptr;
+    const Node* const e = d ? d->ast_node.get() : nullptr;
     return e && e->kind == NodeKind::EnumDecl && e->keyword_id != KeywordId::Class && e->keyword_id != KeywordId::Struct
             && !ast_helpers::enum_decl_parts(*e).base ? d : nullptr;
 }

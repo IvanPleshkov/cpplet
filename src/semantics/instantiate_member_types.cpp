@@ -840,7 +840,7 @@ NodePtr spell_injected_class_name(NodePtr t, const Declaration& cls,
             && !head.children.empty() && head.children.back()) {
             d = head.children.back()->resolved_decl;
         }
-        const Node* td = d ? d->template_decl_node : nullptr;
+        const Node* td = d ? d->template_decl_node.get() : nullptr;
         if (!td || td->children.empty() || !td->children[0]
             || td->children[0]->kind != NodeKind::TemplateParamList
             || td->children[0]->children.empty()) {
@@ -989,7 +989,7 @@ void fold_member_decltypes_through_mapping(
                                                         : nullptr;
         const Node* fn = fd && fd->kind == DeclKind::Function
                 && fd->owning_scope == cs && !fd->is_template
-                && !fd->template_decl_node ? fd->ast_node : nullptr;
+                && !fd->template_decl_node ? fd->ast_node.get() : nullptr;
         if (fn && fn->kind == NodeKind::DeclModifierList
             && !fn->children.empty()) {
             fn = fn->children.back().get();
@@ -1197,7 +1197,7 @@ void type_member_expressions(NodePtr& slot, const Node& qname, const Declaration
     NodePtr written;
     if (member->kind == DeclKind::Function) {
         const Node* fn = call && !member->is_template && !member->template_decl_node
-            ? member->ast_node : nullptr;
+            ? member->ast_node.get() : nullptr;
         if (fn && fn->kind == NodeKind::DeclModifierList && !fn->children.empty())
             fn = fn->children.back().get();
         if (!fn || (fn->kind != NodeKind::FuncDecl && fn->kind != NodeKind::FuncDef)

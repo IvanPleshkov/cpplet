@@ -514,7 +514,7 @@ static bool concrete_template_id_names_nothing(
         return false;
     };
     for (const Declaration* spec : st.specializations_of(&prim)) {
-        const Node* sa = spec ? spec->specialization_args : nullptr;
+        const Node* sa = spec ? spec->specialization_args.get() : nullptr;
         if (!sa || sa->kind != NodeKind::TemplateArgList) return false;
         for (const auto& a : sa->children) {
             if (!a || !simple_spec_pattern(*a, 0)) {
@@ -718,7 +718,7 @@ static bool member_missing_in_declared_class(const Node& qn, const SubstitutionM
         }
         if (all_type_params) {
             for (const Declaration* spec : st.specializations_of(prim)) {
-                const Node* sa = spec ? spec->specialization_args : nullptr;
+                const Node* sa = spec ? spec->specialization_args.get() : nullptr;
                 if (!sa || sa->kind != NodeKind::TemplateArgList
                     || class_has_any_base(spec)) {
                     return verdict_keep_trait(dbg, leaf);
@@ -756,7 +756,7 @@ static bool member_missing_in_declared_class(const Node& qn, const SubstitutionM
         // read, never its `true`.
         bool may_supply = false;
         for (const Declaration* spec : st.specializations_of(prim)) {
-            const Node* sa = spec ? spec->specialization_args : nullptr;
+            const Node* sa = spec ? spec->specialization_args.get() : nullptr;
             const Node* p0 = (sa && sa->kind == NodeKind::TemplateArgList
                               && !sa->children.empty())
                                  ? sa->children[0].get() : nullptr;

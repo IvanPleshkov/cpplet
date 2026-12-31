@@ -1,0 +1,14 @@
+// #3537 — a lambda with an explicit object parameter that is called where it is written. The call is made anew with
+// copies of its parts, and the declarations of `self` and `n` still named the parts that were gone: every later look at
+// them read freed memory (tools/memory-check.sh).
+struct C {
+    int m = 3;
+    int run() { return [this](this auto&& self, int n) -> int { return n == 4 ? m : 1 + self(n + 1); }(0); }
+    template <class T> T run_as() { return [this](this auto&& self, T n) -> T { return n == 4 ? m : 1 + self(T(n + 1)); }(T(1)); }
+};
+int main() {
+    if (C().run() != 7) return 50;
+    if (C().run_as<long>() != 6) return 51;
+    if ([](this auto self, int n) -> int { return n ? n + self(n - 1) : 0; }(4) != 10) return 52;
+    return 42;
+}

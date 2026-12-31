@@ -561,7 +561,7 @@ private:
         const Declaration* const named = type.kind == NodeKind::BuiltinType || type.kind == NodeKind::PointerType
                 || type.kind == NodeKind::MemberPointerType || type.kind == NodeKind::FunctionType
             ? nullptr : class_decl_for_type(type, st_, s, st_.instance_registry());
-        return named && named->ast_node && named->ast_node->kind == NodeKind::EnumDecl ? named->ast_node : nullptr;
+        return named && named->ast_node && named->ast_node->kind == NodeKind::EnumDecl ? named->ast_node.get() : nullptr;
     }
 
     static bool is_extended_float(const Node& type) {

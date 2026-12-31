@@ -43,6 +43,34 @@ void NodeLiveTicket::edited() const noexcept {
     if (named_) ++g_named_node_epoch;
 }
 std::uint64_t nodes_alive() { return g_nodes_alive; }
+
+namespace {
+NodeKeeper* g_node_keeper = nullptr;
+// The node has left the tree, as if it were deleted: what a cache read of it is stale.
+void left_the_tree(const Node& n) {
+    n.live_ticket_.edited();
+    for (const NodePtr& c : n.children) if (c) left_the_tree(*c);
+}
+}
+void NodeLink::tie() const noexcept {
+    if (node_ && node_->named.count != 255) ++node_->named.count;
+}
+// After the run its nodes are gone, and a link that a cache of the process still holds must not touch one.
+void NodeLink::untie() const noexcept {
+    if (node_ && g_node_keeper && node_->named.count != 255) --node_->named.count;
+}
+NodeKeeper::NodeKeeper() noexcept : outer_(g_node_keeper) { g_node_keeper = this; }
+NodeKeeper::~NodeKeeper() {
+    g_node_keeper = nullptr;
+    for (Node* n : kept_) delete n;
+    g_node_keeper = outer_;
+}
+bool NodeKeeper::take(Node* n) {
+    if (!g_node_keeper) return false;
+    left_the_tree(*n);
+    g_node_keeper->kept_.push_back(n);
+    return true;
+}
 std::uint64_t named_node_epoch() { return g_named_node_epoch; }
 void bump_named_node_epoch() { ++g_named_node_epoch; }
 

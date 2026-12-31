@@ -4100,7 +4100,7 @@ bool belongs_to_std(const Declaration& d) {
     const Scope* outermost = nullptr;
     for (const Scope* s = d.owning_scope; s && s->parent; s = s->parent)
         if (s->kind == ScopeKind::Namespace) outermost = s;
-    const Node* ns = outermost ? outermost->ast_node : nullptr;
+    const Node* ns = outermost ? outermost->ast_node.get() : nullptr;
     return ns && ns->kind == NodeKind::NamespaceDecl && !ns->children.empty()
            && ns->children[0]->kind == NodeKind::NameRef && ns->children[0]->text == "std";
 }
@@ -4420,7 +4420,7 @@ bool Lowerer::static_definition_on_use(const Scope* scope) {
         if (!instance->specialization_of || !instance->specialization_args)
             return false;
         const auto is_explicit = [](const Declaration* spec) {
-            const Node* const head = spec ? spec->template_decl_node : nullptr;
+            const Node* const head = spec ? spec->template_decl_node.get() : nullptr;
             return head && !head->children.empty() && head->children[0]
                 && head->children[0]->kind == NodeKind::TemplateParamList && head->children[0]->children.empty();
         };

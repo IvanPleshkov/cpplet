@@ -826,7 +826,7 @@ inline OpCallCategory return_type_category(const Node* rt) {
                                                      : OpCallCategory::Builtin;
             }
             const Declaration* d = op->resolved_decl;
-            const Node* decl = d ? d->ast_node : nullptr;
+            const Node* decl = d ? d->ast_node.get() : nullptr;
             if (!decl
                 || (decl->kind != NodeKind::VarDecl
                     && decl->kind != NodeKind::ParamDecl)

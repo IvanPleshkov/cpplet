@@ -3404,7 +3404,7 @@ bool implicit_default_nothrow(const Declaration* cls, SymbolTable& st, bool* und
         if (!constructs(name, base->owning_scope)) return false;
     }
     for (const Declaration* member : default_initialized_members(cls)) {
-        const Node* field = member ? member->ast_node : nullptr;
+        const Node* field = member ? member->ast_node.get() : nullptr;
         if (!field || field->children.empty() || !field->children[0]) continue;
         const Node* const init = member_initializer(*field);
         if (!init) {

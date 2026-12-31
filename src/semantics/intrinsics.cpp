@@ -613,7 +613,7 @@ const Node* unique_callee_return_type(const Node& callee,
     // is the declaration that `decltype` belongs to: its own return
     // type cannot answer `f()`. Its earlier declarations do.
     const auto return_type_in_progress = [](const Declaration* d) {
-        const Node* fn = d ? d->ast_node : nullptr;
+        const Node* fn = d ? d->ast_node.get() : nullptr;
         return fn
             && (fn->kind == NodeKind::FuncDef || fn->kind == NodeKind::FuncDecl)
             && !fn->children.empty() && fn->children[0]

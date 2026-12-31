@@ -82,7 +82,7 @@ private:
         const Declaration* const member = n.children[1]->resolved_decl;
         const Scope* const home = member ? member->owning_scope : nullptr;
         const Declaration* const cls = home && home->kind == ScopeKind::Class ? home->owning_decl : nullptr;
-        return cls && cls->ast_node && cls->ast_node->kind == NodeKind::ClassDecl ? cls->ast_node : nullptr;
+        return cls && cls->ast_node && cls->ast_node->kind == NodeKind::ClassDecl ? cls->ast_node.get() : nullptr;
     }
 
     // Is argument `i` of the template `head` a type, whatever overload it is? For `template <template <class> class>`

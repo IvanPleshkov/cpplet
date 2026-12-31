@@ -2426,7 +2426,7 @@ Function* Lowerer::resolve_unary_op_target(const Node& n) {
     // knows no function with an explicit object parameter (`auto operator++(this Self&, int)`).
     // Without a pin `target` is the prefix function here.
     bool postfix_pinned = false;
-    if (const Node* const pinned = n.kind == NodeKind::PostfixUnaryOp && n.resolved_decl ? n.resolved_decl->ast_node : nullptr;
+    if (const Node* const pinned = n.kind == NodeKind::PostfixUnaryOp && n.resolved_decl ? n.resolved_decl->ast_node.get() : nullptr;
         pinned && pinned->children.size() > 2 && pinned->children[2]
         && pinned->children[2]->kind == NodeKind::ParamList) {
         const Scope* const owner = n.resolved_decl->owning_scope;

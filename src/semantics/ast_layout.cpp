@@ -778,14 +778,14 @@ std::optional<std::int64_t> alignment_of_operand(const Node& operand, std::int64
     const Node* const op = ast_helpers::peel_parens(&operand);
     const Declaration* const d = op->kind == NodeKind::MemberAccess ? member_access_field_decl(*op, st, scope, st.instance_registry())
                                                                     : pinned_decl(*op);
-    const Node* const decl = d && d->kind == DeclKind::Variable ? d->ast_node : nullptr;
+    const Node* const decl = d && d->kind == DeclKind::Variable ? d->ast_node.get() : nullptr;
     const bool has_type = decl && (decl->kind == NodeKind::VarDecl || decl->kind == NodeKind::ParamDecl || decl->kind == NodeKind::FieldDecl)
         && !decl->children.empty() && decl->children[0];
     const std::optional<std::int64_t> of_alias = alignment_of_alias(has_type ? *decl->children[0] : *op, read);
     if (!of_alias) return std::nullopt;
     if (*of_alias > 0) natural = *of_alias;
     if (!has_type) return natural;
-    const Node* const cls = d->owning_scope && d->owning_scope->kind == ScopeKind::Class ? d->owning_scope->ast_node : nullptr;
+    const Node* const cls = d->owning_scope && d->owning_scope->kind == ScopeKind::Class ? d->owning_scope->ast_node.get() : nullptr;
     const Node* body = cls && cls->kind == NodeKind::ClassBody ? cls : nullptr;
     if (cls && !body)
         for (const auto& c : cls->children)

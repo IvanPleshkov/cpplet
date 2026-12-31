@@ -215,7 +215,7 @@ void clone_body_scopes(SymbolTable& st, const Node& orig, Node& copy,
         if (n.kind == NodeKind::LambdaExpr && !n.text.empty()) {
             const auto* const named = st.root().find_direct(n.text);
             Node* const closure = named && named->size() == 1 && named->front()->ast_node != &n
-                ? const_cast<Node*>(named->front()->ast_node) : nullptr;
+                ? const_cast<Node*>(named->front()->ast_node.get()) : nullptr;
             Scope* const members = closure && closure->kind == NodeKind::ClassDecl ? st.scope_for(closure) : nullptr;
             if (members) {
                 if (const auto around = scope_map.find(members->lambda_enclosing); around != scope_map.end())
@@ -405,7 +405,7 @@ const Node* member_of_enclosing_closure(const Scope* from, std::string_view name
     if (!from || !from->ast_node || !is_closure_class_decl(*from->ast_node)) return nullptr;
     const auto* const found = from->find_direct(name);
     const Declaration* const d = found && found->size() == 1 ? found->front() : nullptr;
-    const Node* const field = d ? d->ast_node : nullptr;
+    const Node* const field = d ? d->ast_node.get() : nullptr;
     return field && field->kind == NodeKind::VarDecl && !field->children.empty()
         && field->children[0] && !names_template_parameter(*field->children[0]) ? field : nullptr;
 }
@@ -1139,7 +1139,7 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
             if (!s || !s->ast_node || !is_closure_class_decl(*s->ast_node)) break;
             // In the call operator of a generic lambda: `this` is what that one captured.
             const auto* const held = s->find_direct("__this");
-            const Node* const field = held && held->size() == 1 ? held->front()->ast_node : nullptr;
+            const Node* const field = held && held->size() == 1 ? held->front()->ast_node.get() : nullptr;
             if (!field || field->children.empty() || !field->children[0] || !op) return false;
             if (!outer_this) outer_this = this_object_type(*field->children[0], op->keyword_id == KeywordId::Const);
             s = s->lambda_enclosing;

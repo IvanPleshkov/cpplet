@@ -4,6 +4,7 @@
 #include "lexer/token.h"
 #include "target/target.h"
 #include "hoist_child.h"
+#include "parser/node_link.h"
 
 #include <algorithm>
 #include <array>
@@ -1729,6 +1730,8 @@ struct Node : NodePayload {
     // `scope_for` of every node, and nearly every answer is "none". Never copied, as
     // `serial`: the scope is bound to this node.
     mutable bool scope_bound = false;
+    // How many Declarations and Scopes name this node: it lives as long as they do.
+    mutable NodeNameCount named;
     // [E4] Owning TreeRewriter instance's epoch when parse_clean was set.
     // Stale across instances: a clean mark from rewriter A is
     // meaningless to rewriter B since B has a different rule set
@@ -1748,6 +1751,11 @@ struct Node : NodePayload {
     // conservative-`false` argument as [E4]. (The field is `skel_walked`,
     // declared next to `parse_clean` above.)
 };
+
+inline void std::default_delete<Node>::operator()(Node* n) const noexcept {
+    if (n->named.count && NodeKeeper::take(n)) return;
+    delete n;
+}
 
 // #472 — whether `copy_node_payload` carries `resolved_decl` across.
 // This is the single behavioral difference between the copy sites, and

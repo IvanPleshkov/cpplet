@@ -251,7 +251,7 @@ const Declaration* member_class_named(const Node* cls, const Node& nested, const
 const Node* class_nested_in(const Node* cls, const std::vector<const Node*>& nested, const SymbolTable& st) {
     for (const Node* name : nested) {
         const Declaration* const member = member_class_named(cls, *name, st);
-        cls = member ? member->ast_node : nullptr;
+        cls = member ? member->ast_node.get() : nullptr;
     }
     return cls;
 }
@@ -640,7 +640,7 @@ bool alias_template_body_has_decltype(const Node& tid) {
         && head.children.back()) {
         d = head.children.back()->resolved_decl;
     }
-    const Node* ad = d ? d->ast_node : nullptr;
+    const Node* ad = d ? d->ast_node.get() : nullptr;
     return ad && ad->kind == NodeKind::UsingAliasDecl
            && ad->children.size() >= 2 && ad->children[1]
            && subtree_has_decltype(*ad->children[1]);

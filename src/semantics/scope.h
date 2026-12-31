@@ -1,5 +1,6 @@
 #pragma once
 
+#include "parser/node_link.h"
 #include "target/target.h"
 #include "semantics/module_id.h"
 
@@ -134,7 +135,7 @@ struct Scope {
     // it (`target_of`): the table, not a process-wide binding, is the
     // context. A region copy keeps it (one table, one target).
     const target::TargetInfo* target_info = nullptr;
-    const Node* ast_node = nullptr;        // back-pointer (NamespaceDecl, FuncDef, ...)
+    NodeLink ast_node;                     // back-pointer (NamespaceDecl, FuncDef, ...)
     std::vector<Scope*> children;          // sub-scopes
 
     // For `ScopeKind::Class` scopes, the Declaration that introduces

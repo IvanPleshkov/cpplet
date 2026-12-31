@@ -1059,7 +1059,7 @@ void read_requested_class(const Node& template_id, SymbolTable& st, const Instan
     if (!id || id->kind != NodeKind::TemplateId || id->children.size() < 2 || !id->children[0]
         || !id->children[1] || !args_are_concrete(*id)) return;
     const Declaration* primary = class_template_primary(*id->children[0]);
-    const Node* decl = primary ? primary->template_decl_node : nullptr;
+    const Node* decl = primary ? primary->template_decl_node.get() : nullptr;
     const Node* cls = decl ? template_wrapped_decl(*decl) : nullptr;
     if (!cls || cls->kind != NodeKind::ClassDecl || request_needs_outer_instance(*decl, st)) return;
     out.id = deep_copy(*id);

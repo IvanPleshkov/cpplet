@@ -2578,7 +2578,7 @@ void register_func_def(SymbolTable& st, const Node& fd, Scope* parent) {
     for (std::size_t ci = 4; ci < fd.children.size(); ++ci) {
         const Node* c = fd.children[ci].get();
         if (!c || c->kind != NodeKind::ContractClause) continue;
-        decl->contract_clauses.push_back(c);
+        decl->contract_clauses.emplace_back(c);
         Scope* clause_scope = func_scope;
         // Result-name form: 2 children (NameRef name, Expr cond).
         if (c->children.size() == 2 && c->children[0]
@@ -2677,7 +2677,7 @@ void register_func_decl(SymbolTable& st, const Node& fd, Scope* parent) {
     // a synthetic function scope which we don't build for FuncDecls.
     for (const auto& c : fd.children) {
         if (c && c->kind == NodeKind::ContractClause) {
-            decl->contract_clauses.push_back(c.get());
+            decl->contract_clauses.emplace_back(c.get());
         }
     }
 }
@@ -4604,7 +4604,7 @@ void register_deduction_guide(SymbolTable& st, const Node& dg, Scope* parent) {
         // #798: a guide belongs to the TU that wrote it; it must not
         // attach to another TU's same-named unnamed-namespace template.
         if (!decl_visible_in_tu(d, dg.tu_index)) continue;
-        d->deduction_guides.push_back(&dg);
+        d->deduction_guides.emplace_back(&dg);
         return;
     }
 }
@@ -5488,7 +5488,7 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                     || owner->kind == ScopeKind::Global)) {
                 for (const Declaration* cand :
                      declarations_specialised_as(*owner, qualified ? *qn.children.back() : qn, st)) {
-                    const Node* ctd = cand ? cand->template_decl_node
+                    const Node* ctd = cand ? cand->template_decl_node.get()
                                            : nullptr;
                     if (cand && cand->kind == DeclKind::Function
                         && cand->is_template && ctd
@@ -7113,7 +7113,7 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                         if (mod_constinit) d->is_constinit = true;
                         if (mod_mutable) d->is_mutable_member = true;
                         for (const Node* a : mod_annotations) {
-                            d->annotations.push_back(a);
+                            d->annotations.emplace_back(a);
                         }
                     }
                 }
@@ -8175,7 +8175,7 @@ void write_type_of_earlier_declaration(const Node& fn, std::string_view name, co
     if (!declared || !is_function(fn) || !asks_for_the_type_of(*fn.children[0], name)) return;
     for (const Declaration* const d : *declared) {
         const Node* const earlier = d && d->kind == DeclKind::Function && !d->is_template && !d->template_decl_node
-            ? d->ast_node : nullptr;
+            ? d->ast_node.get() : nullptr;
         if (!earlier || earlier == &fn || !is_function(*earlier) || !same_parameters(*earlier, fn)
             || (earlier->tu_index == fn.tu_index && earlier->tu_order > fn.tu_order)) continue;
         const_cast<Node&>(fn).children[0] = deep_copy(*earlier->children[0]);

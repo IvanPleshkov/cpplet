@@ -2631,7 +2631,7 @@ Lowerer::RefConst Lowerer::object_type_constness(const Node* t) {
                 leaf = leaf->children[0].get();
             const Declaration* d = leaf ? leaf->resolved_decl : nullptr;
             if (!d) d = t->resolved_decl;
-            const Node* an = d ? d->ast_node : nullptr;
+            const Node* an = d ? d->ast_node.get() : nullptr;
             if (!an) return RefConst::Unknown;
             if (an->kind == NodeKind::UsingAliasDecl && an->children.size() >= 2) {
                 t = an->children[1].get();
@@ -2664,7 +2664,7 @@ static const Node* peel_to_shape(const Node* t) {
         const Declaration* d = t->resolved_decl;
         if (!d && !t->children.empty() && t->children.back())
             d = t->children.back()->resolved_decl;
-        const Node* an = d ? d->ast_node : nullptr;
+        const Node* an = d ? d->ast_node.get() : nullptr;
         if (an && an->kind == NodeKind::UsingAliasDecl && an->children.size() >= 2)
             t = an->children[1].get();
         else if (an && an->kind == NodeKind::TypedefDecl && !an->children.empty())
@@ -2762,7 +2762,7 @@ bool Lowerer::through_deduced_return(const Node& e, int depth) {
             const Declaration* d = e.resolved_decl;
             if (!d && !e.children.empty() && e.children.back())
                 d = e.children.back()->resolved_decl;
-            const Node* an = d ? d->ast_node : nullptr;
+            const Node* an = d ? d->ast_node.get() : nullptr;
             if (!an) return false;
             if (d->kind == DeclKind::Function) return deduced(an);
             if (an->kind == NodeKind::StructuredBindingDecl)

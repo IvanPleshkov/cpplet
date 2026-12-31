@@ -2005,7 +2005,7 @@ const Node* switch_value_type(SymbolTable& st, const Node& e, NodePtr& holder) {
             if (conversion || kv.second.size() != 1) return nullptr;
             conversion = kv.second[0];
         }
-    const Node* fn = conversion && !conversion->is_template ? conversion->ast_node : nullptr;
+    const Node* fn = conversion && !conversion->is_template ? conversion->ast_node.get() : nullptr;
     if (!fn || fn->children.empty()) return nullptr;
     const Node* to = strip_ref_cv_alias(value_category::decl_return_slot(*conversion));
     if (!to) return nullptr;
@@ -4287,7 +4287,7 @@ void deduce_spilled_placeholders(SymbolTable& st, Node& frame_body, Scope* frame
                                  const std::vector<SpilledLocal>& spilled) {
     bool declared_awaiters = false;
     for (const SpilledLocal& s : spilled) {
-        Node* vd = const_cast<Node*>(s.decl ? s.decl->ast_node : nullptr);
+        Node* vd = const_cast<Node*>(s.decl ? s.decl->ast_node.get() : nullptr);
         if (!vd || vd->kind != NodeKind::VarDecl || vd->children.size() < 3
             || !vd->children[0] || !vd->children[2])
             continue;
@@ -8307,7 +8307,7 @@ static const Declaration* enclosing_promise_class(SymbolTable& st, const Node& c
     if (coro_promise_cls || !at) return nullptr;
     const Scope* fn = at;
     while (fn && fn->kind != ScopeKind::Function) fn = fn->parent;
-    const Node* fd = fn ? fn->ast_node : nullptr;
+    const Node* fd = fn ? fn->ast_node.get() : nullptr;
     if (!fd || fd->kind != NodeKind::FuncDef || fd->children.empty() || !fd->children[0])
         return nullptr;
     NodePtr promise_type = promise_type_via_traits(*fd);
@@ -8354,7 +8354,7 @@ bool call_template_promise_member(SymbolTable& st, Node& co, const Scope* at) {
         // `auto y = co_await x; co_return y;`: the type of `y` comes first.
         const Node* e = co.children[0].get();
         while (e->kind == NodeKind::ParenExpr && e->children.size() == 1) e = e->children[0].get();
-        const Node* var = e->kind == NodeKind::NameRef && e->resolved_decl ? e->resolved_decl->ast_node : nullptr;
+        const Node* var = e->kind == NodeKind::NameRef && e->resolved_decl ? e->resolved_decl->ast_node.get() : nullptr;
         if (var && var->kind == NodeKind::VarDecl && !var->children.empty()
             && type_contains_auto_anchor(*var->children[0])) return false;
         const Scope* fn = at;

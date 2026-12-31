@@ -383,7 +383,7 @@ bool names_injected_class(const Node& type_n, const Declaration* d,
 // template `tmpl` and is written without template parameters; null when there
 // is none or a base on the way is not known.
 const Node* specialised_base(const Declaration* cls, const Declaration* tmpl, int depth) {
-    const Node* decl = cls ? cls->ast_node : nullptr;
+    const Node* decl = cls ? cls->ast_node.get() : nullptr;
     if (!decl || decl->kind != NodeKind::ClassDecl || depth > 16) return nullptr;
     std::vector<const Node*> specs;
     for (const auto& c : decl->children) {
@@ -2027,7 +2027,7 @@ bool has_undeduced_argument(const Node& type, const Scope* scope) {
         const Declaration* named = head.resolved_decl;
         if (!named && head.kind == NodeKind::QualifiedName && !head.children.empty() && head.children.back())
             named = head.children.back()->resolved_decl;
-        const Node* const td = named ? named->template_decl_node : nullptr;
+        const Node* const td = named ? named->template_decl_node.get() : nullptr;
         const Node* const params = td && !td->children.empty() ? td->children[0].get() : nullptr;
         const auto& args = type.children[1]->children;
         for (std::size_t i = 0; i < args.size(); ++i) {

@@ -2364,7 +2364,7 @@ void add_defaults_of_template_parameter(SymbolTable& st, Node& id, Scope* here) 
     req.kind = LookupKind::Ordinary;
     req.tu = id.tu_index;
     const LookupResult res = lookup(st, req);
-    const Node* const p = res.is_ambiguous || res.candidates.size() != 1 ? nullptr : res.candidates.front()->ast_node;
+    const Node* const p = res.is_ambiguous || res.candidates.size() != 1 ? nullptr : res.candidates.front()->ast_node.get();
     if (!p || p->kind != NodeKind::TemplateTemplateParam || p->children.empty() || !p->children[0]) return;
     auto& args = id.children[1]->children;
     const auto& params = p->children[0]->children;
@@ -2515,7 +2515,7 @@ NodePtr decltype_of_this(const Node& n, const Scope* scope) {
     for (const Scope* s = scope; s && !copied;) {
         if (s->kind == ScopeKind::Class) {
             const auto* field = s->lambda_enclosing ? s->find_direct("__this") : nullptr;
-            const Node* var = field && !field->empty() ? field->front()->ast_node : nullptr;
+            const Node* var = field && !field->empty() ? field->front()->ast_node.get() : nullptr;
             copied = var && var->children.size() > 1 && var->children[1]
                 && var->children[1]->int_value == 1;
             if (!copied) op = nullptr;

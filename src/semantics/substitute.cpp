@@ -1173,7 +1173,7 @@ NodePtr walk(const Node& subtree,
             if (head->kind == NodeKind::QualifiedName && !head->children.empty())
                 head = head->children.back().get();
             const Declaration* decl = head ? head->resolved_decl : nullptr;
-            const Node* td = decl ? decl->template_decl_node : nullptr;
+            const Node* td = decl ? decl->template_decl_node.get() : nullptr;
             if (td && !td->children.empty()) child_argument_params = td->children[0].get();
         }
         const bool child_parent_is_type_shape =

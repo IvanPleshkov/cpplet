@@ -321,7 +321,7 @@ Node* named_decl(const Node& range_expr, const SymbolTable& st,
     if (res.candidates.size() != 1 || !res.candidates[0]->ast_node) {
         return nullptr;
     }
-    return const_cast<Node*>(res.candidates[0]->ast_node);
+    return const_cast<Node*>(res.candidates[0]->ast_node.get());
 }
 
 NodePtr make_add(NodePtr lhs, NodePtr rhs, const Node& src) {

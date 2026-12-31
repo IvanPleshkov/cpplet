@@ -735,7 +735,7 @@ NodePtr substitute_member_ret(const Declaration& member,
         int matches = 0;
         if (const auto* cands = inst_scope->find_direct(member.name)) {
             for (const Declaration* d : *cands) {
-                const Node* fn = d ? d->ast_node : nullptr;
+                const Node* fn = d ? d->ast_node.get() : nullptr;
                 if (!fn || d->is_template
                     || (fn->kind != NodeKind::FuncDef
                         && fn->kind != NodeKind::FuncDecl)

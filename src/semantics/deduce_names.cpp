@@ -887,7 +887,7 @@ bool names_const_copy(const Declaration& v, const Declaration& entity, const Sco
     const Node* function = nullptr;
     for (const Scope* s = from; s != stop;) {
         const auto* const own = s ? s->find_direct(v.name) : nullptr;
-        const Node* const node = own && !own->empty() && own->front() ? own->front()->ast_node : nullptr;
+        const Node* const node = own && !own->empty() && own->front() ? own->front()->ast_node.get() : nullptr;
         // A closure made already: its call operator is the function around.
         const bool closure = s && s->kind == ScopeKind::Class && s->lambda_enclosing && function
             && node && node->kind == NodeKind::VarDecl && !node->children.empty() && node->children[0];
@@ -923,7 +923,7 @@ bool names_const_copy(const Declaration& v, const Declaration& entity, const Sco
 NodePtr type_of_copied_capture(const Node& operand, SymbolTable& st, const Scope* from) {
     const Node* const name = ast_helpers::peel_parens(&operand);
     const Declaration* const d = name && name->kind == NodeKind::NameRef ? name->resolved_decl : nullptr;
-    const Node* const cap = d ? d->ast_node : nullptr;
+    const Node* const cap = d ? d->ast_node.get() : nullptr;
     const Scope* const body = d ? d->owning_scope : nullptr;
     if (!cap || !body) return nullptr;
     // The member of a closure made already: a lambda in it has a copy, or the

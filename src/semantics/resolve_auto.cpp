@@ -1508,7 +1508,7 @@ static NodePtr pointee_for_pointer_pattern(const Node& type, NodePtr inferred, S
 bool typed_by_a_dependent_call(const Node& e, int depth = 0) {
     switch (e.kind) {
         case NodeKind::NameRef: {   // `auto r = f(t); return r;`
-            const Node* const v = e.resolved_decl && e.resolved_decl->kind == DeclKind::Variable ? e.resolved_decl->ast_node : nullptr;
+            const Node* const v = e.resolved_decl && e.resolved_decl->kind == DeclKind::Variable ? e.resolved_decl->ast_node.get() : nullptr;
             return v && depth < 16 && v->kind == NodeKind::VarDecl && v->children.size() > 2 && v->children[0] && v->children[2]
                 && contains_auto_anchor(*v->children[0]) && typed_by_a_dependent_call(*v->children[2], depth + 1);
         }
@@ -2052,7 +2052,7 @@ bool names_callee_parameter(const Node& type, const Node& expr) {
         if (callee->kind == NodeKind::TemplateId && !callee->children.empty() && callee->children[0])
             callee = callee->children[0].get();
         if (callee->resolved_decl) d = callee->resolved_decl;
-        const Node* tmpl = d && d->is_template && d->kind == DeclKind::Function ? d->template_decl_node : nullptr;
+        const Node* tmpl = d && d->is_template && d->kind == DeclKind::Function ? d->template_decl_node.get() : nullptr;
         if (tmpl && tmpl->kind == NodeKind::TemplateDecl && !tmpl->children.empty() && tmpl->children[0]) {
             std::unordered_set<std::string_view> names;
             for (const auto& p : tmpl->children[0]->children)
@@ -2432,7 +2432,7 @@ void deduce_declaration_in_class(const Node& def, SymbolTable& st) {
         const auto* const declared = written.fn == &def && written.owner ? written.owner->find_direct(leaf->text) : nullptr;
         if (!declared) continue;
         for (const Declaration* const d : *declared) {
-            const Node* const in_class = d && d->kind == DeclKind::Function && !d->is_template ? d->ast_node : nullptr;
+            const Node* const in_class = d && d->kind == DeclKind::Function && !d->is_template ? d->ast_node.get() : nullptr;
             if (!in_class || in_class->kind != NodeKind::FuncDecl || in_class->children.empty() || !in_class->children[0]
                 || !contains_auto_anchor(*in_class->children[0]) || in_class->keyword_id != def.keyword_id
                 || in_class->punct_id != def.punct_id || in_class->is_volatile_method != def.is_volatile_method

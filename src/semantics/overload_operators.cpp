@@ -1580,7 +1580,7 @@ bool is_derived_comparison(const Declaration& d) {
 static void refuse_ambiguous(Node& op_node, const Scope* scope, std::string message) {
     const Scope* in = scope;
     while (in && in->kind != ScopeKind::Function) in = in->parent;
-    const Node* const body_of = in ? in->ast_node : nullptr;
+    const Node* const body_of = in ? in->ast_node.get() : nullptr;
     if (g_record_unviable && !(body_of && body_of->made_comparison == Node::MadeComparison::Function))
         record_or_stamp_unviable(op_node, op_node, std::move(message));
     else op_node.operator_proven_ambiguous = true;
@@ -2251,7 +2251,7 @@ static const Declaration* better_free_operator_ranked(
         if (p0
             && reference_param_kind(
                    pick.concrete ? nullptr
-                                 : pick.template_decl->template_decl_node,
+                                 : pick.template_decl->template_decl_node.get(),
                    *p0) == ReferenceParamKind::RValue
             && args[0] && value_category::is_lvalue_expr_shape(*args[0])) {
             return nullptr;

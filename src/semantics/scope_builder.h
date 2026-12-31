@@ -1,5 +1,7 @@
 #pragma once
 
+#include "parser/node_link.h"
+
 #include <memory>
 #include <string_view>
 

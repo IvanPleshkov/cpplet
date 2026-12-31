@@ -91,7 +91,7 @@ struct Declaration {
     std::string_view name;
     DeclKind kind = DeclKind::Variable;
     Scope* owning_scope = nullptr;        // scope where this name lives
-    const Node* ast_node = nullptr;       // back-pointer to the AST
+    NodeLink ast_node;       // back-pointer to the AST
     SourceLocation location{};
 
     // Scope this declaration *introduces* (namespace body, class body,
@@ -164,7 +164,7 @@ struct Declaration {
     // declarations that explicitly specialise it for one instance, `template
     // <> const int R<int>::P::n = 9;` (VarDecl and FuncDef nodes). That
     // instance's value is theirs, not the initialiser or the body here.
-    std::vector<const Node*> member_specializations;
+    std::vector<NodeLink> member_specializations;
     // C++ `explicit` specifier on conversion operators / single-arg
     // ctors. When true, this Declaration is excluded from the
     // implicit-conversion overload path (`user_defined_conversion`
@@ -233,13 +233,13 @@ struct Declaration {
     // these to surface attribute / annotation arguments as
     // reflections. The pointers live inside the source AST owned
     // by the parser; valid for the SymbolTable's lifetime.
-    std::vector<const Node*> annotations;
+    std::vector<NodeLink> annotations;
     // C++26 / P2900 (C2) — borrowed pointers to `ContractClause` AST
     // children of this Declaration's FuncDef / FuncDecl. Populated by
     // scope-builder. IR lowering reads them at function-entry (`pre`)
     // and at every `return` site (`post`) to emit the violation
     // checks. Pointers stay valid for the SymbolTable's lifetime.
-    std::vector<const Node*> contract_clauses;
+    std::vector<NodeLink> contract_clauses;
     // C++26 / P2900 — scope holding the `post(r: cond)` result-name
     // binding(s) for this Declaration. Null unless at least one
     // post clause uses the result-name form. Stored separately from
@@ -262,7 +262,7 @@ struct Declaration {
     // than as direct children. `type_slot_of_enumerator` needs it to
     // synthesise the enum's own type for template-argument deduction
     // (CB-60).
-    const Node* enum_decl_node = nullptr;
+    NodeLink enum_decl_node;
     // For `DeclKind::Enumerator`, the enum TYPE's own Declaration —
     // the Type decl scope-builder files for the EnumDecl's name. Same
     // reason as `enum_decl_node` above, one level up: the enum type
@@ -285,7 +285,7 @@ struct Declaration {
     // `TemplateDecl` AST node. The overload picker reads this to
     // run argument deduction without re-traversing the AST. Null
     // for non-templates and for instantiated specializations.
-    const Node* template_decl_node = nullptr;
+    NodeLink template_decl_node;
 
     // For user-written specialisations (explicit `template<> struct
     // Box<int>` / `template<> int f<int>(...)` — or later, partial
@@ -298,7 +298,7 @@ struct Declaration {
     // in `Box<int>` / `f<int>`). Used by `select_specialization` to
     // match against requested template arguments. Null for primary
     // templates.
-    const Node* specialization_args = nullptr;
+    NodeLink specialization_args;
 
     // For declarations whose type doesn't sit on `ast_node`'s
     // children[0] (structured-binding names, future deduced-auto
@@ -337,8 +337,8 @@ struct Declaration {
     // structural node no fold replaces, so reading through it is
     // valid across every rewriting pass by construction — there is
     // nothing to re-bind after one.
-    const Node* constraint_holder = nullptr;
-    const Node* trailing_constraint_holder = nullptr;
+    NodeLink constraint_holder;
+    NodeLink trailing_constraint_holder;
 
     // The associated constraints — the ONE answer to "what constrains
     // this declaration" (#1052): the head root and the trailing root,
@@ -373,7 +373,7 @@ struct Declaration {
     // — owned by the AST, so the Declaration only stores back-
     // pointers. `apply_ctad` walks this list when picking template
     // args for `Tmpl name{…}` / `Tmpl name(…)` shapes.
-    std::vector<const Node*> deduction_guides;
+    std::vector<NodeLink> deduction_guides;
 
     // B3 (coroutines): true when this function's body contains any
     // `co_await` / `co_yield` / `co_return` (recursive search, NOT

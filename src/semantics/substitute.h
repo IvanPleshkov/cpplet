@@ -1,5 +1,6 @@
 #pragma once
 
+#include "parser/node_link.h"
 #include "target/target.h"
 
 #include <memory>

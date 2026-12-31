@@ -275,7 +275,7 @@ UnevaluatedPick unevaluated_pick_of(const PickResult& pick, SymbolTable& st,
         && d->template_decl_node && st.instance_registry()) {
         const Declaration* inst = object_call_template_winner(
             pick, of_instance ? owner : nullptr, st, *st.instance_registry());
-        const Node* ifn = inst ? inst->ast_node : nullptr;
+        const Node* ifn = inst ? inst->ast_node.get() : nullptr;
         if (ifn && (ifn->kind == NodeKind::FuncDef
                     || ifn->kind == NodeKind::FuncDecl)
             && !ifn->children.empty() && ifn->children[0]
@@ -400,7 +400,7 @@ static PickResult select_unevaluated_call(SymbolTable& st, const Node& callee, S
     // same name, same parameter types — rank in its place.
     {
         const auto typing_itself = [](const Declaration* d) {
-            const Node* fn = d ? d->ast_node : nullptr;
+            const Node* fn = d ? d->ast_node.get() : nullptr;
             return fn
                 && (fn->kind == NodeKind::FuncDef
                     || fn->kind == NodeKind::FuncDecl)
@@ -408,7 +408,7 @@ static PickResult select_unevaluated_call(SymbolTable& st, const Node& callee, S
                 && decltype_type_in_progress(*fn->children[0]);
         };
         const auto params_of = [](const Declaration* d) -> const Node* {
-            const Node* fn = d ? d->ast_node : nullptr;
+            const Node* fn = d ? d->ast_node.get() : nullptr;
             if (!fn || (fn->kind != NodeKind::FuncDef
                         && fn->kind != NodeKind::FuncDecl)) {
                 return nullptr;
@@ -613,7 +613,7 @@ semantics::SelectedDefinition static_member_of_template_id(SymbolTable& st, cons
         || tree_has_dependent_name_ref(*callee.children[0])) return {};
     const Declaration* const primary = callee.children[0]->children.empty() || !callee.children[0]->children[0]
         ? nullptr : callee.children[0]->children[0]->resolved_decl;
-    const Node* const pattern = primary && primary->kind == DeclKind::Type ? primary->template_decl_node : nullptr;
+    const Node* const pattern = primary && primary->kind == DeclKind::Type ? primary->template_decl_node.get() : nullptr;
     if (!pattern || !primary->ast_node || primary->ast_node->kind != NodeKind::ClassDecl
         || pattern->children.empty() || !pattern->children[0]) return {};
     const NodePtr filled = complete_defaulted_template_args(*callee.children[0], st.target_info());
@@ -1847,7 +1847,7 @@ CallOperatorPick pick_call_operator_of_type(
         return out;
     }
     auto function_of = [](const Declaration* d) -> const Node* {
-        const Node* fn = d ? d->ast_node : nullptr;
+        const Node* fn = d ? d->ast_node.get() : nullptr;
         return fn && fn->kind == NodeKind::TemplateDecl ? template_wrapped_decl(*fn) : fn;
     };
     std::vector<const Declaration*> ops;
@@ -3352,8 +3352,8 @@ private:
     Scope* body_ = nullptr;
     std::vector<const Node*> headings_;   // of the function that is being made
     std::vector<const Declaration*> of_class_;   // the functions with the parameters of the class template
-    std::vector<std::unique_ptr<Declaration>> owned_;
     std::vector<NodePtr> trees_;
+    std::vector<std::unique_ptr<Declaration>> owned_;   // after the trees they name, to be gone before them (NodeLink)
 };
 
 // Is the guide `d`, declared `explicit`, explicit for the arguments `values`? Empty: its condition has no value.

@@ -6438,7 +6438,7 @@ private:
                 const Node* leaf = r->kind == NodeKind::QualifiedName && !r->children.empty()
                                        ? r->children.back().get() : r;
                 const Declaration* d = leaf ? leaf->resolved_decl : nullptr;
-                const Node* an = d ? d->ast_node : nullptr;
+                const Node* an = d ? d->ast_node.get() : nullptr;
                 if (an && (an->kind == NodeKind::EnumDecl || an->kind == NodeKind::ClassDecl))
                     return RefConst::NonConst;
             }
@@ -6492,7 +6492,7 @@ private:
                 continue;
             }
             const Declaration* d = named_declaration(*r);
-            const Node* an = d ? d->ast_node : nullptr;
+            const Node* an = d ? d->ast_node.get() : nullptr;
             if (!an) return nullptr;
             if (an->kind == NodeKind::ClassDecl)
                 return d->kind == DeclKind::Type ? t : nullptr;

@@ -333,7 +333,7 @@ const Node* member_template_of(const Node& path, const TemplatesByName& template
         if (const auto it = local->find(name); it != local->end()) by_name = it->second;
     if (!by_name) return nullptr;
     const Declaration* const named = type_of_instance(path, st);
-    const Node* const own = named && !named->is_specialization ? named->template_decl_node : nullptr;
+    const Node* const own = named && !named->is_specialization ? named->template_decl_node.get() : nullptr;
     // The copy in an instance of `Q` has the place of its pattern.
     return own && (own->start_loc.line != by_name->start_loc.line
                    || own->start_loc.column != by_name->start_loc.column) ? own : nullptr;
@@ -952,7 +952,7 @@ namespace {
 bool names_type_alias(const Node& n) {
     if (n.kind == NodeKind::NameRef) {
         const Declaration* d = n.resolved_decl;
-        const Node* ad = d && !d->template_decl_node ? d->ast_node : nullptr;
+        const Node* ad = d && !d->template_decl_node ? d->ast_node.get() : nullptr;
         if (ad && (ad->kind == NodeKind::UsingAliasDecl
                    || ad->kind == NodeKind::TypedefDecl)) {
             return true;
@@ -1121,7 +1121,7 @@ bool nttp_args_are_values(const Node& tid) {
     if (head->kind == NodeKind::QualifiedName && !head->children.empty())
         head = head->children.back().get();
     const Declaration* d = head ? head->resolved_decl : nullptr;
-    const Node* tdecl = d ? d->template_decl_node : nullptr;
+    const Node* tdecl = d ? d->template_decl_node.get() : nullptr;
     if (!tdecl || tdecl->kind != NodeKind::TemplateDecl
         || tdecl->children.empty() || !tdecl->children[0]
         || tdecl->children[0]->kind != NodeKind::TemplateParamList) {
@@ -1154,7 +1154,7 @@ bool qualifier_computes_a_value(const Node& body) {
     if (!tid || tid->kind != NodeKind::TemplateId || tid->children.size() < 2
         || !tid->children[1] || nttp_args_are_values(*tid)) return false;
     const Declaration* primary = class_template_primary(*tid->children[0]);
-    const Node* decl = primary ? primary->template_decl_node : nullptr;
+    const Node* decl = primary ? primary->template_decl_node.get() : nullptr;
     if (!decl || decl->children.empty() || !decl->children[0]) return false;
     const auto& params = decl->children[0]->children;
     const auto& args = tid->children[1]->children;
@@ -1404,7 +1404,7 @@ bool names_variable_of_dependent_type(const Node& args, int depth = 0, const Nod
     return std::any_of(args.children.begin(), args.children.end(), [&](const NodePtr& c) {
         if (!c) return false;
         const Declaration* const d = c->kind == NodeKind::NameRef ? c->resolved_decl : nullptr;
-        const Node* const v = d && d->kind == DeclKind::Variable && !d->is_template ? d->ast_node : nullptr;
+        const Node* const v = d && d->kind == DeclKind::Variable && !d->is_template ? d->ast_node.get() : nullptr;
         if (v && (v->kind == NodeKind::ParamDecl || v->kind == NodeKind::VarDecl) && !v->children.empty()
             && v->children[0] && !(lambda && holds_node(*lambda, *v))) {
             if (has_dependent(*v->children[0])) return true;
@@ -1779,7 +1779,7 @@ void scan_for_requests(const Node& n,
                 // declaration while several are possible.)
                 if (const Node& path = *n.children[0]; path.kind == NodeKind::QualifiedName) {
                     const auto of_function = [&](const Declaration* d) {
-                        const Node* const declared = d && d->is_template ? d->template_decl_node : nullptr;
+                        const Node* const declared = d && d->is_template ? d->template_decl_node.get() : nullptr;
                         const Node* const f = declared ? template_wrapped_decl(*declared) : nullptr;
                         if (!f || (f->kind != NodeKind::FuncDef && f->kind != NodeKind::FuncDecl)
                             || template_decl_name(*f) != nm) return false;
@@ -2207,7 +2207,7 @@ void request_decltype_operand_classes(const Node& tree, SymbolTable& st) {
                 && !head.children.empty() && head.children.back()) {
                 hd = head.children.back()->resolved_decl;
             }
-            const Node* td = hd ? hd->template_decl_node : nullptr;
+            const Node* td = hd ? hd->template_decl_node.get() : nullptr;
             const Node* wrapped = td ? template_wrapped_decl(*td) : nullptr;
             if (td && td->kind == NodeKind::TemplateDecl && wrapped
                 && wrapped->kind == NodeKind::ClassDecl) {
@@ -2245,7 +2245,7 @@ const Node* decltype_alias_template_of(const Node& n, const Node** pattern) {
         && head.children.back()) {
         hd = head.children.back()->resolved_decl;
     }
-    const Node* td = hd ? hd->template_decl_node : nullptr;
+    const Node* td = hd ? hd->template_decl_node.get() : nullptr;
     const Node* wrapped = td ? template_wrapped_decl(*td) : nullptr;
     if (!td || td->kind != NodeKind::TemplateDecl || !wrapped
         || wrapped->kind != NodeKind::UsingAliasDecl
@@ -2373,7 +2373,7 @@ bool request_class_instance(const Node& tid, SymbolTable& st) {
         if (!hd && holds_template_id(head)) hd = qualified_member_type_decl(head, st, nullptr);
         if (hd && !head.children.back()->resolved_decl && st.specializations_of(hd).empty()) hd = nullptr;
     }
-    const Node* td = hd ? hd->template_decl_node : nullptr;
+    const Node* td = hd ? hd->template_decl_node.get() : nullptr;
     const Node* wrapped = td ? template_wrapped_decl(*td) : nullptr;
     if (!td || td->kind != NodeKind::TemplateDecl || !wrapped
         || wrapped->kind != NodeKind::ClassDecl) {

@@ -1045,8 +1045,8 @@ ConstructorChoice choose_constructor(const Node& target, const Declaration& cls,
         }
         candidates.push_back(c);
     }
+    std::vector<NodePtr> trees;   // before the declarations that name them, to be gone after them (NodeLink)
     std::vector<std::unique_ptr<Declaration>> implicit;
-    std::vector<NodePtr> trees;
     const auto add_implicit = [&](bool move, unsigned cv, bool deleted) {
         const auto node = [](NodeKind kind) { auto n = std::make_unique<Node>(); n->kind = kind; return n; };
         // (Not a bound name for `s::C<int>`: the ranker compares it with the id by the spelling.)
@@ -2017,7 +2017,7 @@ static bool names_variable_of_instance(std::string_view name, const Scope* writt
     };
     const auto place = [name](const Scope& s) {
         const auto* const found = s.find_direct(name);
-        const Node* const n = found && !found->empty() && found->front() ? found->front()->ast_node : nullptr;
+        const Node* const n = found && !found->empty() && found->front() ? found->front()->ast_node.get() : nullptr;
         return std::pair<unsigned, unsigned>(n ? n->start_loc.line : 0, n ? n->start_loc.column : 0);
     };
     const Scope* const from = declared_in(written);

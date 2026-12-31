@@ -74,7 +74,7 @@ public:
             asked.push_back(fn);
             const Node* const call = undeduced_call_of_first_return(*fn);
             if (!use) use = call;
-            fn = call ? call->resolved_decl->ast_node : nullptr;
+            fn = call ? call->resolved_decl->ast_node.get() : nullptr;
             if (fn != &start) {
                 if (std::find(asked.begin(), asked.end(), fn) != asked.end()) return;
                 continue;

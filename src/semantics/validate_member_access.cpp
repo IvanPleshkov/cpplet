@@ -942,7 +942,7 @@ bool mentions_name(const Node& n, std::string_view name) {
 // What the alias that `n` names stands for, for an alias template with its parameters in place;
 // null when `n` is no alias.
 const Node* target_of_alias(const Node& n) {
-    const Node* d = n.resolved_decl ? n.resolved_decl->ast_node : nullptr;
+    const Node* d = n.resolved_decl ? n.resolved_decl->ast_node.get() : nullptr;
     if (d && d->kind == NodeKind::TemplateDecl) d = template_wrapped_decl(*d);
     return d ? ast_helpers::alias_target_of(*d) : nullptr;
 }
@@ -980,7 +980,7 @@ bool surely_other_argument(const Node* a, const Node* b, int depth) {
             s.cls = name->resolved_decl;
             if (!s.cls || s.cls->kind != DeclKind::Type || declared_class_name(*s.cls).empty()
                 || target_of_alias(*name)) return false;
-            s.args = id ? child_at(*s.node, 1) : s.cls->is_template ? nullptr : s.cls->specialization_args;
+            s.args = id ? child_at(*s.node, 1) : s.cls->is_template ? nullptr : s.cls->specialization_args.get();
         } else if (s.node->kind == NodeKind::ArrayType || s.node->kind == NodeKind::FunctionType) {
             s.is_const = s.is_volatile = false;           // may be written on the element
         } else if (s.node->kind != NodeKind::BuiltinType && s.node->kind != NodeKind::PointerType

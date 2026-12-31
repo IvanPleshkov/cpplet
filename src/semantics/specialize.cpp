@@ -3099,7 +3099,7 @@ const Declaration* class_template_primary(const Node& head) {
 // the primary's do (`stamp_nttp_arguments`, instantiate_values.cpp): `N` of
 // `template<long N> struct P<N, int>` bound to `2147483647` is a `long`.
 static void stamp_spec_nttp_arguments(SpecMatch& m, const target::TargetInfo& ti) {
-    const Node* td = m.spec ? m.spec->template_decl_node : nullptr;
+    const Node* td = m.spec ? m.spec->template_decl_node.get() : nullptr;
     if (!td || td->kind != NodeKind::TemplateDecl || td->children.empty()) {
         return;
     }

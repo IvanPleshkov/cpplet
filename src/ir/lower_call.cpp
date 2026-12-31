@@ -8484,7 +8484,7 @@ const Node* Lowerer::indirect_callee_function_type(const Node& callee_expr) {
                     && !t->children.empty() && t->children.back()) {
                     d = t->children.back()->resolved_decl;
                 }
-                const Node* ad = d ? d->ast_node : nullptr;
+                const Node* ad = d ? d->ast_node.get() : nullptr;
                 if (ad && ad->children.size() >= 2
                     && ad->kind == NodeKind::UsingAliasDecl) {
                     t = ad->children[1].get();

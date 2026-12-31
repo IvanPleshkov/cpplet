@@ -386,7 +386,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                     const Node& ma = *expr.children[0];
                     const Declaration* fd = ma.children.size() == 2 && ma.children[1]
                                                 ? ma.children[1]->resolved_decl : nullptr;
-                    const Node* dn = fd ? fd->ast_node : nullptr;
+                    const Node* dn = fd ? fd->ast_node.get() : nullptr;
                     if (dn && (dn->kind == NodeKind::VarDecl || dn->kind == NodeKind::FieldDecl)
                         && !dn->children.empty() && dn->children[0])
                         ct = deep_copy(*dn->children[0]);
@@ -1393,7 +1393,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 if (expr.is_rewritten_eq) return make_builtin(KeywordId::Bool, expr);
                 if (expr.is_rewritten_spaceship) {
                     const Declaration* zd = expr.rewritten_zero_cmp;
-                    const Node* zfn = zd ? zd->ast_node : nullptr;
+                    const Node* zfn = zd ? zd->ast_node.get() : nullptr;
                     if (zfn && (zfn->kind == NodeKind::FuncDef
                                 || zfn->kind == NodeKind::FuncDecl)
                         && !zfn->children.empty() && zfn->children[0]) {
@@ -3184,7 +3184,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                             && !t.children.empty() && t.children.back()) {
                             d = t.children.back()->resolved_decl;
                         }
-                        const Node* ed = d ? d->ast_node : nullptr;
+                        const Node* ed = d ? d->ast_node.get() : nullptr;
                         if (ed && ed->kind == NodeKind::EnumDecl
                             && (ed->keyword_id == KeywordId::Class
                                 || ed->keyword_id == KeywordId::Struct)) {

@@ -71,7 +71,7 @@ const Node* outer_type_for_name(std::string_view name, Scope* from,
                  || d->ast_node->kind == NodeKind::FieldDecl)
             && !d->ast_node->children.empty()) {
             // `int v[] = {5, 3};` has the type `int[2]`, and so has its copy.
-            complete_array_bound(st, *const_cast<Node*>(d->ast_node), d->owning_scope);
+            complete_array_bound(st, *const_cast<Node*>(d->ast_node.get()), d->owning_scope);
             return d->ast_node->children[0].get();
         }
         if (found) *found = nullptr;
@@ -1642,7 +1642,7 @@ bool names_only_an_operand(SymbolTable& st, const Declaration& d, FreeName::Use 
                            std::uint32_t at) {
     if (use == FreeName::Read) return false;
     const Declaration* entity = entity_behind_capture(st, d, at);
-    const Node* node = entity ? entity->ast_node : nullptr;
+    const Node* node = entity ? entity->ast_node.get() : nullptr;
     if (!node || node->is_pack) return false;
     // A closure in a template can be one class for all instances. The name of
     // what it cannot tell apart there is found through the capture alone.
@@ -2910,7 +2910,7 @@ bool names_member_of_const_object(const Node& init, const Scope* enclosing,
         // The call operator of an enclosing lambda, whose closure has the same capture as a member.
         if (const Scope* const closure = s->parent; closure && closure->lambda_enclosing && fn) {
             const auto* const self = closure->find_direct("__this");
-            const Node* const held = self && !self->empty() ? self->front()->ast_node : nullptr;
+            const Node* const held = self && !self->empty() ? self->front()->ast_node.get() : nullptr;
             if (held && !held->children.empty() && held->children[0]
                 && held->children[0]->kind != NodeKind::PointerType && fn->keyword_id == KeywordId::Const)
                 return true;

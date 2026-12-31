@@ -2648,7 +2648,7 @@ struct PointerConstant {
 // A member of a union, or of a class with an anonymous one in it.
 bool shares_its_address(const ::Declaration& member) {
     const Scope* const s = member.owning_scope;
-    const Node* const cls = s && s->kind == ScopeKind::Class && s->owning_decl ? s->owning_decl->ast_node : nullptr;
+    const Node* const cls = s && s->kind == ScopeKind::Class && s->owning_decl ? s->owning_decl->ast_node.get() : nullptr;
     if (!cls || cls->keyword_id == KeywordId::Union) return true;
     for (const auto& body : cls->children) if (body && body->kind == NodeKind::ClassBody)
         for (const auto& m : body->children)

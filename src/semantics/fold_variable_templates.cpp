@@ -5638,7 +5638,7 @@ bool name_class_of_step(std::vector<PathStep>& path, const TargetMaps& maps,
                 || (tid && !maps.st->specializations_of(d).empty())) {
                 return false;
             }
-            const Node* tdecl = tid ? d->template_decl_node : nullptr;
+            const Node* tdecl = tid ? d->template_decl_node.get() : nullptr;
             const Node* cd = tid
                 ? (tdecl ? class_decl_from_spec_or_template(*tdecl) : nullptr)
                 : d->ast_node;
@@ -6565,7 +6565,7 @@ const Node* resolve_type_alias_head(const Node* head, const TargetMaps& maps,
 // The variable that `n` names, as declared; null for anything else.
 const Node* declared_variable(const Node& n) {
     const Declaration* const d = n.kind == NodeKind::NameRef ? n.resolved_decl : nullptr;
-    const Node* const v = d && d->kind == DeclKind::Variable && !d->is_template ? d->ast_node : nullptr;
+    const Node* const v = d && d->kind == DeclKind::Variable && !d->is_template ? d->ast_node.get() : nullptr;
     return v && (v->kind == NodeKind::VarDecl || v->kind == NodeKind::ParamDecl) && !v->children.empty()
         && v->children[0] ? v : nullptr;
 }
@@ -6617,7 +6617,7 @@ bool is_class_pattern(const Node* n) {
     if (!d || d->kind != DeclKind::Type) return false;
     if (d->is_template) return !d->ast_node || !ast_helpers::alias_target_of(*d->ast_node);
     // A partial specialization has parameters, an explicit one has none.
-    const Node* const td = d->specialization_args ? d->template_decl_node : nullptr;
+    const Node* const td = d->specialization_args ? d->template_decl_node.get() : nullptr;
     return td && !td->children.empty() && td->children[0] && !td->children[0]->children.empty();
 }
 
@@ -7562,7 +7562,7 @@ bool is_class_through_aliases(const Node* t) {
         if (head && !head->resolved_decl && head->kind == NodeKind::QualifiedName
             && !head->children.empty()) head = head->children.back().get();
         const Declaration* const d = head ? head->resolved_decl : nullptr;
-        const Node* def = d ? d->ast_node : nullptr;
+        const Node* def = d ? d->ast_node.get() : nullptr;
         if (def && def->kind == NodeKind::TemplateDecl) def = class_decl_from_template(*def);
         if (!def || def->kind == NodeKind::ClassDecl) return def != nullptr;
         t = !d->is_template ? ast_helpers::alias_target_of(*def) : nullptr;
@@ -7703,7 +7703,7 @@ bool mentions_injected_class_name(const Node& n, const Node* param,
         const Declaration* hd = head ? head->resolved_decl : nullptr;
         return args_mention_injected_class_name(
             *n.children[1],
-            template_params_of(hd ? hd->template_decl_node : nullptr));
+            template_params_of(hd ? hd->template_decl_node.get() : nullptr));
     }
     for (const auto& c : n.children) {
         if (c && mentions_injected_class_name(*c, nullptr, true)) return true;
@@ -7800,7 +7800,7 @@ bool needs_no_resolution(const Node& n, int depth = 0) {
 
 // Is `tdecl` a member of the class of `scope` as opposed to `template <> L S::m<int>{8};`?
 bool is_declared_in_class(const Scope& scope, const Node& tdecl) {
-    const Node* cls = scope.owning_decl ? scope.owning_decl->ast_node : nullptr;
+    const Node* cls = scope.owning_decl ? scope.owning_decl->ast_node.get() : nullptr;
     if (cls && cls->kind == NodeKind::TemplateDecl) cls = class_decl_from_template(*cls);
     if (!cls) return true;
     for (const auto& body : cls->children) {
@@ -8171,7 +8171,7 @@ NodePtr outside_class(NodePtr tree, const Node& tid, const Declaration* primary,
                       const TargetMaps& maps) {
     const Scope* home = primary ? primary->owning_scope : nullptr;
     const Declaration* cls = home && home->kind == ScopeKind::Class ? home->owning_decl : nullptr;
-    const Node* cd = cls ? cls->ast_node : nullptr;
+    const Node* cd = cls ? cls->ast_node.get() : nullptr;
     if (!cd || cd->kind != NodeKind::ClassDecl || !names_member_of(*tree, *home, kind))
         return tree;
     const Node* head = tid.children[0].get();
@@ -8226,7 +8226,7 @@ bool bind_enclosing_class_arguments(const Node& tid, const Declaration* primary,
                                     const TargetMaps& maps) {
     const Scope* home = primary ? primary->owning_scope : nullptr;
     const Declaration* cls = home && home->kind == ScopeKind::Class ? home->owning_decl : nullptr;
-    const Node* tdecl = cls && cls->is_template ? cls->template_decl_node : nullptr;
+    const Node* tdecl = cls && cls->is_template ? cls->template_decl_node.get() : nullptr;
     const Node* params = tdecl ? template_params_of(tdecl) : nullptr;
     if (!params || !names_any(&var_decl, *params)) return true;
     const Node& head = *tid.children[0];
@@ -8450,7 +8450,7 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
     // A member variable template reads the parameters of its class.
     NodePtr init_in_class;
     const Node* const written_as = !used_spec ? primary_tdecl
-        : spec_match.spec ? spec_match.spec->template_decl_node : nullptr;
+        : spec_match.spec ? spec_match.spec->template_decl_node.get() : nullptr;
     if (init && primary && !object_primary && written_as) {
         init_in_class = tree_in_enclosing_class(*init, *use_tid, *primary,
                                                 *written_as, *maps.st);
@@ -9178,7 +9178,7 @@ bool operator_is_declared_for(const Node& operation, std::string_view name, cons
             if (!d || d->kind != DeclKind::Function || d->name.substr(0, 8) != "operator" || !d->ast_node
                 || (d->owning_scope && d->owning_scope->kind == ScopeKind::Class)) continue;
             const Node* const tdecl = d->template_decl_node ? d->template_decl_node
-                : d->ast_node->kind == NodeKind::TemplateDecl ? d->ast_node : nullptr;
+                : d->ast_node->kind == NodeKind::TemplateDecl ? d->ast_node.get() : nullptr;
             const Node* const fn = tdecl ? template_wrapped_decl(*tdecl) : d->ast_node;
             const auto is_parameter = [&](const Node& t) {   // The template's own `T`.
                 const Node* const params = tdecl && !tdecl->children.empty() ? tdecl->children[0].get() : nullptr;
@@ -9908,7 +9908,7 @@ static void file_member_specializations(const Node& root, const TargetMaps& maps
         if (!found) continue;
         const DeclKind kind = def->kind == NodeKind::VarDecl ? DeclKind::Variable : DeclKind::Function;
         for (Declaration* d : *found) {
-            if (d && d->kind == kind) d->member_specializations.push_back(def);
+            if (d && d->kind == kind) d->member_specializations.emplace_back(def);
         }
     }
 }
