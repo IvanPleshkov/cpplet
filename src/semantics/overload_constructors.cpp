@@ -3530,13 +3530,10 @@ static ImplicitAssignmentPick pick_implicit_assignment_among(const Node& expr,
     // any type: `p = k` with a converting `P(K)` reaches the implicit
     // `const P&` / `P&&` through that user-defined conversion
     // ([over.best.ics]/4 allows it for an assignment operand), and
-    // `pick_best` ranks it. Beside a declared candidate the class gate
-    // stays: there the comparison decides which function RUNS.
+    // `pick_best` ranks it, beside a declared candidate as well: for `x = 5`
+    // the implicit operator of a non-const `x` is better than an
+    // `operator=(const Y&) const`, both by a constructor from `long`.
     if (!cls || !rhs) return {};
-    if (competing) {
-        const Declaration* rhs_cls = class_decl_for_type(*rhs, st, scope, registry);
-        if (!rhs_cls || (rhs_cls != cls && !is_derived_from(rhs_cls, cls))) return {};
-    }
     auto signatures = semantics::implicit_assignment_signatures(cls, st);
     // #2839 — the one shape whose implicit pair is DECLARED whatever the
     // copyability model can prove: the receiver's class declares no
@@ -3630,7 +3627,8 @@ static ImplicitAssignmentPick pick_implicit_assignment_among(const Node& expr,
         PickProbe probe;
         const PickResult pick = pick_best(candidates, {expr.children[1].get()}, st, scope,
                                          nullptr, registry, &probe, &object);
-        if (probe.undecided || probe.ambiguous) return {};
+        if (probe.undecided || probe.ambiguous)
+            return {ImplicitAssignmentPick::None, false, false, !probe.undecided && !shapes_unknown};
         if (pick.concrete == &copy) return {ImplicitAssignmentPick::Copy, copy.is_deleted, true};
         if (pick.concrete == &move) return {ImplicitAssignmentPick::Move, false, true};
         return {ImplicitAssignmentPick::None, false, true};
@@ -3747,6 +3745,7 @@ bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope*
     const auto implicit = selected || probe.undecided || probe.ambiguous
         ? pick_implicit_assignment(expr, selected, st, scope)
         : pick_implicit_assignment_among(expr, nullptr, st, scope);
+    if (implicit.ambiguous) return !throwing;
     // The parameter is a reference to a base of the right operand ([dcl.init.ref]/5).
     const auto binds_barred_base = [&](const Node* param, const Scope* written) {
         return !list && param && !tree_has_dependent_name_ref(*param)

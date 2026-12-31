@@ -1,0 +1,8 @@
+<unknown>:16:5: error: no viable operator '[]' for an operand of the class 'B<int>', and no conversion to a type with a built-in one ([over.match.oper]/3)
+<unknown>:17:5: error: no viable operator '*' for an operand of the class 'B<int>', and no conversion to a type with a built-in one ([over.match.oper]/3)
+<unknown>:18:5: error: no viable operator '+=' for an operand of the class 'B<int>', and no conversion to a type with a built-in one ([over.match.oper]/3)
+<unknown>:19:5: error: no viable operator '++' for an operand of the class 'B<int>', and no conversion to a type with a built-in one ([over.match.oper]/3)
+<unknown>:20:5: error: no viable operator '--' for an operand of the class 'B<int>', and no conversion to a type with a built-in one ([over.match.oper]/3)
+<unknown>:21:5: error: no viable operator '+=' for an operand of the class 'B<int>', and no conversion to a type with a built-in one ([over.match.oper]/3)
+<unknown>:22:5: error: no viable operator '[]' for an operand of the class 'B<int>', and no conversion to a type with a built-in one ([over.match.oper]/3)
+<unknown>:11:43: error: no viable operator '*' for an operand of the class 'N', and no conversion to a type with a built-in one ([over.match.oper]/3)

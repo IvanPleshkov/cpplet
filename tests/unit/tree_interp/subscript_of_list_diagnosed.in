@@ -1,0 +1,22 @@
+// #2776: a braced list as an index is only for an `operator[]` of a class ([expr.sub]/2), whose parameter
+// it initializes: a narrowing there is ill-formed ([dcl.init.list]/7; g++ says nothing about it, clang++ does).
+#include <vector>
+struct S { int operator[](int i) const { return i; } };
+struct ToPointer { operator int*() const { return nullptr; } };
+template<class T> int second(T t) { return t[{1}]; }
+
+int main() {
+    int a[3]{};
+    int* p = a;
+    int by_array = a[{2}];                      // error
+    int by_pointer = p[{2}];                    // error
+    int by_nothing = a[{}];                     // error
+    int by_conversion = ToPointer()[{1}];       // error
+    S s;
+    double d = 1;
+    int narrow = s[{2.5}];                      // error
+    int variable = s[{d}];                      // error
+    std::vector<int> v{1, 2, 3};
+    int element = v[{1.5}];                     // error
+    return second(a) + second(S()) + s[2.5];    // error in second<int*>
+}

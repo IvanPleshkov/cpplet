@@ -2845,6 +2845,7 @@ Declaration* peel_alias_base(SymbolTable& st, Declaration* base) {
         req.path = std::move(path);
         req.from_scope = base->owning_scope;
         req.kind = LookupKind::Ordinary;
+        req.tu = name_n->tu_index;
         if (!req.from_scope) break;
         LookupResult res = lookup(st, req);
         if (!res.found_any() || res.is_ambiguous) break;
@@ -2883,6 +2884,7 @@ Declaration* class_named_by_alias(SymbolTable& st, const Node& written, Scope* a
         }
         if (req.path.empty()) return nullptr;
         req.from_scope = from;
+        req.tu = name.tu_index;
         apply_global_qualifier(st, name, req);
         const LookupResult res = lookup(st, req);
         if (res.is_ambiguous) return nullptr;
@@ -3099,6 +3101,7 @@ void record_base_classes(SymbolTable& st, const Node& sd, Declaration* decl, Sco
             req.path = std::move(path);
             req.from_scope = parent;
             req.kind = LookupKind::Ordinary;
+            req.tu = name.tu_index;    // `Base` of the unnamed namespace of this file, not of another one
             // #1253: `struct Outer { struct B{}; struct D : ::B {…}; }`
             // — the base clause is resolved from the ENCLOSING scope,
             // so without this the class-scope walk hands back

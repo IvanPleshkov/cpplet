@@ -1,6 +1,7 @@
 #include "semantics/validate_member_access.h"
 #include "ir/lower_internal.h"
 #include "parser/rule_helpers.h"
+#include "semantics/canonical_name.h"
 #include "semantics/operand_validity.h"
 #include "semantics/validate_const_correctness.h"
 
@@ -70,16 +71,6 @@ namespace {
 // an operand, and an all-literal pair cannot reach here at all — a
 // literal always carries its own type, so `type_unusable` is false on
 // every one of them.
-// C5 of #1051 — the CLASS-operand arm of the built-in binary operator and
-// of the built-in compound assignment (below) is PARKED behind this
-// constant. The arm is right ([over.built] has no candidate for a class
-// operand), but the full std gate showed it trapping four VALID programs
-// that ran correctly by luck, each a PRODUCER that never found the user
-// operator (chrono's defaulted `friend operator==`, `duration==` across a
-// defaults-filled spelling, `time_point + duration`, `type_info::
-// operator==` on a `typeid` prvalue) — #1120 lists them. Flip to `true`
-// when they are fixed; the three `.skip` pins on #1120 come back with it.
-constexpr bool kArmBuiltinOpOnClassOperand = false;
 
 IrNodePtr require_typed_operand(Lowerer& lo, const IrNodePtr& operand,
                                 TypePos pos, std::string_view what,
@@ -1398,6 +1389,23 @@ bool Lowerer::class_comparison_provably_has_no_candidate(const Class* lhs,
     return true;
 }
 
+// Is one of the two a pointer, and both of a type that is no class and that is known?
+static bool takes_a_pointer_operand(const IrNode& lhs, const IrNode& rhs) {
+    bool pointer = false;
+    for (const IrNode* const e : {&lhs, &rhs}) {
+        TypePtr t = e->type;
+        if (t && t->kind == TypeKind::Reference) t = t->pointee;
+        if (!t) return false;
+        if (t->kind == TypeKind::Pointer || t->kind == TypeKind::Array) {
+            if (!t->pointee) return false;
+            pointer = true;
+        } else if (t->kind != TypeKind::Int && t->kind != TypeKind::Float && t->kind != TypeKind::Bool) {
+            return false;
+        }
+    }
+    return pointer;
+}
+
 bool Lowerer::diagnose_operands_without_operator(
         const IrNodePtr& lhs, const IrNodePtr& rhs, const Node& n) {
     if (n.resolved_decl || n.is_reversed_operands) return false;
@@ -1421,7 +1429,10 @@ bool Lowerer::diagnose_operands_without_operator(
         }
         cls[i] = t->class_def;
     }
-    if (!cls[0] && !cls[1]) return false;
+    // `p + q`, `p * 2`: no built-in operator takes the pointer ([expr.add]/1, [expr.mul]/2, [expr.rel]/3).
+    const bool pointers = !cls[0] && !cls[1];
+    // (`<=>` says more, and so does a base class that is private.)
+    if (pointers && (n.punct_id == PunctuatorId::Spaceship || !takes_a_pointer_operand(*lhs, *rhs))) return false;
     // The types that the operands have in the source, and every operator
     // function that takes them (#1108: `o + 1` with an explicit constructor).
     bool waits = false;
@@ -1429,9 +1440,36 @@ bool Lowerer::diagnose_operands_without_operator(
         && (!operands_provably_refused(n, st_, current_scope_, nullptr, nullptr, waits) || waits)) {
         return false;
     }
+    if (deleted_call_reported_.count(NodeKey{&n})) return false;
+    if (pointers) {
+        report_invalid_composite_pointer(n, lhs->type, rhs->type);
+        if (deleted_call_reported_.count(NodeKey{&n})) return false;
+        for (int i = 0; i < 2; ++i) {
+            const NodePtr of = n.children[i] ? probed_operand_type(*n.children[i], st_, current_scope_) : nullptr;
+            const ::Node* const type = of && of->kind == NodeKind::ReferenceType ? of->children[0].get() : of.get();
+            std::string text;
+            if (type && canonical::spell(*type, text, st_.target_info())) types[i] = std::move(text);
+        }
+    }
     std::string msg = "invalid operands to binary expression ('" + types[0] + "' and '" + types[1]
-        + "'): no viable operator and no conversion to a type "
-          "with a built-in one ([over.match.oper]/3)";
+        + (pointers ? "'): no built-in operator takes them"
+                    : "'): no viable operator and no conversion to a type "
+                      "with a built-in one ([over.match.oper]/3)");
+    return report_refused_operator(n, std::move(msg));
+}
+
+bool Lowerer::diagnose_class_operand(const Node& n, const TypePtr& operand) {
+    TypePtr t = operand;
+    if (t && t->kind == TypeKind::Reference && t->pointee) t = t->pointee;
+    if (!t || t->kind != TypeKind::Struct || !t->class_def || n.resolved_decl || constexpr_if_depth_ > 0) return false;
+    bool waits = false;
+    if (!operands_provably_refused(n, st_, current_scope_, nullptr, nullptr, waits) || waits) return false;
+    const std::string op(n.kind == NodeKind::SubscriptExpr ? "[]" : punct_spelling(n.punct_id));
+    return report_refused_operator(n, "no viable operator '" + op + "' for an operand of the class '" + type_name(t)
+        + "', and no conversion to a type with a built-in one ([over.match.oper]/3)");
+}
+
+bool Lowerer::report_refused_operator(const Node& n, std::string msg) {
     // Filed under the unit the site belongs to (docs/design/on-use-units.md):
     // a body, an NSDMI, a static member's initialiser, a closure. Instance
     // code — a member nothing calls, a hidden friend of an instance, the
@@ -1440,7 +1478,6 @@ bool Lowerer::diagnose_operands_without_operator(
     // and the IR keeps today's lowering (#1337's rule — no Placeholder in
     // code a conforming compiler may never instantiate). Code that is
     // always instantiated is diagnosed at once.
-    if (deleted_call_reported_.count(NodeKey{&n})) return false;
     deleted_call_reported_.insert(NodeKey{&n});
     const UnitKey u = current_unit();
     if (u.is_none()) return false;   // no context: unknown, silent (one-sided)
@@ -2424,6 +2461,8 @@ IrNodePtr Lowerer::lower_binary_operands(const Node& n) {
         if (!lhs_lv || !lhs_lv->type || !rhs) {
             return placeholder(n, "compound-assign: child didn't lower");
         }
+        if (takes_a_pointer_operand(*lhs_lv, *rhs) && diagnose_operands_without_operator(lhs_lv, rhs, n))
+            return placeholder(n, "a pointer in a compound assignment that takes none");
         // H5 r1 — [over.built]/20: `VQ L& operator@=(VQ L&, R)` over
         // promoted arithmetic R; a CLASS right operand reaches R only
         // through its conversion function, picked by the rule every
@@ -2482,7 +2521,6 @@ IrNodePtr Lowerer::lower_binary_operands(const Node& n) {
         // is CORRECT today — a producer defect, listed in
         // run/local/1051-c5-ops-appendix.md.
         for (const IrNodePtr* side : {&lhs_lv, &rhs}) {
-            if (!kArmBuiltinOpOnClassOperand) break;   // #1120
             const IrNodePtr& e = *side;
             if (!e || e->kind == IrKind::Placeholder) continue;
             TypePtr peeled = e->type;
@@ -2493,6 +2531,7 @@ IrNodePtr Lowerer::lower_binary_operands(const Node& n) {
             if (!peeled || peeled->kind != TypeKind::Struct) continue;
             const ClassOf co = class_of_operand(*e);
             if (co.answer != ClassAnswer::Yes) continue;
+            (void)diagnose_class_operand(n, peeled);
             return placeholder(n, std::string("builtin compound assignment "
                                               "on a class operand: ")
                                       + std::string(co.cls->name));
@@ -3076,7 +3115,7 @@ IrNodePtr Lowerer::lower_binary_operands(const Node& n) {
     // otherwise wrap the struct lvalue and hide it from the conversion.
     convert_class_operands_for_builtin(lhs_lo, rhs_lo, n, op);
     // L6 — a class operand still here: loud when no candidate can exist;
-    // otherwise the parked #1120 arm below and today's lowering, unchanged.
+    // otherwise the Placeholder below.
     if (diagnose_operands_without_operator(lhs_lo, rhs_lo, n)) {
         return placeholder(n, "class operand with no viable operator");
     }
@@ -3110,27 +3149,7 @@ IrNodePtr Lowerer::lower_binary_operands(const Node& n) {
     // (`it`, `hole`, `pr_first`). The list and the repro are in
     // run/local/1051-c5-ops-appendix.md; the fix is upstream, and this
     // site cannot be armed on `Unknown` before it lands.
-    //
-    // w73 r2 — the SHIFT operators are armed now, ahead of #1120: `s <<
-    // tab` on a stream whose `operator<<` no candidate accepted fell to
-    // a built-in `BitShl` over a class Value and the program went on
-    // silently without the output (w73rv-ss / sz). None of #1120's four
-    // parked producers is a shift, and the full std + unit gates pass
-    // with it armed; the other operators stay parked on #1120.
-    //
-    // w93 (#2026) tried arming the relational / equality operators too:
-    // it trapped two VALID unit tests that run right by luck —
-    // `typeid(a) == typeid(b)` (#1120's `type_info::operator==`
-    // producer) and `nt<&M::im>(m) != 2`
-    // (member_pointer_declarator_keeps_cv_and_ref_qualifiers:85) — the
-    // latter is a PARSER bug, #2055 (the `f<&x>(…)` template-id
-    // mis-parse: it reads as `nt < (&M::im > ((m) != 2))`, handing the
-    // class operand `m` to a built-in `>`) — so they stay parked.
-    // #2055 is fixed (template-id-ambig keeps the template reading of
-    // an `&`-led argument); `typeid` (#1120) is what still parks them.
-    const bool shift_armed = op == BinOp::BitShl || op == BinOp::BitShr;
     for (std::size_t side = 0; side < 2; ++side) {
-        if (!kArmBuiltinOpOnClassOperand && !shift_armed) break;   // #1120
         const IrNodePtr& e = out->children[side];
         if (!e || e->kind == IrKind::Placeholder) continue;
         TypePtr peeled = e->type;
@@ -3622,6 +3641,8 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
             }, category, unknown, needs_lvalue);
             if (operand && operand->kind == IrKind::Placeholder) return operand;
         }
+        if (operand && diagnose_class_operand(n, operand->type))
+            return placeholder(n, "class operand with no viable operator");
     }
     // The address of an overloaded name is selected where it is converted.
     if (op == UnOp::AddrOf && operand && operand->kind == IrKind::Placeholder
@@ -5785,8 +5806,10 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
             call->children.push_back(std::move(idx));
             return call;
         }
+        (void)diagnose_class_operand(n, base->type);
         return placeholder(n, "subscript: base is not array or pointer");
     } else {
+        if (idx) (void)diagnose_class_operand(n, idx->type);   // `n[b]`
         return placeholder(n, "subscript: base is not array or pointer");
     }
     idx = to_rvalue(std::move(idx));   // opsub — the built-in form only

@@ -1,0 +1,5 @@
+<unknown>:25:5: error: use of the overloaded operator '<<' is ambiguous (the operands rank none of the functions and built-in candidates best)
+<unknown>:27:9: error: use of the overloaded operator '*' is ambiguous (the operands rank none of the functions and built-in candidates best)
+<unknown>:29:13: error: use of the overloaded operator '+' is ambiguous (the operands rank none of the functions and built-in candidates best)
+<unknown>:31:9: error: use of the overloaded operator '==' is ambiguous (the operands rank none of the functions and built-in candidates best)
+<unknown>:32:12: error: use of the overloaded operator '<' is ambiguous (the operands rank none of the functions and built-in candidates best)

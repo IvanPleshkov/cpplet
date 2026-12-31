@@ -9,7 +9,7 @@
     (Body
       (Block
         (Return
-          (Placeholder "builtin binary operator on a class operand: P x" @10:27)))))
+          (Placeholder "class operand with no viable operator" @10:27)))))
   (Function add_assign
     (Returns (Int int))
     (Param n (Int int))
@@ -26,3 +26,5 @@
     (Param this (Pointer (Struct P)))
     (Body
       (Block))))
+<unknown>:10:27: error: invalid operands to binary expression ('P' and 'P'): no viable operator and no conversion to a type with a built-in one ([over.match.oper]/3)
+<unknown>:12:30: error: no viable operator '+=' for an operand of the class 'P', and no conversion to a type with a built-in one ([over.match.oper]/3)

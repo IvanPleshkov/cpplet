@@ -906,6 +906,22 @@ bool same_operator_name(const Node& a, const Node& b) {
     return a.keyword_id == b.keyword_id && a.ud_suffix == b.ud_suffix;
 }
 
+namespace {
+// Every node of an expression that has no spelling of its own here. Two that differ get two names.
+void spell_any_expression(const Node& e, std::string& out) {
+    out += '#';
+    out += std::to_string(static_cast<int>(e.kind));
+    for (const int part : {static_cast<int>(e.punct_id), static_cast<int>(e.keyword_id)}) out += '.' + std::to_string(part);
+    if (e.int_value != 0) out += '=' + std::to_string(e.int_value);
+    out.append(e.text.data(), e.text.size());
+    for (const auto& c : e.children) {
+        out += '(';
+        if (c) spell_any_expression(*c, out);
+        out += ')';
+    }
+}
+}  // namespace
+
 bool spell_conversion_target(const Node& target, std::string& out) {
     const Node* t = &target;
     // A cv-qualified POINTER (`operator int* const&`, `operator int C::*
@@ -1129,7 +1145,11 @@ bool spell_conversion_target(const Node& target, std::string& out) {
     if (t->kind == NodeKind::DecltypeExpr) {
         if (t->children.size() != 1 || !t->children[0]) return false;
         out += "decltype(";
-        if (!spell_conversion_target(*t->children[0], out)) return false;
+        const std::size_t operand = out.size();
+        if (!spell_conversion_target(*t->children[0], out)) {   // `operator decltype(f(1))()`
+            out.resize(operand);
+            spell_any_expression(*t->children[0], out);
+        }
         out += ')';
         return true;
     }

@@ -1,0 +1,101 @@
+// What a built-in operator takes beside a pointer: the valid neighbours of pointer_arithmetic_diagnosed (#2447).
+#include <cstddef>
+#include <functional>
+#include <string>
+#include <vector>
+enum E { e1 = 1 };
+struct B { int x; };
+struct D : B {};
+struct Cv {
+    operator int*() const { static int v[3] = {1, 2, 3}; return v; }
+};
+struct Ix {
+    operator std::ptrdiff_t() const { return 1; }
+};
+struct F;
+bool same(F* a, F* b) { return a == b; }
+int add(int a, int b) { return a + b; }
+template <class T, class N> T advance(T p, N n) { p += n; p -= n; return p + n; }
+template <class A, class B> concept Add = requires(A a, B b) { a + b; };
+template <class A, class B> concept Sub = requires(A a, B b) { a - b; };
+template <class A, class B> concept Eq = requires(A a, B b) { a == b; };
+static_assert(!Add<int*, int*> && Add<int*, int> && Add<int, int*> && !Add<int*, double> && Sub<int*, const int*>);
+static_assert(!Sub<int, int*> && Eq<int*, const int*> && Eq<int*, void*> && !Eq<int*, char*> && !Eq<int*, int>);
+template <class A, class B> int plus(A a, B b) {
+    if constexpr (Add<A, B>) return *(a + b);
+    else return 0;
+}
+template <class T> int discarded(T p) {
+    if constexpr (sizeof(T) == 1) return *(p + p);
+    else return 5;
+}
+template <class T> struct Lazy {
+    T t;
+    int never() { return *(t + t); }
+    int ok() { return *(t + 1); }
+};
+template <class T> auto chosen(T a, T b, int) -> decltype(a + b, 0) { return 1; }
+template <class T> int chosen(T, T, long) { return 2; }
+template <class T> struct Pt {
+    T* p;
+    Pt& operator+=(long n) { p += n; return *this; }
+    Pt operator+(long n) const { return Pt{p + n}; }
+    friend long operator-(const Pt& a, const Pt& b) { return a.p - b.p; }
+    bool operator==(const Pt& o) const { return p == o.p; }
+};
+int main() {
+    int a[5] = {1, 2, 3, 4, 5};
+    int* p = a;
+    const int* cp = a + 1;
+    bool t = true;
+    char c = 2;
+    unsigned long long big = 1;
+    if (*(p + c) != 3 || *(1 + p) != 2 || *(p + t) != 2 || *(p + e1) != 2 || *(p + big) != 2) return 50;
+    if (*(a + 4) != 5 || *(&a[4] - 4) != 1 || cp - p != 1 || p - cp != -1) return 51;
+    p += 2;
+    p -= t;
+    p += e1;
+    if (*p != 3) return 52;
+    if (!(p > a) || a >= p || p != a + 2 || p == nullptr || nullptr == p || p == 0 || 0 == p || p == NULL || cp > p)
+        return 53;
+    void* v = p;
+    const void* cv = a;
+    if (v == cv || v != p || p != v || v < cv || !(cv <= v)) return 54;
+    D d{{1}};
+    B* bp = &d;
+    D* dp = &d;
+    if (bp != dp || dp != bp) return 55;
+    Cv k;
+    if (*(k + 1) != 2 || *(p + Ix()) != 4 || *(1 + k) != 2 || k == nullptr) return 56;
+    p += Ix();
+    if (*p != 4) return 57;
+    const char* s = "hello";
+    if (*(s + 1) != 'e' || *("abc" + 1) != 'b' || s + 5 - s != 5 || s[1] != 1 [s]) return 58;
+    if (*advance(a + 0, 2) != 3 || *advance(a + 0, 2L) != 3 || !same(nullptr, nullptr)) return 59;
+    int m[2][3] = {{1, 2, 3}, {4, 5, 6}};
+    if (*(*(m + 1) + 2) != 6 || (m + 1) - m != 1 || **(m + 1) != 4 || *m + 3 != m[1]) return 60;
+    int (*f)(int, int) = add;
+    if (f != add || f != &add || add != f || f == nullptr || *f != add) return 61;
+    int B::*mp = &B::x;
+    if (mp != &B::x || mp == nullptr || nullptr == mp || mp == 0) return 62;
+    volatile int* vp = a;
+    int** pp = &p;
+    int* const* cpp = &p;
+    if (vp != a || vp - a != 0 || cp == vp || pp != cpp) return 63;
+    auto null = nullptr;
+    if (p == null || (t ? p : nullptr) == nullptr || (p && 0) || !(p || 0)) return 64;
+    Pt<int> q{a};
+    q += 2;
+    if ((q + 1) - q != 1 || !(q == Pt<int>{a + 2})) return 65;
+    if (plus(p, p) != 0 || plus(a + 0, 1) != 2 || discarded(p) != 5 || Lazy<int*>{a}.ok() != 2) return 66;
+    if (chosen(p, p, 0) != 2 || chosen(1, 2, 0) != 1) return 67;
+    std::vector<int> w{1, 2, 3};
+    if (w.data() + w.size() != &w[0] + 3 || w.end() - w.begin() != 3 || std::plus<>()(p, 1) != p + 1) return 68;
+    std::string st = "a" + std::string("b");
+    if (st + "c" != "abc" || &st[0] + 1 != &st[1]) return 69;
+    auto l = [](int x) { return x; };
+    int (*fp)(int) = l;
+    bool converts = l;
+    if (!(l == fp || l != fp) || !converts || !fp) return 70;
+    return 42;
+}

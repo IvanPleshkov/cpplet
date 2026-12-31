@@ -1,0 +1,55 @@
+// #3495: the built-in candidates of an operator stand beside its functions ([over.match.oper]/3.3). Where the function
+// converts one operand and the built-in candidate the other, none is the best and the expression is ill-formed: the
+// requirement was satisfied.
+struct Out { operator int() { return 1; } int operator-(double) { return 7; } };
+struct Wide { Wide(long) {} };
+Out& operator<<(Out& o, Wide) { return o; }
+
+struct Num { operator int() const { return 1; } };
+struct Any { Any(int) {} };
+bool operator<(const Num&, Any) { return true; }
+bool operator>(const Num&, int) { return false; }
+int operator&&(const Num&, Any) { return 5; }
+
+enum E { A = 1, B = 2 };
+int operator+(E, Any) { return 5; }
+int operator-(E, long) { return 5; }
+bool operator==(const E& a, const E& b) { return int(a) + 1 == int(b); }
+enum class F { A, B };
+bool operator<(const F& a, const F& b) { return int(a) > int(b); }
+struct ToE { operator E() const { return A; } };
+
+struct X { operator long() const { return 1; } };
+struct Y { Y(X) {} };
+int operator+(Y, Y) { return 2; }
+
+struct M { int v; operator int() const { return v; } };
+bool operator<(const M& a, const M& b) { return a.v > b.v; }
+template <class T> int operator-(M, T) { return 6; }
+
+template <class T, class U> concept shifts = requires(T& t, U u) { t << u; };
+template <class T, class U> concept sums = requires(T t, U u) { t + u; };
+template <class T, class U> concept subtracts = requires(T t, U u) { t - u; };
+template <class T, class U> concept less = requires(T t, U u) { t < u; };
+template <class T, class U> concept greater = requires(T t, U u) { t > u; };
+template <class T, class U> concept both = requires(T t, U u) { t && u; };
+template <class T, class U> concept equal = requires(T t, U u) { t == u; };
+
+template <class T> int pick(T) { return 1; }
+template <class T> requires shifts<Out, T> int pick(T) { return 2; }
+
+int main() {
+    if (shifts<Out, int> || !shifts<Out, Wide> || pick(1) != 1 || pick(Wide(1)) != 2) return 50;
+    if (subtracts<Out, int> || !subtracts<Out, double> || Out{} - 1.5 != 7) return 51;
+    if (less<Num, int> || less<Num, bool> || !greater<Num, int> || greater<Num, long>) return 52;
+    // A `bool` is what the built-in `&&` takes: the function is better in the first operand alone.
+    if (both<Num, int> || both<Num, bool>) return 53;
+    if (sums<E, int> || sums<E, bool> || subtracts<E, int> || subtracts<E, bool>) return 54;
+    // The built-in comparison takes an enumeration as it is, as the function does.
+    if (equal<E, E> || equal<ToE, E> || less<F, F>) return 55;
+    if (sums<X, X> || !sums<Y, X> || !sums<X, int> || !sums<X, E>) return 56;
+    // The function is better in each operand, or a template.
+    M a{3}, b{4};
+    if (!(b < a) || a < b || a - 1 != 6) return 57;
+    return 42;
+}

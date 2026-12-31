@@ -1,2 +1,2 @@
-cpplet: cps-interp: expression kind not yet supported: Placeholder "builtin binary operator on a class operand: P x" (at 23:9)
-  #0 main called from <entry>
+<unknown>:23:9: error: invalid operands to binary expression ('P' and 'P'): no viable operator and no conversion to a type with a built-in one ([over.match.oper]/3)
+<unknown>:24:9: error: invalid operands to binary expression ('P' and 'P'): no viable operator and no conversion to a type with a built-in one ([over.match.oper]/3)

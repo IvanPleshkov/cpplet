@@ -2512,7 +2512,7 @@ const Declaration* enum_decl_of_type_node(const Node* probe,
                                           bool peel_refs,
                                           SymbolTable& st,
                                           const Scope* scope) {
-    for (int hops = 0; hops < 8; ++hops) {
+    for (int hops = 0; hops < 64; ++hops) {
         while (probe
                && ((peel_refs && probe->kind == NodeKind::ReferenceType)
                    || probe->kind == NodeKind::QualifiedType)) {

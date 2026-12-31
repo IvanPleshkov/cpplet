@@ -1,0 +1,8 @@
+<unknown>:11:22: error: a braced list is only an index of a class with an 'operator[]'
+<unknown>:12:24: error: a braced list is only an index of a class with an 'operator[]'
+<unknown>:13:24: error: a braced list is only an index of a class with an 'operator[]'
+<unknown>:14:37: error: a braced list is only an index of a class with an 'operator[]'
+<unknown>:17:20: error: narrowing conversion in a braced argument
+<unknown>:18:22: error: narrowing conversion in a braced argument
+<unknown>:20:21: error: narrowing conversion in a braced argument
+<unknown>:6:46: error: a braced list is only an index of a class with an 'operator[]'

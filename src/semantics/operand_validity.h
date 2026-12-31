@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "semantics/declaration.h"
@@ -25,6 +26,12 @@ bool operands_provably_refused(const Node& e, SymbolTable& st, const Scope* scop
 // where there is no class, where the functions yield several types, and where something is not known.
 bool converted_for_built_in_operator(const Node& e, const std::vector<std::unique_ptr<Node>*>& types, SymbolTable& st,
                                      const Scope* scope);
+
+// The parameter types of the built-in candidates of the operator expression `e` ([over.built]), one list for each, for
+// operands of the types `types`: a candidate for the promoted types of what the operands are, or what their conversion
+// functions give; there are more, which can only add a tie. None: they are not known.
+std::optional<std::vector<std::vector<std::unique_ptr<Node>>>> built_in_candidate_types(
+    const Node& e, const std::vector<std::unique_ptr<Node>>& types, SymbolTable& st, const Scope* scope);
 
 // Is `e` no expression on its own because it names functions of which none is chosen, `f` or `&f`
 // with several, or a member function that is not called?

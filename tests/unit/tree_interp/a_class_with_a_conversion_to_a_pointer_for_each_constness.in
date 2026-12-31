@@ -1,0 +1,38 @@
+// `operator int*()` beside `operator const int*() const`: for an object that is not const the first is the better one, by its
+// object parameter, and the built-in `*p`, `p[i]`, `p + i` take an `int*` ([over.match.oper]/3.3, [over.ics.rank]/3.3).
+struct P {
+    int a[3]{1, 2, 3};
+    operator int*() { return a; }
+    operator const int*() const { return a; }
+};
+struct R {
+    int v;
+    operator int&() { return v; }
+    operator const int&() const { return v; }
+};
+template <class T> concept D = requires(T t) { *t; t[0]; t + 1; };
+static_assert(D<P> && D<const P> && !D<R>);
+template <class T> int first_two(T t) { return *t + t[1]; }
+
+int main() {
+    P p;
+    *p = 4;
+    p[1] = 5;
+    if (p.a[0] != 4 || p.a[1] != 5) return 50;
+    if (2[p] != 3) return 51;
+    int* q = p + 1;
+    if (*q != 5) return 52;
+    if (p - q != -1) return 53;
+    if (p == q || !(p < q)) return 54;
+    if (p == nullptr || !p) return 55;
+    const P c;
+    if (*c != 1 || c[2] != 3 || *(c + 1) != 2) return 56;
+    static_assert(__is_same(decltype(*p), int&) && __is_same(decltype(*c), const int&));
+    static_assert(__is_same(decltype(p[0]), int&) && __is_same(decltype(p + 1), int*));
+    if (first_two(P{}) != 3) return 57;
+    R r{1};
+    r += 2;
+    ++r;
+    if (r.v != 4 || r + 1 != 5 || c[R{1}] != 2) return 58;
+    return 42;
+}

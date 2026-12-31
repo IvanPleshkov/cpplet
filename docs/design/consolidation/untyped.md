@@ -281,7 +281,7 @@ after the flush — an unreached instance member, [temp.inst]/3; c8 r3 #1735).
    (auto x : p)` loop variable has no type). Every one is a call whose
    return type never resolved or a variable whose own type did not — the
    #997 / #1032 cluster. Those two sites are armed on the **`ClassAnswer::
-   Yes`** half instead — and that arm is PARKED (`kArmBuiltinOpOnClassOperand = false`, #1120): the full std gate and the reviewer showed it trapping four VALID chrono / typeinfo programs that ran right by luck, each a producer that never found the user operator, and the compound-assign half fires BEFORE #619's conversion attempt (a class with `operator int()` has a built-in `+=` candidate); it flips on when #1120's list is fixed, which is #1008 in full: past #619's conversion
+   Yes`** half instead — and that arm was PARKED until wave d30 (#1120, armed since): the full std gate and the reviewer showed it trapping four VALID chrono / typeinfo programs that ran right by luck, each a producer that never found the user operator, and the compound-assign half fires BEFORE #619's conversion attempt (a class with `operator int()` has a built-in `+=` candidate); it flips on when #1120's list is fixed, which is #1008 in full: past #619's conversion
    attempt a class operand has no built-in candidate at all, and both
    operators were lowering to a payload-wise `BinaryOp` over struct
    Values. That arm cost `tree_interp/iostream_cout_basic` (its golden was

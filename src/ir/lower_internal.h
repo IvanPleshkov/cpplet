@@ -8273,6 +8273,11 @@ private:
     bool diagnose_operands_without_operator(const IrNodePtr& lhs,
                                             const IrNodePtr& rhs,
                                             const Node& n);
+    // The same for `*b`, `++b`, `b[i]` and `b += x`: `operand` is the type of the class operand.
+    bool diagnose_class_operand(const Node& n, const TypePtr& operand);
+    // Reports `msg` for the operator `n`, once. False where the code is only checked when it is used: the report is
+    // filed for that.
+    bool report_refused_operator(const Node& n, std::string msg);
     std::vector<const Node*> cmp_nonmember_candidates_;
     std::vector<std::string_view> cmp_candidate_friend_of_;
     std::vector<std::string_view> cmp_nested_class_names_;

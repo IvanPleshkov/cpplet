@@ -1,0 +1,42 @@
+// #2776: the braced lists that an `operator[]` takes, and a requirement that asks for one.
+#include <map>
+#include <string>
+#include <utility>
+#include <vector>
+struct P { int x, y; };
+struct S {
+    int operator[](int i) const { return i; }
+    int operator[](P p) const { return p.x + p.y; }
+};
+struct M {
+    int operator[](const P& p) { return p.x * p.y; }
+    int operator[](std::initializer_list<int> l) { return (int)l.size(); }
+};
+struct D {
+    double operator[](double d) { return d; }
+    int operator[](int a, int b) { return 10 * a + b; }
+};
+template<class T> struct V { T operator[](T t) { return t; } };
+struct ToPointer { operator int*() { static int a[3] = {1, 2, 3}; return a; } };
+template<class T> concept Listed = requires(T t) { t[{2}]; };
+template<class T> int second(T t) { return t[{1}]; }
+
+int main() {
+    S s; M m; D d; V<long> v;
+    if (s[{1, 2}] != 3 || s[{3}] != 3 || s[{}] != 0) return 50;
+    if (m[{2, 3, 4}] != 3 || d[{2}] != 2 || d[1, 2] != 12 || v[{5}] != 5 || d[{}] != 0) return 51;
+    const int two = 2;
+    if (s[{two}] != 2 || s[{'a'}] != 'a' || v[{two}] != 2) return 52;
+    std::map<std::pair<int, int>, int> pairs;
+    pairs[{1, 2}] = 7;
+    if (pairs[{1, 2}] != 7 || pairs.size() != 1) return 53;
+    std::map<std::string, int> names;
+    names[{"a"}] = 2;
+    names[{'b', 'c'}] = 3;
+    if (names["a"] != 2 || names["bc"] != 3) return 54;
+    std::vector<int> w{1, 2, 3};
+    if (w[{1}] != 2 || second(w) != 2 || second(S()) != 1 || ToPointer()[1] != 2) return 55;
+    if (Listed<int*> || Listed<int[3]> || Listed<int> || Listed<ToPointer>) return 56;
+    if (!Listed<S> || !Listed<D> || !Listed<std::vector<int>>) return 57;
+    return 42;
+}

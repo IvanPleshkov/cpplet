@@ -1,0 +1,32 @@
+// The unnamed namespace of the other file (aux_unnamed_namespace_base.cpp) has classes of the same names: the base classes here are those of this file.
+#include "aux_unnamed_namespace_base.h"
+int of_the_other_file();
+namespace {
+struct Base { int v = 1; int w = 2; virtual ~Base() = default; virtual int kind() const { return 2; } };
+template <class T> struct Holder { T t{}; int holds() const { return 2; } int more = 5; };
+using Named = Base;
+struct Outer { struct In { int v = 2; }; };
+struct Square : Base { int kind() const override { return 4; } };
+struct Kept : Holder<int> {};
+struct Alias : Named {};
+struct Nest : Outer::In {};
+struct Far : ::Square {};
+struct To { int k; To(const Base* p) : k(p->w) {} };
+int take(const Base& b) { return b.kind(); }
+int take(const Holder<int>& h) { return h.holds() + h.more; }
+int take(Outer::In* p) { return p->v; }
+int take_to(To t) { return t.k; }
+}
+int main() {
+  Square s; Base* b = &s; Square* e = &s; Alias a; Named* n = &a; Kept k; Holder<int>* h = &k; Nest i; Outer::In* p = &i; Far f;
+  if (!(b == e) || b != e || b < e || !(e >= b) || b->kind() != 4 || b->w != 2) return 51;       // 51: comparisons of pointers
+  if (!(n == &a) || n->kind() != 2 || !(b != n)) return 52;                                       // 52: a base named by an alias
+  if (!(h == &k) || h->holds() != 2 || k.more != 5) return 53;                                    // 53: a specialization
+  if (!(p == &i) || p->v != 2 || i.v != 2) return 54;                                             // 54: a class of a class
+  if (take(s) != 4 || take(a) != 2 || take(k) != 7 || take(&i) != 2 || take_to(e) != 2) return 55; // 55: overloads
+  Base copy = s; copy = f; b = &f;
+  if (copy.kind() != 2 || b->kind() != 4 || take(f) != 4) return 56;                              // 56: `::Square`
+  Mix<Base> m; Base* x = &m; Through<Square> t; Base* y = &t;
+  if (x != &m || m.twice() != 4 || x->w != 2 || y != &t || y->kind() != 4) return 57;             // 57: a base of an instance
+  return of_the_other_file();
+}

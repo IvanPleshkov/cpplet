@@ -1597,12 +1597,81 @@ static bool find_member_subobjects(const Declaration* cls, std::string_view name
     return true;
 }
 
+namespace {
+
+// The built-in candidates of an operator expression that its operands reach ([over.match.oper]/3.3).
+struct BuiltInRivals {
+    std::vector<std::vector<NodePtr>> parameters;   // the sequences point into them
+    std::vector<std::vector<ArgumentSequence>> sequences;
+};
+
+// Is the parameter list of `d`, no member and no template, `parameters`? Such a function hides that built-in candidate
+// (/3.3.4). Only an enumeration can be named in both.
+bool hides_built_in(const CallCandidate& c, const std::vector<NodePtr>& parameters, SymbolTable& st) {
+    if (c.of_object || c.decl->is_template || param_count(*c.decl) != static_cast<int>(parameters.size())) return false;
+    for (std::size_t i = 0; i < parameters.size(); ++i) {
+        const Node* const own = param_type_at(*c.decl, static_cast<int>(c.reversed ? parameters.size() - 1 - i : i));
+        const Declaration* const e = own ? enum_decl_of_type_node(own, false, st, c.decl->owning_scope) : nullptr;
+        if (!e || e != enum_decl_of_type_node(parameters[i].get(), false, st, c.decl->owning_scope)) return false;
+    }
+    return true;
+}
+
+// None: a conversion or the set is not known.
+std::optional<BuiltInRivals> built_in_rivals(const Node& e, const OperatorUse& use, const std::vector<NodePtr>& types,
+                                             const std::vector<CallCandidate>& functions, SymbolTable& st, const Scope* scope) {
+    if (use.name == "operator()" || use.name == "operator->" || use.name == "operator->*") return std::nullopt;
+    auto parameters = built_in_candidate_types(e, types, st, scope);
+    if (!parameters) return std::nullopt;
+    BuiltInRivals out;
+    for (std::vector<NodePtr>& p : *parameters) {
+        if (std::any_of(functions.begin(), functions.end(), [&](const CallCandidate& c) { return hides_built_in(c, p, st); })) continue;
+        std::vector<ArgumentSequence> all;
+        for (std::size_t i = 0; i < p.size(); ++i) {
+            all.push_back(argument_sequence(*use.operands[i], *types[i], *p[i], st, scope, scope));
+            if (all.back().standard.state == StandardSequence::State::Unknown) return std::nullopt;
+            if (all.back().standard.state != StandardSequence::State::Viable) break;
+        }
+        if (all.size() != p.size() || all.back().standard.state != StandardSequence::State::Viable) {
+            // `!x` and `x && y` convert their operands contextually, by an `explicit operator bool` too.
+            if (use.name == "operator!" || use.name == "operator&&" || use.name == "operator||") return std::nullopt;
+            continue;
+        }
+        out.parameters.push_back(std::move(p));
+        out.sequences.push_back(std::move(all));
+    }
+    return out;
+}
+
+// [over.match.best.general]/2.1: -1 where `a` is better, 1 where `b` is, 0 where each is for some operand, and none where
+// all operands are converted alike.
+std::optional<int> compare_operand_sequences(const std::vector<ArgumentSequence>& a, const std::vector<ArgumentSequence>& b,
+                                             SymbolTable& st) {
+    bool better = false, worse = false;
+    for (std::size_t i = 0; i < a.size() && i < b.size(); ++i) {
+        const int order = compare_argument_sequences(a[i], b[i], st);
+        better |= order < 0;
+        worse |= order > 0;
+    }
+    if (!better && !worse) return std::nullopt;
+    return better && worse ? 0 : better ? -1 : 1;
+}
+
+}  // namespace
+
 // See overload.h.
 OperatorChoice choose_operator(const Node& e, SymbolTable& st, const Scope* scope, const Node* definition_point) {
     const InstanceRegistry* const registry = st.instance_registry();
     const OperatorChoice unknown{};
     OperatorChoice ill_formed;
     ill_formed.ill_formed = true;
+    OperatorChoice ambiguous = ill_formed;
+    ambiguous.ambiguous = true;
+    // This is a question, not the verdict on a call: the reasons that explain a refusal of the ranker are no proofs here.
+    struct Unrecorded {
+        bool prev = std::exchange(g_record_unviable, false);
+        ~Unrecorded() { g_record_unviable = prev; }
+    } unrecorded;
     OperatorUse use;
     if (!read_operator_use(e, st, scope, use)) return unknown;
     std::vector<NodePtr> types;
@@ -1700,13 +1769,44 @@ OperatorChoice choose_operator(const Node& e, SymbolTable& st, const Scope* scop
         }
         return false;
     };
-    if (tie)
-        return !reaches_built_in || std::any_of(ranked.sequences.begin(), ranked.sequences.end(), beats_built_in)
-            ? ill_formed : unknown;
+    // `best` of the viable functions, or none where they tie, and the built-in candidates: which one is better than all?
+    const auto among_built_in = [&](std::size_t best_function) -> OperatorChoice {
+        const std::optional<BuiltInRivals> rivals = built_in_rivals(e, use, types, candidates, st, scope);
+        if (!rivals) return unknown;
+        const auto& built_in = rivals->sequences;
+        for (std::size_t b = 0; b < built_in.size(); ++b) {
+            bool best = true;
+            for (std::size_t other = 0; best && other < built_in.size(); ++other)
+                best = other == b || compare_operand_sequences(built_in[b], built_in[other], st) == -1;
+            for (std::size_t u = 0; best && u < ranked.viable.size(); ++u) {
+                const auto order = compare_operand_sequences(built_in[b], ranked.sequences[u], st);
+                // No template is as good as a candidate that is none (/2.5), and no rewritten one as good as another (/2.8).
+                best = order == -1 || (!order && (ranked.viable[u].decl->is_template || ranked.viable[u].rewritten));
+            }
+            if (!best) continue;
+            if (std::any_of(built_in[b].begin(), built_in[b].end(), [](const ArgumentSequence& a) {
+                    return a.ambiguous || a.deleted; })) return ill_formed;
+            OperatorChoice out;
+            out.built_in = true;
+            return out;
+        }
+        if (best_function != SIZE_MAX
+            && std::all_of(built_in.begin(), built_in.end(), [&](const std::vector<ArgumentSequence>& b) {
+                   return compare_operand_sequences(ranked.sequences[best_function], b, st) == -1; })) {
+            OperatorChoice out;
+            out.function = ranked.viable[best_function].decl;
+            return out;
+        }
+        return ambiguous;
+    };
+    if (tie) {
+        if (!reaches_built_in || std::any_of(ranked.sequences.begin(), ranked.sequences.end(), beats_built_in)) return ambiguous;
+        return among_built_in(SIZE_MAX);
+    }
     if (ranked.none) {
         if (!reaches_built_in && !use.builtin_fallback) return ill_formed;
         OperatorChoice built_in;
-        built_in.built_in = true;
+        built_in.built_in = built_in.none_viable = true;
         return built_in;
     }
     if (ranked.best == SIZE_MAX) return unknown;
@@ -1716,7 +1816,10 @@ OperatorChoice choose_operator(const Node& e, SymbolTable& st, const Scope* scop
     for (std::size_t i = 0; i < best.size(); ++i)
         best_at_each = best_at_each && !best[i].conversion
             && (best[i].standard.identity || (shapes[i].levels.size() == 1 && shapes[i].is_class));
-    if (reaches_built_in && !best_at_each) return unknown;
+    if (reaches_built_in && !best_at_each) {
+        const OperatorChoice choice = among_built_in(ranked.best);
+        if (!choice.function) return choice;
+    }
     const Declaration* const chosen = ranked.viable[ranked.best].decl;
     if (decl_is_deleted(chosen) || (use.comparison && defaulted_comparison_is_deleted(*chosen, st))) return ill_formed;
     OperatorChoice out;

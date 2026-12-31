@@ -1,0 +1,38 @@
+// #3495: the function for `a == b` of one enumeration wins where it stands for the built-in candidate, having the same
+// parameters ([over.match.oper]/3.3.4). A template, a rewritten candidate and one that is not viable lose to the built-in.
+enum class E { A = 1, B = 2 };
+bool operator==(E a, const E b) { return int(a) + 1 == int(b); }
+bool operator==(const E&, int) { return true; }
+
+enum class F { A = 1, B = 2 };
+template <class T> bool operator==(const T& a, const T& b) { return int(a) + 1 == int(b); }
+bool operator<(F&, F&) { return false; }
+
+enum class G { A = 1, B = 2 };
+bool operator==(const G&, const G&) { return true; }
+bool operator!=(G&&, G&&) { return false; }
+
+enum class H { A = 1, B = 2 };
+struct Wrapped { H h; Wrapped(H x) : h(x) {} };
+bool operator==(const Wrapped&, const Wrapped&) { return true; }
+
+namespace n {
+enum class K { A = 1, B = 2 };
+bool operator==(K a, K b) { return int(a) + 1 == int(b); }
+}
+template <class T> bool eq(T a, const T& b) { return a == b; }
+
+int main() {
+    E a = E::A;
+    const E b = E::B;
+    if (!(a == b) || a == a || !(a == 7)) return 50;
+    F c = F::A, d = F::B;
+    if (c == d || !(c == c)) return 51;
+    const F e = c;
+    if (!(e < d) || d < e) return 52;
+    G g = G::A, h = G::B;
+    if (!(g != h) || g != g) return 53;
+    if (H::A == H::B || !(H::A == H::A)) return 54;
+    if (!eq(n::K::A, n::K::B) || eq(n::K::B, n::K::B) || eq(H::A, H::B)) return 55;
+    return 42;
+}

@@ -1,0 +1,30 @@
+// `x = 5` compares the implicit assignment of `X` with the declared operators that take another class, whatever the
+// right operand is ([over.match.oper]/3, [class.copy.assign]/2).
+struct Y { long v; Y() : v(0) {} Y(long l) : v(l) {} };
+struct X { long v; X() : v(0) {} X(long l) : v(l) {} int operator=(const Y&) const { return 7; } };
+struct A { int v = 0; A() {} A(int i) : v(i) {} int operator=(const char*) { return 7; } int operator=(double*) { return 8; } };
+
+template <class T, class U> constexpr bool same = false;
+template <class T> constexpr bool same<T, T> = true;
+template <class T, class U> concept assigns = requires(T& t, U u) { t = u; };
+
+// Both take the `long` by a constructor, and neither is better.
+struct Tie { long v; Tie() : v(0) {} Tie(long l) : v(l) {} int operator=(const Y&) { return 7; } };
+static_assert(assigns<X, long> && assigns<const X, long> && assigns<Tie, Y> && assigns<Tie, Tie> && !assigns<Tie, long>);
+
+int main() {
+    X x;
+    const int ci = 5;
+    static_assert(same<decltype(x = ci), X&>);
+    x = ci;
+    if (x.v != 5) return 50;
+    const X c;                                   // the implicit one is for an object that is not const
+    if ((c = 6) != 7) return 51;
+    if ((x = Y(3)) != 7 || x.v != 5) return 52;
+    x = {9};
+    if (x.v != 9) return 53;
+    A a;
+    a = 'a';
+    if (a.v != 'a') return 54;
+    return 42;
+}

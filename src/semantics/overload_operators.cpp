@@ -1978,6 +1978,18 @@ static bool operator_signature_spells_deduced_type(const Declaration& d) {
     return false;
 }
 
+static bool is_comparison(PunctuatorId op) {
+    switch (op) {
+    case PunctuatorId::Equal: case PunctuatorId::NotEqual:
+    case PunctuatorId::Less: case PunctuatorId::Greater:
+    case PunctuatorId::LessEqual: case PunctuatorId::GreaterEqual:
+    case PunctuatorId::Spaceship:
+        return true;
+    default:
+        return false;
+    }
+}
+
 // See overload.h.
 EnumOperatorReading enum_operator_reading(SymbolTable& st, const Node& op,
                                           const std::vector<const Node*>& args,
@@ -2013,20 +2025,8 @@ EnumOperatorReading enum_operator_reading(SymbolTable& st, const Node& op,
     // PROMOTED enumeration, which a candidate taking the enumeration
     // itself beats on that operand, so there any viable one is selected
     // or ambiguous — never the built-in.
-    bool same_enum_comparison = false;
-    if (args.size() == 2 && operand_enums[0]
-        && operand_enums[0] == operand_enums[1]) {
-        switch (op.punct_id) {
-        case PunctuatorId::Equal: case PunctuatorId::NotEqual:
-        case PunctuatorId::Less: case PunctuatorId::Greater:
-        case PunctuatorId::LessEqual: case PunctuatorId::GreaterEqual:
-        case PunctuatorId::Spaceship:
-            same_enum_comparison = true;
-            break;
-        default:
-            break;
-        }
-    }
+    const bool same_enum_comparison = args.size() == 2 && operand_enums[0] && operand_enums[0] == operand_enums[1]
+        && is_comparison(op.punct_id);
     auto all_exact = [](const std::vector<int>& ranks, std::size_t n) {
         if (ranks.size() != n) return false;
         for (int r : ranks)
@@ -2517,12 +2517,12 @@ bool assign_to_the_base_of_a_using_declaration(Node& op_node, SymbolTable& st, S
 // viable unique candidate (matching the C++ convention that
 // member operators "own" the receiver type) unless the free one is a
 // better function for the explicit arguments (#339).
-void resolve_operator(SymbolTable& st,
-                       InstanceRegistry& registry,
-                       Diagnostics& diagnostics,
-                       Node& op_node, Scope* scope,
-                       const std::vector<const Node*>& args,
-                       std::string_view name) {
+static void pick_operator(SymbolTable& st,
+                          InstanceRegistry& registry,
+                          Diagnostics& diagnostics,
+                          Node& op_node, Scope* scope,
+                          const std::vector<const Node*>& args,
+                          std::string_view name, PickProbe& member_probe) {
     if (name.empty()) return;
     const DecltypeAnswersKept one_question;
     // #2714 — `__builtin_addressof(x)`'s fold: the built-in `&` only.
@@ -2568,7 +2568,6 @@ void resolve_operator(SymbolTable& st,
     };
     const Declaration* member_in_order = nullptr;
     bool member_in_order_is_free = false;
-    PickProbe member_probe;
     const Declaration* member_chosen = nullptr;   // a template, where `m` is a specialization of it
     const Declaration* m = try_member_operator(st, args, scope, name,
                                                &registry, &diagnostics, &member_probe, &member_chosen);
@@ -2627,6 +2626,14 @@ void resolve_operator(SymbolTable& st,
                 if (implicit.kind != ImplicitAssignmentPick::None) {
                     op_node.resolved_decl = nullptr;
                     op_node.is_reversed_operands = false;
+                    return;
+                }
+                if (implicit.ambiguous && unviable_verdict_wanted() && !g_template_body_depth
+                    && !g_requirement_depth && !g_verdict_mute_depth) {
+                    if (g_record_unviable)
+                        record_or_stamp_unviable(op_node, op_node,
+                            "call to 'operator=' is ambiguous (the implicit assignment is as good)");
+                    else op_node.operator_proven_ambiguous = true;
                     return;
                 }
             }
@@ -3660,6 +3667,57 @@ void resolve_operator(SymbolTable& st,
                                &registry);
     }
     try_rewritten();
+}
+
+// The function that was picked converts an operand, or none was, because two members are equally good: is there a built-in
+// candidate that is better, or none that is the best ([over.match.oper]/3.3, [over.match.best.general]/1)? The pick has
+// weighed the functions alone, by ranks.
+static void weigh_against_built_in(SymbolTable& st, Node& op_node, const Scope* scope, const std::vector<const Node*>& args,
+                                   std::string_view name, const PickProbe& member_probe) {
+    const Declaration* const picked = op_node.resolved_decl;
+    if ((picked && picked->kind != DeclKind::Function) || name == "operator="
+        || op_node.is_rewritten_eq || op_node.is_rewritten_spaceship || op_node.is_reversed_operands
+        || op_node.operator_proven_ambiguous || g_template_body_depth || args.empty() || !args[0]
+        || std::any_of(args.begin(), args.end(), [](const Node* a) { return !a; })) return;
+    // `a == b` of one enumeration with an `operator==(const E&, const E&)`, or `(E&, E&)`: it is as good as the built-in
+    // `operator==(E, E)`, which is no function of the program. `enum_operator_reading` takes either the one or the other.
+    std::vector<const Declaration*> enumerations;
+    const bool of_one_enumeration = args.size() == 2 && is_comparison(op_node.punct_id)
+        && tu_may_declare_nonmember_operator(st, name, 2)
+        && operands_are_enum_only(args, st, scope, st.instance_registry(), enumerations)
+        && enumerations[0] && enumerations[0] == enumerations[1];
+    if (!picked && !member_probe.ambiguous && !of_one_enumeration) return;
+    if (picked && !member_probe.ambiguous && !of_one_enumeration) {
+        const Scope* const home = picked->owning_scope;
+        std::vector<int> ranks;
+        const std::vector<const Node*> given(args.begin() + (home && scope_pred::is_class(home) ? 1 : 0), args.end());
+        if (given.empty() || rank_args_vec(*picked, given, st, scope, &ranks) == kRankIncompat
+            || std::all_of(ranks.begin(), ranks.end(), [](int r) { return r <= kRankCvAdjust; })) return;
+        for (const Node* const a : args) {
+            const NodePtr type = infer_operand_type(*a, st, scope, st.instance_registry());
+            if (!type || type_reaches_no_builtin_operator(st, *type, scope, /*takes_null=*/false, /*implicitly=*/true)) return;
+        }
+    }
+    const OperatorChoice choice = choose_operator(op_node, st, scope);
+    if (choice.built_in) {
+        if (!choice.none_viable) op_node.resolved_decl = nullptr;   // else the pick knows better
+    } else if (choice.ambiguous && unviable_verdict_wanted() && !g_requirement_depth && !g_verdict_mute_depth) {
+        if (g_record_unviable)
+            record_or_stamp_unviable(op_node, op_node, "use of the overloaded operator '" + std::string(name.substr(8))
+                                     + "' is ambiguous (the operands rank none of the functions and built-in candidates best)");
+        else op_node.operator_proven_ambiguous = true;
+    }
+}
+
+void resolve_operator(SymbolTable& st,
+                       InstanceRegistry& registry,
+                       Diagnostics& diagnostics,
+                       Node& op_node, Scope* scope,
+                       const std::vector<const Node*>& args,
+                       std::string_view name) {
+    PickProbe member_probe;
+    pick_operator(st, registry, diagnostics, op_node, scope, args, name, member_probe);
+    weigh_against_built_in(st, op_node, scope, args, name, member_probe);
 }
 
 namespace {

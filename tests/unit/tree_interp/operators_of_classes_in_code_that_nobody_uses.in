@@ -1,0 +1,50 @@
+// The members of a class template that nobody calls, a discarded branch and a requirement are no errors.
+struct N {};
+template <class T> struct S {
+    int g(T t) { ++t; return 1; }
+    int h(T t) { return t[0]; }
+    int k(T t) { t += 1; return *t; }
+    int used() { return 42; }
+};
+template <class T> constexpr bool steps = requires(T t) { ++t; };
+struct F { int v = 0; };
+F& operator++(F& f) { ++f.v; return f; }
+F& operator+=(F& f, int k) { f.v += k; return f; }
+int operator*(const F& f) { return f.v; }
+namespace n {
+struct G {
+    int v = 0;
+    friend G& operator--(G& g) { --g.v; return g; }
+    friend G& operator-=(G& g, const G& h) { g.v -= h.v + 1; return g; }
+};
+struct D : G {};
+}
+struct W {
+    int v;
+    auto operator[](auto k) const { return v + k; }
+    template <class U> W& operator+=(const U& u) { v += u; return *this; }
+};
+struct X : W { using W::operator[]; };
+int main() {
+    S<N> s;
+    if (s.used() != 42) return 50;
+    auto g = [](auto t) {
+        if constexpr (requires { *t; }) return *t;
+        else if constexpr (requires { t[0]; }) return t[0];
+        else return 42;
+    };
+    if (g(N{}) != 42) return 51;
+    static_assert(!steps<N> && steps<F>);
+    F f;
+    ++f;
+    f += 3;
+    if (*f != 4) return 52;
+    n::D d;
+    --d;
+    d -= d;
+    if (d.v != -1) return 53;
+    X x{{40}};
+    x += 1;
+    if (x[1] != 42) return 54;
+    return 42;
+}

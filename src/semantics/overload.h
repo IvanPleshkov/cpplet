@@ -915,11 +915,13 @@ bool expression_provably_selects_deleted(const Node& expr, SymbolTable& st, cons
 // What the operator expression `expr` calls ([over.match.oper], [over.match.best.general]), of the
 // members of the first operand's class, the functions that lookup finds and, for a comparison, the
 // rewritten candidates: `function`, or none where the expression is `ill_formed`, because no candidate is viable,
-// none is the best, or that one is deleted. `built_in`: no candidate is viable, and a built-in operator may take
-// the operands. None of these: not known. `definition_point` as for `operator_candidates`.
+// none is the best, or that one is deleted. `built_in`: a built-in candidate is the best one, or no function is viable and
+// a built-in operator may take the operands. None of these: not known. `definition_point` as for `operator_candidates`.
 struct OperatorChoice {
     bool ill_formed = false;
+    bool ambiguous = false;   // ill-formed, because none of the viable candidates is the best
     bool built_in = false;
+    bool none_viable = false;   // of the functions
     const Declaration* function = nullptr;
     bool member = false;      // called for the first operand
     bool rewritten = false;   // `operator==` for `a != b`, or with the operands exchanged
@@ -1319,6 +1321,7 @@ struct ImplicitAssignmentPick {
     enum Kind { None, Copy, Move } kind = None;
     bool is_deleted = false;
     bool known = false;
+    bool ambiguous = false;   // neither the implicit nor the declared one is better
 };
 ImplicitAssignmentPick pick_implicit_assignment(const Node& expr,
     const Declaration* selected, SymbolTable& st, const Scope* scope);

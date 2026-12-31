@@ -1,2 +1,1 @@
-cpplet: cps-interp: expression kind not yet supported: Placeholder "builtin compound assignment on a class operand: Tag" (at 24:5)
-  #0 main called from <entry>
+<unknown>:24:5: error: no viable operator '+=' for an operand of the class 'Tag', and no conversion to a type with a built-in one ([over.match.oper]/3)

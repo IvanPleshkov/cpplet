@@ -88,6 +88,7 @@ public:
             x[i].of_class = of[i].kind == Kind::Class;
             x[i].zero = !x[i].of_class && ast_helpers::is_zero_literal(*operands[i]);
             if (!offers(of[i], false, x[i].given, false, nullptr, &x[i].uneven)) return false;
+            if (x[i].uneven) keep_better_for_the_object(x[i].given);
         }
         if (x[0].of_class && (step || (n == 2 && compound_assignment(e.punct_id))))
             keep(x[0].given, [](const TypeView& v) { return v.ref == TypeView::LValue && !v.is_const; });
@@ -124,6 +125,87 @@ public:
                                      subscript ? "operator[]" : "operator" + std::string(punct_spelling(e.punct_id)))) return false;
         for (std::size_t i = 0; i < n; ++i) if (yields[i]) *types[i] = std::move(yields[i]);
         return true;
+    }
+
+    // Contract in operand_validity.h.
+    std::optional<std::vector<std::vector<NodePtr>>> candidate_types(const Node& e, const std::vector<NodePtr>& types) {
+        using P = PunctuatorId;
+        const std::size_t n = types.size();
+        std::vector<std::vector<NodePtr>> out;
+        if (n == 0 || n > 2 || e.children.size() != n || (e.kind != NodeKind::BinaryOp && e.kind != NodeKind::UnaryOp
+                                                          && e.kind != NodeKind::SubscriptExpr)) return std::nullopt;
+        const auto add = [&](NodePtr first, NodePtr second) {
+            out.emplace_back().push_back(std::move(first));
+            if (second) out.back().push_back(std::move(second));
+        };
+        const auto boolean = [&] {
+            auto b = std::make_unique<Node>();
+            b->kind = NodeKind::BuiltinType;
+            b->keyword_id = KeywordId::Bool;
+            return b;
+        };
+        if (e.punct_id == P::LogicalNot || e.punct_id == P::LogicalAnd || e.punct_id == P::LogicalOr) {
+            add(boolean(), n == 2 ? boolean() : nullptr);
+            return out;
+        }
+        TypeView of[2];
+        BuiltInOperand x[2];
+        for (std::size_t i = 0; i < n; ++i) {
+            if (!types[i]) return std::nullopt;
+            of[i] = view(*types[i]);
+            x[i].of_class = of[i].kind == Kind::Class;
+            x[i].zero = !x[i].of_class && e.children[i] && ast_helpers::is_zero_literal(*e.children[i]);
+            if (!offers(of[i], false, x[i].given)) return std::nullopt;
+        }
+        if (n == 1) {
+            const Use use = e.punct_id == P::Star ? Use::Dereference : e.punct_id == P::Plus ? Use::Plus
+                : e.punct_id == P::Minus ? Use::Minus : e.punct_id == P::Tilde ? Use::Complement : Use::Step;
+            if (use == Use::Step) return std::nullopt;
+            std::vector<BuiltInCandidate> candidates;
+            for (const TypeView& v : x[0].given) {
+                if (!takes(v, use)) continue;
+                const std::optional<BuiltInParameter> p = promoted(v);
+                if (!p) return std::nullopt;
+                add_candidate(candidates, {*p, {}});
+            }
+            for (const BuiltInCandidate& c : candidates) {
+                NodePtr type = type_of(c[0]);
+                if (!type) return std::nullopt;
+                add(std::move(type), nullptr);
+            }
+            return out;
+        }
+        const bool assigns = compound_assignment(e.punct_id);
+        // The left operand of an assignment is taken as the lvalue that it is, or that a conversion function gives
+        // ([over.built]/18, /19, /22).
+        if (assigns && x[0].of_class) {
+            for (const TypeView& v : x[0].given) {
+                if (v.ref != TypeView::LValue || v.is_const || v.is_volatile) continue;
+                BuiltInOperand left;
+                left.given = {v};
+                const auto candidates = candidates_for(e.punct_id, false, left, x[1]);
+                if (!candidates) return std::nullopt;
+                for (const BuiltInCandidate& c : *candidates) {
+                    NodePtr second = type_of(c[1]);
+                    if (!second) return std::nullopt;
+                    auto first = std::make_unique<Node>();
+                    first->kind = NodeKind::ReferenceType;
+                    first->punct_id = P::Amp;
+                    first->children.push_back(deep_copy(*v.core));
+                    add(std::move(first), std::move(second));
+                }
+            }
+            return out;
+        }
+        if (assigns && (of[0].ref != TypeView::LValue || of[0].is_const || of[0].is_volatile)) return std::nullopt;
+        const auto candidates = candidates_for(e.punct_id, e.kind == NodeKind::SubscriptExpr, x[0], x[1]);
+        if (!candidates) return std::nullopt;
+        for (const BuiltInCandidate& c : *candidates) {
+            NodePtr first = assigns ? deep_copy(*types[0]) : type_of(c[0]), second = type_of(c[1]);
+            if (!first || !second) return std::nullopt;
+            add(std::move(first), std::move(second));
+        }
+        return out;
     }
 
     // [class.virtual]/2: one name, parameter-type-list, cv- and ref-qualifier.
@@ -1569,6 +1651,44 @@ private:
         return out;
     }
 
+    // The type of a conversion function, `operator decltype(p - q)()` and one to an alias of that included.
+    TypeView given_by_conversion(const Node& type, const Scope* scope) {
+        const TypeView given = view(type, scope);
+        TypeView around;   // the cv and the reference in front of the `decltype`
+        const Node* t = &type;
+        for (int hop = 0; given.kind == Kind::Unknown && t && hop < 32; ++hop) {
+            if (t->kind == NodeKind::DecltypeExpr) {
+                if (t->is_dependent) break;
+                NodePtr denoted = infer_decltype_type(*t, st_, scope);
+                if (!denoted || denoted->kind == NodeKind::DecltypeExpr || decltype_answer_not_yet_a_value(*t, denoted.get())) break;
+                kept_.push_back(std::move(denoted));
+                TypeView v = view(*kept_.back(), scope);
+                if (v.ref == TypeView::None) {   // cv of a reference is ignored, and `T& &&` is `T&`
+                    v.is_const |= around.is_const;
+                    v.is_volatile |= around.is_volatile;
+                }
+                if (v.ref != TypeView::LValue && around.ref != TypeView::None) v.ref = around.ref;
+                return v;
+            }
+            if (t->kind == NodeKind::QualifiedType) {
+                (t->keyword_id == KeywordId::Const ? around.is_const : around.is_volatile) = true;
+                t = ast_helpers::child_at(*t, 0);
+                continue;
+            }
+            if (t->kind == NodeKind::ReferenceType) {
+                around.is_const = around.is_volatile = false;
+                if (around.ref != TypeView::LValue)
+                    around.ref = t->punct_id == PunctuatorId::Amp ? TypeView::LValue : TypeView::RValue;
+                t = ast_helpers::child_at(*t, 0);
+                continue;
+            }
+            const Declaration* const alias = t->kind == NodeKind::NameRef ? t->resolved_decl : nullptr;
+            t = alias && alias->ast_node ? ast_helpers::alias_target_of(*alias->ast_node) : nullptr;
+            if (t && alias->owning_scope) scope = alias->owning_scope;
+        }
+        return given;
+    }
+
     // A class, or a specialization of a class template that nobody has made yet.
     bool names_some_class(const Node& type, const Scope* scope) {
         const Node* t = &type;
@@ -1631,7 +1751,7 @@ private:
                                    || d->ast_node->keyword_id != first->ast_node->keyword_id
                                    || ast_helpers::has_explicit_object_parameter(*d->ast_node))) *uneven = true;
                     TypeView given = d->is_template ? conversion_template_gives(*d)
-                        : view(*d->ast_node->children[0], c->introduced_scope);
+                        : given_by_conversion(*d->ast_node->children[0], c->introduced_scope);
                     if (given.kind == Kind::Unknown) {
                         if (d->is_template || !names_some_class(*d->ast_node->children[0], c->introduced_scope)) return false;
                         if (to_a_class) *to_a_class = true;
@@ -1648,6 +1768,27 @@ private:
             for (const Declaration* base : concrete_member_bases(c, st_, registry_)) todo.push_back(base);
         }
         return true;
+    }
+
+    // `operator int*()` beside `operator const int*() const`, for an object that is not const: the first is the better one
+    // for `const int*` too, by its object parameter, so the second converts nothing ([over.match.conv], [over.ics.rank]/3.3).
+    void keep_better_for_the_object(std::vector<TypeView>& given) {
+        const std::vector<TypeView> all = given;
+        const auto pointee = [&](const TypeView& v) {
+            return v.kind == Kind::Pointer && v.core && v.core->kind == NodeKind::PointerType && !v.core->children.empty()
+                    && v.core->children[0] ? view(*v.core->children[0]) : TypeView{}; };
+        keep(given, [&](const TypeView& v) {
+            if (!v.by || !v.by->is_const_method || ast_helpers::has_explicit_object_parameter(*v.by->ast_node)) return true;
+            const TypeView to = pointee(v);
+            return !to.core || !to.is_const || std::none_of(all.begin(), all.end(), [&](const TypeView& o) {
+                const TypeView other = pointee(o);
+                return o.by && !o.by->is_const_method && !ast_helpers::has_explicit_object_parameter(*o.by->ast_node)
+                    && o.by->ast_node->punct_id == v.by->ast_node->punct_id
+                    && o.by->ast_node->is_volatile_method == v.by->ast_node->is_volatile_method
+                    && other.core && !other.is_const && other.is_volatile == to.is_volatile
+                    && same_canonical_type(*other.core, *to.core, st_.target_info());
+            });
+        });
     }
 
     // There is a built-in candidate for every promoted arithmetic type ([over.built]). Of the numbers
@@ -1830,12 +1971,15 @@ private:
         return no_composite(l, r);
     }
 
-    // The parameter of a built-in candidate ([over.built]): a promoted number, a pointer, or an enumeration in a
-    // comparison.
+    // The parameter of a built-in candidate ([over.built]): a promoted number, a pointer, or an enumeration or
+    // `std::nullptr_t` in a comparison.
     struct BuiltInParameter {
         std::optional<target::IntKind> integer;
         std::optional<target::FloatKind> floating;
         std::optional<TypeView> pointer, enumeration;
+        bool null = false;
+
+        bool is_number() const { return integer || floating; }
     };
     using BuiltInCandidate = std::array<BuiltInParameter, 2>;
     static bool points(const TypeView& t) {
@@ -1847,6 +1991,8 @@ private:
             p.pointer = t;
             return p;
         }
+        p.null = t.kind == Kind::Null;
+        if (p.null) return p;
         const Node* number = t.kind == Kind::Arithmetic ? t.core : nullptr;
         NodePtr storage;
         if (t.kind == Kind::Enum && !scoped(t)) {
@@ -1860,9 +2006,23 @@ private:
         if (!p.integer && !p.floating) return std::nullopt;
         return p;
     }
+    // The type that `p` stands for. Null: not known.
+    static NodePtr type_of(const BuiltInParameter& p) {
+        const Node at;
+        if (p.integer) return semantics::int_kind_type_node(*p.integer, at);
+        if (p.floating) return semantics::float_kind_type_node(*p.floating, at);
+        if (p.enumeration) return deep_copy(*p.enumeration->core);
+        if (!p.pointer) return nullptr;
+        if (p.pointer->kind == Kind::Pointer) return deep_copy(*p.pointer->core);
+        auto pointer = std::make_unique<Node>();
+        pointer->kind = NodeKind::PointerType;
+        pointer->children.push_back(deep_copy(p.pointer->kind == Kind::Array ? *p.pointer->core->children[0] : *p.pointer->core));
+        return pointer;
+    }
     bool same_parameter(const BuiltInParameter& a, const BuiltInParameter& b) {
         if (a.enumeration || b.enumeration)
             return a.enumeration && b.enumeration && same_named(*a.enumeration, *b.enumeration);
+        if (a.null || b.null) return a.null && b.null;
         if (!a.pointer || !b.pointer)
             return !a.pointer && !b.pointer && a.integer == b.integer && a.floating == b.floating;
         const TypeView x = target_of(*a.pointer), y = target_of(*b.pointer);
@@ -1877,7 +2037,8 @@ private:
         const std::optional<BuiltInParameter> from = promoted(t);
         if (from && same_parameter(*from, to))
             return to.integer && (t.kind == Kind::Enum || semantics::int_kind_of(*t.core) != to.integer) ? Promotion : Identity;
-        if (!to.pointer) return from && !from->pointer ? Conversion : Impossible;
+        if (to.null) return zero ? Conversion : Impossible;
+        if (!to.pointer) return from && from->is_number() ? Conversion : Impossible;
         if (zero || t.kind == Kind::Null) return Conversion;
         if (!from || !from->pointer) return Impossible;
         const TypeView x = target_of(t), y = target_of(*to.pointer);
@@ -1978,8 +2139,11 @@ private:
     // ... for the operands of `l @ r`, or of `l[r]`. None: not known.
     std::optional<std::vector<BuiltInCandidate>> built_in_candidates(PunctuatorId op, bool subscript,
                                                                      const BuiltInOperand& l, const BuiltInOperand& r) {
+        return weighable(l) && weighable(r) ? candidates_for(op, subscript, l, r) : std::nullopt;
+    }
+    std::optional<std::vector<BuiltInCandidate>> candidates_for(PunctuatorId op, bool subscript,
+                                                                const BuiltInOperand& l, const BuiltInOperand& r) {
         using P = PunctuatorId;
-        if (!weighable(l) || !weighable(r)) return std::nullopt;
         const bool moves = subscript || op == P::Plus || op == P::Minus || op == P::PlusAssign || op == P::MinusAssign;
         const bool compares = op == P::Equal || op == P::NotEqual || op == P::Less || op == P::Greater
             || op == P::LessEqual || op == P::GreaterEqual || op == P::Spaceship;
@@ -2001,7 +2165,11 @@ private:
                     e.enumeration = x;
                     add_candidate(candidates, {e, e});
                 }
-                if (p && q && !p->pointer && !q->pointer) {
+                if (p && q && ((p->null && (q->null || r.zero)) || (q->null && l.zero))) {
+                    BuiltInParameter null;
+                    null.null = true;
+                    add_candidate(candidates, {null, null});
+                } else if (p && q && p->is_number() && q->is_number()) {
                     add_candidate(candidates, {*p, *q});
                 } else if (enumeration) {
                     continue;
@@ -2180,7 +2348,18 @@ private:
             && no_operator_function({e.children[0].get()}, from.view, nullptr, "operator&");
     }
 
+    // `t[{2}]`: only an operator function takes a list ([expr.sub]/2).
+    bool list_subscript_refused(const Node& e) {
+        const TypeView t = value_type(*e.children[0]);
+        if (t.kind == Kind::Unknown) return false;
+        if (!user_type(t)) return true;
+        const Node* const x = e.children[0].get();
+        const OperatorCandidates c = operator_candidates(st_, {x, x}, scope_, "operator[]", registry_, definition_point_);
+        return c.complete && !c.any();
+    }
+
     bool subscript_refused(const Node& e) {
+        if (e.children[1]->kind == NodeKind::InitList) return list_subscript_refused(e);
         const TypeView t[2] = {value_type(*e.children[0]), value_type(*e.children[1])};
         BuiltInOperand operands[2];
         std::vector<TypeView> &base = operands[0].given, &index = operands[1].given;
@@ -2578,4 +2757,11 @@ bool names_no_one_function(const Node& e, SymbolTable& st, const Scope* scope) {
 bool operands_provably_refused(const Node& e, SymbolTable& st, const Scope* scope, const Scope* access_scope,
                                const Node* definition_point, bool& waits) {
     return scope && OperandChecks(st, scope, definition_point, waits, access_scope).refused(e);
+}
+
+std::optional<std::vector<std::vector<NodePtr>>> built_in_candidate_types(
+        const Node& e, const std::vector<NodePtr>& types, SymbolTable& st, const Scope* scope) {
+    bool waits = false;
+    auto out = scope ? OperandChecks(st, scope, &e, waits).candidate_types(e, types) : std::nullopt;
+    return waits ? std::nullopt : std::move(out);
 }

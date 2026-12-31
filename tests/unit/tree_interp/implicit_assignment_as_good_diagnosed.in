@@ -1,0 +1,11 @@
+// `x = 5` for `X(long)` and an `operator=(const Y&)` with `Y(long)` is ambiguous: the implicit assignment takes the
+// number as well ([over.match.best]/2). It ran the declared one.
+struct Y { long v; Y() : v(0) {} Y(long l) : v(l) {} };
+struct X { long v; X() : v(0) {} X(long l) : v(l) {} void operator=(const Y&) { v = 100; } };
+int main() {
+    X x;
+    x = Y(1);
+    x = X(2);
+    x = 5L;
+    return static_cast<int>(x.v);
+}
