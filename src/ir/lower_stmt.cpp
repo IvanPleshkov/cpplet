@@ -438,9 +438,10 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
             // is a `DeclKind::Variable` marked `is_constexpr`
             // with a deep copy of its initializer expression.
             if (!n.children.empty() && n.children[0]) {
-                NodePtr cond_clone = deep_copy(*n.children[0]);
+                NodePtr copied = deep_copy(*n.children[0]);
                 const bool nested_assert = std::exchange(in_static_assert_, true);
-                substitute_constexpr_locals(*cond_clone);
+                substitute_constexpr_locals(*copied);
+                const Node& cond = own_synth_node(std::move(copied));   // the IR of the assertion names its nodes
                 StaticAssert sa;
                 sa.loc = n.start_loc;
                 sa.ast_back = &n;
@@ -451,9 +452,9 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
                 // condition is (`lower_condition`); read as the class
                 // value, `static_assert(S{})` failed.
                 sa.cond = decay(contextual_convert(
-                                    to_rvalue(lower_expr(*cond_clone)),
+                                    to_rvalue(lower_expr(cond)),
                                     BuiltinOperand::Bool,
-                                    "static_assert condition", *cond_clone),
+                                    "static_assert condition", cond),
                                 "static_assert condition", n);
                 // C14 / P2741 — StringLit fast-path or lowered IR.
                 if (n.children.size() >= 2 && n.children[1]) {
@@ -461,9 +462,9 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
                     if (m.kind == NodeKind::StringLit) {
                         sa.message = m.text;
                     } else {
-                        NodePtr msg_clone = deep_copy(m);
-                        substitute_constexpr_locals(*msg_clone);
-                        sa.message_expr = to_rvalue(lower_expr(*msg_clone));
+                        NodePtr text = deep_copy(m);
+                        substitute_constexpr_locals(*text);
+                        sa.message_expr = to_rvalue(lower_expr(own_synth_node(std::move(text))));
                         if (!check_static_assert_message(sa.message_expr.get(), n))
                             sa.message_expr.reset();   // ill-formed: no message shown
                     }

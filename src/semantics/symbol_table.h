@@ -344,7 +344,8 @@ public:
     void note_closure_block(const Node* closure_class, const Node* block) {
         closure_blocks_.emplace_back(closure_class, block);
     }
-    const std::vector<std::pair<const Node*, const Node*>>&
+    // (Links: `expand_template_for` puts copies in the place of a block before the scopes are built.)
+    const std::vector<std::pair<NodeLink, NodeLink>>&
     closure_blocks() const { return closure_blocks_; }
 
     // The scope that the lambda with the closure class `closure` is written in, as `build_scopes` met
@@ -631,7 +632,7 @@ private:
     bool untyped_instance_capture_ = false;
     // #1397 — (hoisted closure ClassDecl, enclosing Block) pairs; see
     // `note_closure_block`.
-    std::vector<std::pair<const Node*, const Node*>> closure_blocks_;
+    std::vector<std::pair<NodeLink, NodeLink>> closure_blocks_;
     std::unordered_map<std::string_view, Scope*> lambda_sites_;
     // Monotonic counter for `Declaration::creation_order`. Provides a
     // deterministic tie-break for dump output when two decls share

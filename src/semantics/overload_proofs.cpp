@@ -3512,7 +3512,7 @@ bool candidates_tie(SymbolTable& st, const std::vector<CallCandidate>& functions
     std::vector<CallCandidate> viable;
     std::vector<const Declaration*> templates;
     std::vector<std::vector<ArgumentSequence>> sequences;
-    std::vector<NodePtr> signatures;   // the sequences point into them
+    std::vector<NodePtr> signatures, denoted_types;   // the sequences point into them
     for (const CallCandidate& c : functions) {
         const Declaration* const d = c.decl;
         if (!d || !d->ast_node) return false;
@@ -3614,8 +3614,10 @@ bool candidates_tie(SymbolTable& st, const std::vector<CallCandidate>& functions
                 const std::size_t at = position - (c.of_object ? 1 : 0);
                 const Node* pt = d->is_template ? chosen_param_type(made, at, st, signatures.back())
                                                 : param_type_at(*d, static_cast<int>(at));
-                const NodePtr denoted = pt ? parameter_type_of_decltype(*pt, st, d->owning_scope) : nullptr;
-                if (denoted) pt = denoted.get();
+                if (NodePtr denoted = pt ? parameter_type_of_decltype(*pt, st, d->owning_scope) : nullptr) {
+                    pt = denoted.get();
+                    denoted_types.push_back(std::move(denoted));
+                }
                 if (!pt || (!arg_types[i] && args[i]->kind != NodeKind::InitList) || tree_has_dependent_name_ref(*pt)) {
                     known = false;
                     break;
