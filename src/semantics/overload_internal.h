@@ -310,6 +310,9 @@ const Declaration* resolve_class_decl(const Node& t,
                                        const Scope* from);
 const Declaration* resolve_templateid_instance(const Node& tid, const target::TargetInfo& ti);
 
+// Is `t` a function type, spelled as one or through an alias?
+bool names_function_type(const Node& t, SymbolTable& st, const Scope* scope);
+
 // The reference / constness shape of a probe argument or parameter
 // type *as written* — exactly what `unwrap_type_for_probe` erases.
 // Both spellings of const are folded (`const T&` parses as
@@ -1476,13 +1479,18 @@ struct ArgumentSequence {
     bool to_list = false;        // a list converts to a `std::initializer_list`
     bool ellipsis = false;       // `...` takes it
     bool ambiguous = false;      // by two conversion functions ([over.best.ics.general]/10)
-    bool deleted = false;        // `conversion` is a deleted constructor
+    bool deleted = false;        // `conversion` is a deleted function
 };
 
-// The deleted constructor that the implicit conversion of `arg`, of the type `at`, to a parameter
-// of the type `pt` selects ([over.best.ics.general]/2), or null.
-const Declaration* deleted_converting_constructor(const Node& arg, const Node& at, const Node& pt, SymbolTable& st,
-                                                  const Scope* scope, const Scope* param_scope);
+ArgumentSequence argument_sequence(const Node& arg, const Node& at, const Node& pt, SymbolTable& st,
+                                   const Scope* scope, const Scope* param_scope);
+// [over.ics.rank]/2, /3.3: -1 where `a` is the better one, 1 where `b` is, 0 where neither.
+int compare_argument_sequences(const ArgumentSequence& a, const ArgumentSequence& b, SymbolTable& st);
+
+// The deleted constructor or conversion function that the implicit conversion of `arg`, of the type `at`, to a
+// parameter of the type `pt` selects ([over.best.ics.general]/2), or null. `result`: what a conversion function gives.
+const Declaration* deleted_conversion(const Node& arg, const Node& at, const Node& pt, SymbolTable& st,
+                                      const Scope* scope, const Scope* param_scope, NodePtr* result);
 
 // A candidate function of a call or an operator expression.
 struct CallCandidate {

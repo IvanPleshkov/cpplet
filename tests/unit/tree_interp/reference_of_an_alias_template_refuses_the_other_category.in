@@ -1,0 +1,94 @@
+// #3495: `template <class T> using RW = W<T>&&;` in `f(RW<U>)` is the type `W<U>&&`: no lvalue binds. `U` was deduced
+// from an lvalue and the requirement `f(t)` counted as satisfied; as well for `T*&&`, for `W<T>&` and an rvalue, for
+// arrays, for the parameter of a constructor and that of an operator. A function binds both.
+namespace classes {
+template <class T> struct W { T t{}; };
+template <class T> using RW = W<T>&&;
+template <class T> using LW = W<T>&;
+template <class U> int f(RW<U>);
+template <class U> int g(LW<U>);
+template <class T> concept F = requires(T& t) { f(t); };
+template <class T> concept G = requires { g(static_cast<const T&&>(*static_cast<T*>(nullptr))); };
+int run() {
+    if (F<W<int>>) return 50;
+    if (F<const W<int>>) return 51;
+    return 0;
+}
+}
+namespace pointers {
+template <class T> using RP = T*&&; template <class T> using LP = T*&;
+template <class T> using LA = T (&)[3]; template <class T> using RA = T (&&)[3];
+template <class U> int f(RP<U>); template <class U> int g(LP<U>); template <class U> int h(LA<U>); template <class U> int k(RA<U>);
+template <class T> T&& dv();
+template <class T> concept F = requires { f(dv<T>()); };
+template <class T> concept G = requires { g(dv<T>()); };
+template <class T> concept H = requires { h(dv<T>()); };
+template <class T> concept K = requires { k(dv<T>()); };
+int run() {
+  if (F<int*&>) return 52; if (!F<int*>) return 53; if (G<int*>) return 54; if (!G<int*&>) return 55;
+  if (H<int[3]>) return 56; if (!H<int(&)[3]>) return 57; if (H<int(&)[4]>) return 58; if (K<int(&)[3]>) return 59; if (!K<int[3]>) return 60;
+  if (!H<const int(&)[3]>) return 61; if (G<const int* const&>) return 62; if (!G<const int*&>) return 63;
+  return 0; }
+}
+namespace ranks {
+template <class T> struct W { T t{}; };
+template <class T> using RW = W<T>&&; template <class T> using CW = const W<T>&; template <class T> using W2 = W<T>;
+template <class T> using RW2 = W2<T>&&; template <class T> using RRW = RW<T>; template <class T> using X = T&&;
+template <class U> int f(RW2<U>) { return 1; } template <class U> int f(CW<U>) { return 2; }
+template <class U> int g(RRW<U>) { return 1; } template <class U> int g(CW<U>) { return 2; }
+template <class U> int h(X<U>) { return 1; }
+template <class U> int k(X<const U>);
+template <class T> concept K = requires(T& t) { k(t); };
+template <class T> concept L = requires(T& t) { h(t); };
+int run() { W<int> w; const W<int> c;
+  if (f(w) != 2) return 64; if (f(W<int>{}) != 1) return 65; if (f(c) != 2) return 66;
+  if (g(w) != 2) return 67; if (g(W<int>{}) != 1) return 68;
+  if (K<int>) return 69; if (!L<int>) return 70;
+  return 0; }
+}
+namespace members {
+template <class T> struct W { T t{}; template <class U> using R = W<U>&&; void m(W<T>&&); template <class U> void n(R<U>); };
+template <class T> concept M = requires(W<int> w, T& t) { w.n(t); };
+template <class T> concept N = requires(W<int> w, T& t) { w.n(static_cast<T&&>(t)); };
+struct C { template <class U> C(typename W<U>::template R<U>) {} };
+template <class T> using RW = W<T>&&;
+struct D { template <class U> D(RW<U>) {} };
+template <class T> concept E = requires(T& t) { D(t); };
+template <class T> concept E2 = requires(T& t) { D(static_cast<T&&>(t)); };
+template <class T> concept E3 = requires(T& t) { D{t}; };
+struct O { template <class U> int operator()(RW<U>) { return 1; } template <class U> int operator+(RW<U>) { return 1; } };
+template <class T> concept E4 = requires(T& t, O o) { o(t); };
+template <class T> concept E5 = requires(T& t, O o) { o + t; };
+template <class T> concept E6 = requires(T& t, O o) { o + static_cast<T&&>(t); };
+int run() {
+  if (M<W<int>>) return 71; if (!N<W<int>>) return 72; if (E<W<int>>) return 73; if (!E2<W<int>>) return 74; if (E3<W<int>>) return 75;
+  if (E4<W<int>>) return 76; if (E5<W<int>>) return 77; if (!E6<W<int>>) return 78;
+  return 0; }
+}
+namespace arrays {
+template <class T> using LA = T (&)[3]; template <class T> using CA = const T (&)[3]; template <class T> using LF = T (&)(int); template <class T> using RF = T (&&)(int);
+template <class T> int a(LA<T>); template <class T> int b(CA<T>); template <class T> int c(LF<T>); template <class T> int d(RF<T>);
+template <class T> int a2(T (&)[3]); template <class T> int b2(const T (&)[3]); template <class T> int c2(T (&)(int)); template <class T> int d2(T (&&)(int));
+template <class T> int e(T (&&)[3]); template <class T> int g(T* const&); template <class T> int h(T* const&&);
+template <class T> T&& dv(); int fn(int);
+template <class T> concept A = requires { a(dv<T>()); } ; template <class T> concept A2 = requires { a2(dv<T>()); } ;
+template <class T> concept B = requires { b(dv<T>()); } ; template <class T> concept B2 = requires { b2(dv<T>()); } ;
+template <class T> concept C = requires { c(dv<T>()); } ; template <class T> concept C2 = requires { c2(dv<T>()); } ;
+template <class T> concept D = requires { d(dv<T>()); } ; template <class T> concept D2 = requires { d2(dv<T>()); } ;
+template <class T> concept E = requires { e(dv<T>()); } ; template <class T> concept G = requires { g(dv<T>()); } ; template <class T> concept H = requires { h(dv<T>()); } ;
+int run() {
+  if (A<int[3]>) return 79; if (!A<const int[3]>) return 80; if (!A<const int(&)[3]>) return 81; if (A2<int[3]>) return 82; if (!A2<const int[3]>) return 83;
+  if (!B<int[3]> || !B<const int[3]> || !B<int(&)[3]>) return 84; if (!B2<int[3]> || !B2<const int[3]> || !B2<int(&)[3]>) return 85;
+  if (!C<int(int)> || !C<int(&)(int)> || !C<int(&&)(int)>) return 86; if (!C2<int(int)> || !C2<int(&)(int)> || !C2<int(&&)(int)>) return 87;
+  if (!D<int(int)> || !D<int(&)(int)> || !D<int(&&)(int)>) return 88; if (!D2<int(int)> || !D2<int(&)(int)> || !D2<int(&&)(int)>) return 89;
+  if (!E<int[3]> || E<int(&)[3]> || !E<const int[3]>) return 90; if (!G<int*> || !G<int*&> || !G<int* const&>) return 91; if (!H<int*> || H<int*&> || H<int* const&>) return 92;
+  return 0; }
+}
+int main() {
+    if (const int bad = classes::run()) return bad;
+    if (const int bad = pointers::run()) return bad;
+    if (const int bad = ranks::run()) return bad;
+    if (const int bad = members::run()) return bad;
+    if (const int bad = arrays::run()) return bad;
+    return 42;
+}

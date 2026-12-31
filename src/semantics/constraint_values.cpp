@@ -165,6 +165,68 @@ bool names_a_parameter_without_argument(const Node& n, const SubstitutionMap& ma
         return c && names_a_parameter_without_argument(*c, mapping, packs, scope); });
 }
 
+NodePtr node_at(NodeKind kind, const Node& at);
+bool holds_decltype_or_lambda(const Node& n) {
+    return n.kind == NodeKind::DecltypeExpr || n.kind == NodeKind::LambdaExpr
+        || std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return c && holds_decltype_or_lambda(*c); });
+}
+
+// Does something in the lambda `n` have the name of a parameter of the requires-expressions around `scope`?
+bool declares_one_of(const Node& n, const Scope* scope) {
+    const bool declaration = n.kind == NodeKind::ParamDecl || n.kind == NodeKind::VarDecl || n.kind == NodeKind::Capture
+        || n.kind == NodeKind::TemplateTypeParam || n.kind == NodeKind::TemplateNonTypeParam || n.kind == NodeKind::StructuredBindingDecl;
+    return std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) {
+        if (!c) return false;
+        if (declaration && c->kind == NodeKind::NameRef)
+            for (const Scope* s = scope; s && s->ast_node && s->ast_node->kind == NodeKind::RequiresExpr; s = s->parent)
+                if (s->find_direct(c->text)) return true;
+        return declares_one_of(*c, scope);
+    });
+}
+
+// The function of an atom has no `t` of the `requires (T t)` around it; its body would find a `t` of the namespace. Nothing
+// reads the object, so `*static_cast<T*>(nullptr)` stands for it, not in a lambda with a `t` of its own. False when the type of one is not known.
+bool replace_requirement_parameters(NodePtr& n, const Scope* scope) {
+    const auto requires_scope = [](const Scope* s) { return s && s->ast_node && s->ast_node->kind == NodeKind::RequiresExpr; };
+    if (!requires_scope(scope)) return true;
+    const auto type_of = [&](const Node& name) -> std::pair<bool, NodePtr> {
+        for (const Scope* s = scope; name.kind == NodeKind::NameRef && !name.text.empty() && requires_scope(s); s = s->parent)
+            if (const auto* const found = s->find_direct(name.text)) {
+                const Node* const type = found->size() == 1 ? found->front()->synthesized_type.get() : nullptr;
+                return {true, type && !holds_decltype_or_lambda(*type) ? deep_copy(*type) : nullptr};
+            }
+        return {false, nullptr};
+    };
+    if (n->kind == NodeKind::LambdaExpr && declares_one_of(*n, scope)) return true;
+    if (n->kind == NodeKind::DecltypeExpr && n->children.size() == 1 && n->children[0]) {
+        auto [found, type] = type_of(*n->children[0]);
+        if (found) {
+            if (type) n = std::move(type);
+            return n->kind != NodeKind::DecltypeExpr;
+        }
+    }
+    if (auto [found, type] = type_of(*n); found) {
+        if (!type) return false;
+        if (type->kind == NodeKind::ReferenceType && type->children.size() == 1) type = std::move(type->children[0]);
+        NodePtr pointer = node_at(NodeKind::PointerType, *n), null = node_at(NodeKind::NullPtrLit, *n),
+                cast = node_at(NodeKind::NamedCast, *n), object = node_at(NodeKind::UnaryOp, *n), group = node_at(NodeKind::ParenExpr, *n);
+        pointer->children.push_back(std::move(type));
+        cast->keyword_id = KeywordId::StaticCast;
+        cast->children.push_back(std::move(pointer));
+        cast->children.push_back(std::move(null));
+        object->punct_id = PunctuatorId::Star;
+        object->children.push_back(std::move(cast));
+        group->children.push_back(std::move(object));
+        n = std::move(group);
+        return true;
+    }
+    // The name behind a `.` or a `::`, and the one of `{.t = 1}`, is another.
+    const bool first_only = n->kind == NodeKind::MemberAccess || n->kind == NodeKind::QualifiedName;
+    for (std::size_t i = n->kind == NodeKind::DesignatedInit ? 1 : 0; i < (first_only ? std::min<std::size_t>(1, n->children.size()) : n->children.size()); ++i)
+        if (n->children[i] && !replace_requirement_parameters(n->children[i], scope)) return false;
+    return true;
+}
+
 std::string key_of(const Node& atom, const SubstitutionMap& mapping, const SubstitutionPackMap& packs, const Scope* scope) {
     std::string key;
     append_place(atom, key);
@@ -377,7 +439,8 @@ std::optional<bool> known_value_of_atom(const Node& atom, const SubstitutionMap&
     const auto known = values_of_atoms().find(key);
     if (known == values_of_atoms().end() || known->second == AtomValue::None) return std::nullopt;
     const bool value = known->second == AtomValue::Satisfied;
-    if (g_noting) write_down(std::move(key), atom, mapping, packs, st, at, of_closures);
+    NodePtr own = g_noting ? deep_copy(atom) : nullptr;
+    if (own && replace_requirement_parameters(own, scope)) write_down(std::move(key), *own, mapping, packs, st, at, of_closures);
     return value;
 }
 
@@ -397,9 +460,11 @@ bool note_atom(const Node& atom, const SubstitutionMap& mapping, const Substitut
         || names_a_parameter_without_argument(atom, mapping, packs, scope)) return false;
     Scope* const at = place_of_function(scope);
     if (!at) return false;
+    NodePtr own = deep_copy(atom);
+    if (!replace_requirement_parameters(own, scope)) return false;
     std::string key = key_of(atom, mapping, packs, at);
     const bool has_none = values_of_atoms().count(key) != 0;
-    write_down(std::move(key), atom, mapping, packs, st, at, of_closures);
+    write_down(std::move(key), *own, mapping, packs, st, at, of_closures);
     return !has_none;
 }
 

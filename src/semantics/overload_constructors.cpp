@@ -3419,21 +3419,19 @@ bool implicit_default_nothrow(const Declaration* cls, SymbolTable& st, bool* und
 
 }  // namespace
 
-const Declaration* deleted_converting_constructor(const Node& arg, const Node& at, const Node& pt, SymbolTable& st,
-                                                  const Scope* scope, const Scope* param_scope) {
+const Declaration* deleted_conversion(const Node& arg, const Node& at, const Node& pt, SymbolTable& st,
+                                      const Scope* scope, const Scope* param_scope, NodePtr* result) {
     const Declaration* const from = class_decl_for_type(at, st, scope, st.instance_registry());
     const Declaration* const to = class_decl_for_type(pt, st, param_scope, st.instance_registry());
     const refbind::Category category = arg_category(arg, &at, st, scope);
-    if (!to || category == refbind::Category::Unknown) return nullptr;
+    if ((!to && !from) || category == refbind::Category::Unknown) return nullptr;
     const ProbeRefShape shape = probe_ref_shape(pt);
     const Declaration *selected = nullptr, *refused = nullptr;
     (void)select_user_conversion(at, from, pt, to, st, scope, category == refbind::Category::LValue,
                                  (top_cv_quals(at) & kCvConst) != 0,
                                  shape.is_ref && !shape.is_const && !shape.is_rvalue_ref, /*allow_explicit=*/false,
-                                 &selected, /*ranking=*/false, nullptr, nullptr, nullptr, nullptr, &refused);
-    const Node* const made = refused ? refused->ast_node : nullptr;
-    return !selected && decl_is_deleted(refused) && made
-            && (made->kind == NodeKind::CtorDef || made->kind == NodeKind::CtorDecl) ? refused : nullptr;
+                                 &selected, /*ranking=*/false, nullptr, result, nullptr, nullptr, &refused);
+    return !selected && decl_is_deleted(refused) && refused->ast_node ? refused : nullptr;
 }
 
 }  // namespace overload_internal
@@ -4923,6 +4921,12 @@ bool can_construct_type(const Node& target_type,
     for (const Node* argument : arg_types) {
         NodePtr type = argument ? deep_copy(*argument) : nullptr;
         reduce_probe_type(type, st, scope);
+        // An expression of a function type is an lvalue.
+        const bool rvalue = type && type->kind == NodeKind::ReferenceType && type->punct_id == PunctuatorId::LogicalAnd
+            && !type->children.empty();
+        const Node* const function = !type ? nullptr : rvalue ? type->children[0].get() : type.get();
+        if (function && function->kind != NodeKind::ReferenceType && names_function_type(*function, st, scope))
+            type = lvalue_reference_to(deep_copy(*function));
         arguments.push_back(type.get());
         owned.push_back(std::move(type));
     }

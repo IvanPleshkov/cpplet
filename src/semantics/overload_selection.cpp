@@ -4784,7 +4784,10 @@ bool select_user_conversion(const Node& from_type,
             const Declaration* winner = chosen->decl;
             if (winner->is_deleted || winner->access == Declaration::Access::Private
                 || winner->access == Declaration::Access::Protected) {
-                if (refused) *refused = winner;
+                if (refused) {
+                    *refused = winner;
+                    if (selected_result) *selected_result = std::move(chosen->result);
+                }
                 return false;
             }
             const Scope* owner_scope = winner->owning_scope;

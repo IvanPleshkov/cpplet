@@ -2700,6 +2700,9 @@ bool argument_form_differs(const Declaration& d, const Node& p, const Node& a, S
     }
     if (p.children.empty() || !p.children[0] || given->children.empty() || !given->children[0]) return false;
     if (argument_form_differs(d, *p.children[0], *given->children[0], st, scope)) return true;
+    if (p.kind == NodeKind::ArrayType && p.children.size() > 1 && p.children[1] && p.children[1]->kind == NodeKind::IntegerLit)
+        return given->children.size() < 2 || !given->children[1]
+            || (given->children[1]->kind == NodeKind::IntegerLit && given->children[1]->int_value != p.children[1]->int_value);
     if (p.kind != NodeKind::FunctionType || p.children.size() < 2 || given->children.size() < 2
         || !p.children[1] || !given->children[1]) return false;
     // The parameters, up to a pack.
@@ -2936,6 +2939,19 @@ bool deduced_cores_differ(const Node& a, const Node& b, SymbolTable& st, const S
 
 }  // namespace
 
+// `const int (&)[3]`, `const T[3]`
+static bool has_const_elements(const Node& type, SymbolTable& st, const Scope* scope) {
+    const Node* t = &type;
+    for (int hop = 0; t && hop < 16; ++hop) {
+        t = peel_type_alias_chain(t, st, scope, st.instance_registry());
+        if (t && t->kind == NodeKind::QualifiedType && t->keyword_id == KeywordId::Const) return true;
+        if (!t || t->children.empty()
+            || (t->kind != NodeKind::ReferenceType && t->kind != NodeKind::ArrayType && t->kind != NodeKind::QualifiedType)) break;
+        t = t->children[0].get();
+    }
+    return false;
+}
+
 bool deduction_provably_fails(SymbolTable& st, const Declaration& d,
                               const std::vector<const Node*>& args,
                               const std::vector<NodePtr>& arg_types, const Scope* scope,
@@ -2985,6 +3001,20 @@ bool deduction_provably_fails(SymbolTable& st, const Declaration& d,
             && deduces_a_parameter(d, *p.core) && has_no_default_argument(d)) return true;
         if (!arg_types[i]) return false;
         const bool to_non_const_lvalue = p.is_ref && !p.is_rvalue_ref && !p.is_const;
+        // `W<T>&&`, `T*&&`, `T (&&)[N]` is no forwarding reference: it takes no lvalue of a type that it deduces from. Nor
+        // does `W<T>&`, `T*&`, `T (&)[N]` take an rvalue, but for an array of constants.
+        if (p.is_ref && p.core && p.core->kind != NodeKind::NameRef && p.core->kind != NodeKind::FunctionType
+            && deduces_a_parameter(d, *p.core)) {
+            const refbind::Category category = known_argument_category(
+                *args[i], *arg_types[i], view_deduced_type(*arg_types[i], st, scope), st, scope);
+            const bool pointer = p.core->kind == NodeKind::PointerType || p.core->kind == NodeKind::MemberPointerType;
+            if (pointer && (top_cv_quals(*arg_types[i]) & ~top_cv_quals(*pt->children[0])) != 0) return true;   // `T*&` and a `int* const`
+            if (p.is_rvalue_ref ? category == refbind::Category::LValue
+                                : is_rvalue(category) && (top_cv_quals(*pt->children[0]) & kCvConst) == 0
+                                    && !(p.core->kind == NodeKind::ArrayType && (has_const_elements(*p.core, st, d.owning_scope)
+                                                                                 || has_const_elements(*arg_types[i], st, scope))))
+                return true;
+        }
         if (const Declaration* const primary = deduced_class_template(d, p)) {
             const DeducedTypeView view = view_deduced_type(*arg_types[i], st, scope);
             const Node* given = view.core;
@@ -3124,9 +3154,6 @@ bool deduction_provably_fails(SymbolTable& st, const Declaration& d,
 
 namespace {
 
-ArgumentSequence argument_sequence(const Node& arg, const Node& at, const Node& pt, SymbolTable& st,
-                                   const Scope* scope, const Scope* param_scope);
-
 // A braced list of literals or of one element ([over.ics.list]). A parameter of an array type, or a
 // `std::initializer_list` for several elements, is not compared.
 ArgumentSequence list_sequence(const Node& list, const Node& pt, SymbolTable& st, const Scope* scope,
@@ -3208,6 +3235,8 @@ StandardSequence sequence_to_its_own_class(const Node& at, const Node& pt, refbi
     return s;
 }
 
+}  // namespace
+
 ArgumentSequence argument_sequence(const Node& arg, const Node& at, const Node& pt, SymbolTable& st,
                                    const Scope* scope, const Scope* param_scope) {
     const InstanceRegistry* const registry = st.instance_registry();
@@ -3245,8 +3274,9 @@ ArgumentSequence argument_sequence(const Node& arg, const Node& at, const Node& 
         out.standard.state = StandardSequence::State::Viable;
         return out;
     }
+    NodePtr given;   // by a deleted conversion function
     const Declaration* const conversion = user.conversion
-        ? user.conversion : deleted_converting_constructor(arg, at, *param, st, scope, param_scope);
+        ? user.conversion : deleted_conversion(arg, at, *param, st, scope, param_scope, &given);
     if (!conversion || !conversion->ast_node) return out;
     const NodeKind kind = conversion->ast_node->kind;
     const bool constructor = kind == NodeKind::CtorDef || kind == NodeKind::CtorDecl;
@@ -3255,7 +3285,8 @@ ArgumentSequence argument_sequence(const Node& arg, const Node& at, const Node& 
         const Node* const made = refbind::peel_ref_and_cv(param);
         if (made) out.standard = sequence_from_result(*made, *param, st, param_scope, param_scope);
     } else {
-        out.standard = user.second;
+        out.standard = user.conversion ? user.second
+            : given ? sequence_from_result(*given, *param, st, conversion->owning_scope, param_scope) : StandardSequence{};
     }
     if (out.standard.state != StandardSequence::State::Viable) {
         out.standard = {};
@@ -3267,7 +3298,6 @@ ArgumentSequence argument_sequence(const Node& arg, const Node& at, const Node& 
     return out;
 }
 
-// [over.ics.rank]/2, /3.3: -1 where `a` is the better one, 1 where `b` is, 0 where neither.
 int compare_argument_sequences(const ArgumentSequence& a, const ArgumentSequence& b, SymbolTable& st) {
     if (a.ellipsis || b.ellipsis) return static_cast<int>(a.ellipsis) - static_cast<int>(b.ellipsis);
     const auto user_defined = [](const ArgumentSequence& s) { return s.conversion || s.ambiguous; };
@@ -3279,6 +3309,8 @@ int compare_argument_sequences(const ArgumentSequence& a, const ArgumentSequence
     return a.conversion == b.conversion && a.specialization == b.specialization
         ? compare_standard_sequences(a.standard, b.standard, st) : 0;
 }
+
+namespace {
 
 // The object is converted alike.
 bool takes_the_object_as(const Declaration& a, const Declaration& b) {
@@ -3622,7 +3654,7 @@ bool candidates_tie(SymbolTable& st, const std::vector<CallCandidate>& functions
         if (viable[x].guide != viable[y].guide) return viable[x].guide < viable[y].guide;
         return viable[y].reversed && !viable[x].reversed;
     };
-    // Nor is one called with an ambiguous conversion of an argument, or by a deleted constructor.
+    // Nor is one called with an ambiguous conversion of an argument, or by a deleted function.
     const auto refused_as_best = [&](std::size_t x) {
         return (barred && barred(viable[x].decl))
             || std::any_of(sequences[x].begin(), sequences[x].end(), [](const ArgumentSequence& a) {

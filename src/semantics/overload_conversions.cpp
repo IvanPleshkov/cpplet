@@ -200,17 +200,12 @@ bool class_derives(const Declaration* derived, const Declaration* base, SymbolTa
     return is_derived_from(derived, base) || count_base_paths(derived, base, st, virt, 0) > 0;
 }
 
-namespace {
-
-// Is `t` a function type, spelled as one or through an alias?
 bool names_function_type(const Node& t, SymbolTable& st, const Scope* scope) {
     const Node* x = peel_type_alias_chain(ast_helpers::peel_cv(&t), st, scope,
                                           st.instance_registry());
     if (x) x = ast_helpers::peel_cv(x);
     return x && x->kind == NodeKind::FunctionType;
 }
-
-}  // namespace
 
 // True when `t` names a type concrete enough to reject on. Dependent
 // or unresolved referents are ranked optimistically pre-substitution
@@ -705,6 +700,9 @@ std::optional<int> nested_pointer_rank(const Node& from, const Node& to, SymbolT
             };
             return shaped(*a) && shaped(*p) ? std::optional<int>(kRankIncompat) : undecided();
         }
+        // [conv.fctptr] is for the pointer itself: `int (**)(int) noexcept` is no `int (**)(int)`.
+        if (nested && a->kind == NodeKind::FunctionType && p->kind == NodeKind::FunctionType
+            && a->is_noexcept != p->is_noexcept) return kRankIncompat;
         if (!nested) return std::nullopt;
         bool same = types_equal_with_identity(*a, *p, st.target_info()) || same_pinned_type(*a, *p)
             || same_canonical_type(*a, *p, st.target_info());
@@ -2052,6 +2050,11 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
             return kRankIncompat;
         }
     }
+    // `int (&)(int)` binds a function that is `noexcept` ([dcl.init.ref]/4), and that is the identity ([over.ics.ref]/1).
+    // A parameter `int f(int)` is a pointer.
+    if (a.kind == NodeKind::FunctionType && p.kind == NodeKind::FunctionType && a.is_noexcept && !p.is_noexcept
+        && same_function_signature(a, p, st.target_info()))
+        return param_type.kind == NodeKind::ReferenceType ? kRankExact : kRankCvAdjust + kSubCvFnPtrDropNoexcept;
     // [conv.func], then [conv.ptr]/2 or [conv.bool]: a function's address is
     // no `void*`, and it converts to `bool` as every pointer does.
     if (a.kind == NodeKind::FunctionType) {
@@ -2962,6 +2965,9 @@ refbind::Category arg_category(const Node& arg, const Node* inferred,
            && e->children[0]) {
         e = e->children[0].get();
     }
+    // What a reference to a function names is an lvalue, `F&&` too ([expr.call]/13, [expr.static.cast]/1).
+    if (inferred && inferred->kind == NodeKind::ReferenceType && inferred->punct_id == PunctuatorId::LogicalAnd
+        && !inferred->children.empty() && names_function_type(*inferred->children[0], st, scope)) return refbind::Category::LValue;
     // A selected operator is a call. Its instantiated return type owns
     // the category, even if the primary declaration still spells R.
     // Read that answer before the builtin * / [] lvalue shape fallback.
@@ -3348,8 +3354,7 @@ StandardSequence standard_sequence_of(const TypeShape& source, refbind::Category
             s.identity = false;
             s.from_class = from->named;
             s.to_class = base;
-        } else if (from->function() ? from->core->is_noexcept != to->core->is_noexcept
-                                    : !same_inner_cv(*from, *to, to->inner())) {
+        } else if (!from->function() && !same_inner_cv(*from, *to, to->inner())) {
             s.rank = kRankCvAdjust;
             s.identity = false;
         }

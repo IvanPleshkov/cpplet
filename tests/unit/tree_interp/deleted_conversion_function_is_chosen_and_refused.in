@@ -1,0 +1,37 @@
+// #3495: a deleted conversion function takes part in the choice like each other one ([dcl.fct.def.delete]/2). The better
+// overload is the one that it converts for, and the call is ill-formed. The other overload was the answer, and the
+// requirement counted as satisfied.
+struct C { operator int() const { return 1; } operator bool() const = delete; };
+struct D { operator int() const = delete; operator bool() const { return true; } };
+struct E { operator long() const { return 1; } operator double() const = delete; };
+struct L { operator int&(); operator const int&() const = delete; };
+struct M { operator int() const = delete; operator int() { return 1; } };
+int f(int) { return 1; }
+int f(bool) { return 2; }
+int g(int) { return 3; }
+int h(long) { return 4; }
+int k(bool) { return 5; }
+int l(const int&) { return 6; }
+template <class T> concept TwoOverloads = requires(T t) { f(t); };
+template <class T> concept TakesInt = requires(T t) { g(t); };
+template <class T> concept TakesLong = requires(T t) { h(t); };
+template <class T> concept TakesBool = requires(T t) { k(t); };
+template <class T> concept TakesReference = requires(T t) { l(t); };
+template <class T> concept TakesIntFromConst = requires(const T t) { g(t); };
+template <class T> concept Casts = requires(T t) { static_cast<int>(t); };
+template <class T> concept Adds = requires(T t) { t + 1; };
+int main() {
+    if (TwoOverloads<C>) return 50;
+    if (!TakesInt<C> || TakesBool<C> || TakesLong<D>) return 51;
+    if (TwoOverloads<D>) return 52;
+    if (TakesInt<D> || !TakesBool<D>) return 53;
+    if (!TakesLong<E> || TakesInt<E>) return 54;
+    if (!TakesInt<L> || TakesIntFromConst<L>) return 55;
+    if (!TakesInt<M> || TakesIntFromConst<M>) return 56;
+    if (!Casts<C> || Casts<D> || !Casts<M>) return 57;
+    if (Adds<D> || !Adds<M>) return 58;
+    if (g(C{}) != 3 || k(D{}) != 5 || h(E{}) != 4) return 59;
+    M m;
+    if (g(m) != 3) return 60;
+    return 42;
+}

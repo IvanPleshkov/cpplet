@@ -7877,7 +7877,8 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
                                           ctor_param_t)
             || (array_t && pp == (array_t->kind == TypeKind::Reference ? array_t->pointee : array_t));
         // A function (its name is lowered as its address) at `F&&` / `R (&)(A)`.
-        const bool function_ref = pp && pp->kind == TypeKind::Function && probe_t->pointee == pp;
+        const bool function_ref = pp && pp->kind == TypeKind::Function
+            && (probe_t->pointee == pp || function_pointer_type_compatible(probe_t->pointee, pp));
         if (pp != probe_t && !function_conversion && !to_void_ptr
             && !derived_to_base && !literal_array_ref && !function_ref
             && !callable_select::ctor_param_takes_pointer_as_bool(pp)) {

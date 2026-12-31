@@ -1,0 +1,57 @@
+// The parameters of a requires-expression: the `t` of `K<decltype(first(t))>` is not the `t` of the concept `K`, and
+// an atom of a nested requirement that is a constant of the backend names them, too.
+struct Acc {
+    int v[4] = {};
+    int n = 0;
+    constexpr void add(int x) { v[n++] = x; }
+    constexpr int sum() const { int s = 0; for (int i = 0; i < n; ++i) s += v[i]; return s; }
+};
+constexpr int total(int a, int b) { Acc x; x.add(a); x.add(b); int* p = new int(x.sum()); int r = *p; delete p; return r; }
+
+template <class T> struct V { T* begin(); };
+struct First { template <class T> constexpr auto operator()(T& t) const { return t.begin(); } };
+struct W { int begin(); };
+template <class T> auto copy(const T& a) { return a; }
+
+template <class I> concept Reads = requires(const I& t) { copy(t); *t; };
+template <class I> struct is_reader { static constexpr bool value = false; };
+template <class I> requires Reads<I> struct is_reader<I> { static constexpr bool value = true; };
+template <class T> concept A = requires(T& t) { requires is_reader<decltype(First{}(t))>::value; };
+template <class T> concept B = requires(T& t) { requires Reads<decltype(First{}(t))>; };
+template <class T> concept C = requires(T& t) { { First{}(t) } -> Reads; };
+static_assert(A<V<int>> && !A<W>);
+static_assert(B<V<int>> && !B<W>);
+static_assert(C<V<int>> && !C<W>);
+
+// Names of the namespace that the parameters hide.
+char t, u;
+int f(int);
+struct L { long long a; char b[3]; long long t; };
+struct S { char a; char b[1]; short t; };
+template <class T> concept OfSize = requires(T t) { requires total(int(sizeof(t)), 2) == int(sizeof(L)) + 2; };
+template <class T> concept OfMember = requires(const T& t) { requires total(int(sizeof(t.a)), int(sizeof(t.b))) == 11; };
+template <class T> concept OfNamed = requires(T&& t) { requires total(int(sizeof(t.t)), int(sizeof(T::t))) == 16; };
+template <class T> concept OfType = requires(T t, decltype(t.a) u) { requires total(int(sizeof(decltype(t))), int(sizeof(u))) == int(sizeof(L)) + 8; };
+template <class T> concept OfPointer = requires(T* t) { requires total(int(sizeof(*t)), int(sizeof t->a)) == int(sizeof(L)) + 8; };
+template <class T> concept OfInner = requires(T t) { requires requires(T* u) { requires total(int(sizeof(*u)), int(sizeof(t))) == 2 * int(sizeof(L)); }; };
+template <class T> concept OfArray = requires(T t[3]) { requires total(int(sizeof(t)), int(sizeof(*t))) == int(sizeof(void*) + sizeof(L)); };
+template <class T> concept OfNoexcept = requires(T t) { requires total(noexcept(t.a), noexcept(f(t.a))) == 1; };
+
+template <class T> constexpr int which(T) { return 0; }
+template <class T> requires OfSize<T> constexpr int which(T) { return 1; }
+template <class T> constexpr int member(T) { return 0; }
+template <class T> requires OfMember<T> constexpr int member(T) { return 1; }
+template <class T> constexpr int named(T) { return 0; }
+template <class T> requires OfNamed<T> constexpr int named(T) { return 1; }
+
+int main() {
+    if (which(L()) != 1 || which(S()) != 0) return 50;
+    if (member(L()) != 1 || member(S()) != 0) return 51;
+    if (named(L()) != 1 || named(S()) != 0) return 52;
+    if (!OfType<L> || OfType<S>) return 53;
+    if (!OfPointer<L> || OfPointer<S>) return 54;
+    if (!OfInner<L> || OfInner<S>) return 55;
+    if (!OfArray<L> || OfArray<S>) return 56;
+    if (!OfNoexcept<L>) return 57;
+    return 42;
+}

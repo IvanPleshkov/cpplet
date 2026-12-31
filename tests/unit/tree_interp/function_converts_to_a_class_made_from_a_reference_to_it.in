@@ -1,0 +1,50 @@
+// #3495: a function is an lvalue, whatever refers to it ([dcl.ref], [expr.type]): `A(int (&)(int))` takes one, and
+// `A a = twice;` was right, but `is_convertible_v<int (&)(int), A>` was false. Only a pointer to it was tried.
+#include <functional>
+#include <type_traits>
+using F = int(int);
+int twice(int v) { return 2 * v; }
+struct A { int k; A(int (&f)(int)) : k(f(21)) {} };
+struct B { int k; template <class R, class X> B(R (&f)(X)) : k(f(21)) {} };
+struct P { P(int (*)(int)) {} };
+struct R { int k; R(int (&&f)(int)) : k(f(21)) {} };
+struct C { C(int (* const&)(int)) {} };
+struct N { N(int (&)(long)) {} };
+struct X { X(int (&)[3]) {} };
+struct T { template <class G> T(G&) {} };
+struct U { template <class G> U(G&&) {} };
+struct V { template <class G> V(const G&) {} };
+struct Q { Q(int (*)(int) noexcept) {} };
+int g(F&) { return 1; }
+int g(F&&) { return 2; }
+template <class T> T&& dv() noexcept;
+template <class T> concept MakesA = requires { A(dv<T>()); };
+template <class T> concept MakesR = requires { R(dv<T>()); };
+template <class T, class U> concept Takes = requires(void (*p)(T)) { p(dv<U>()); };
+int main() {
+    A a = twice;
+    B b = twice;
+    R r = twice;
+    if (a.k != 42 || b.k != 42 || r.k != 42) return 50;
+    if (!std::is_convertible_v<F&, A>) return 51;
+    if (!std::is_convertible_v<F&, B>) return 52;
+    if (!std::is_convertible_v<F, A> || !std::is_convertible_v<F&&, A>) return 53;
+    if (std::is_convertible_v<F*, A>) return 54;
+    if (!std::is_convertible_v<F&, P> || !std::is_convertible_v<F*, P>) return 55;
+    if (!std::is_convertible_v<F&, R>) return 56;
+    if (!std::is_convertible_v<F&, C>) return 57;
+    if (std::is_convertible_v<F&, N>) return 58;
+    if (!std::is_convertible_v<int (&)[3], X>) return 59;
+    if (std::is_convertible_v<int (&)[4], X> || std::is_convertible_v<const int (&)[3], X>) return 60;
+    if (std::is_convertible_v<int (&&)[3], X>) return 61;
+    if (!std::is_convertible_v<F&, T> || !std::is_convertible_v<F&, U> || !std::is_convertible_v<F&, V>) return 62;
+    if (std::is_convertible_v<F&, Q> || !std::is_convertible_v<int (&)(int) noexcept, Q>) return 63;
+    if (!std::is_convertible_v<int (&)(int) noexcept, P>) return 64;
+    if (!std::is_convertible_v<F&, std::function<int(int)>>) return 65;
+    if (!std::is_constructible_v<A, F&> || std::is_constructible_v<A, F*>) return 66;
+    if (!std::is_constructible_v<A, F&&> || !std::is_constructible_v<R, F&>) return 67;
+    if (!MakesA<F> || !MakesA<F&> || !MakesR<F> || !MakesR<F&>) return 68;
+    if (!Takes<R, F&>) return 69;
+    if (g(static_cast<F&&>(twice)) != 1 || g(twice) != 1) return 70;
+    return 42;
+}

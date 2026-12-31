@@ -84,6 +84,9 @@ RefBinding classify_reference_binding(const Node& arg_type,
         }
         break;
     }
+    // A pointer to a `noexcept` function becomes another pointer, a new value ([conv.fctptr]).
+    if (level >= 2 && x->kind == NodeKind::FunctionType && y->kind == NodeKind::FunctionType
+        && x->is_noexcept != y->is_noexcept) return RefBinding::Unrelated;
     const bool x_builtin = x->kind == NodeKind::BuiltinType;
     const bool y_builtin = y->kind == NodeKind::BuiltinType;
     // The `bool` made of a pointer, or of an array or a function through one, is a new value.
@@ -286,6 +289,14 @@ bool converting_ctor_accepts(const Declaration& target_cls_ref,
                              bool* undecided,
                              const Declaration** refused) {
     if (selected) *selected = nullptr;
+    // An expression of a function type is an lvalue, `std::declval<int(int)>()` too.
+    ProbeRefShape function;
+    const Node* const given = source ? peel_type_alias_chain(&arg_type, st, scope, st.instance_registry()) : nullptr;
+    const bool of_function = given && refbind::peel_ref_and_cv(given)->kind == NodeKind::FunctionType;
+    if (of_function) {
+        function.is_ref = true;
+        source = &function;
+    }
     // A constructor that takes the argument: the rank of the conversion, and which reference binds it better.
     struct Taker { const Declaration* decl; int rank; int bind; bool by_reference; };
     std::vector<Taker> takers;
@@ -447,7 +458,11 @@ bool converting_ctor_accepts(const Declaration& target_cls_ref,
                 const bool related = rb == RefBinding::Compatible
                     || (rb == RefBinding::Unknown
                         && (inner <= kRankCvAdjust || src_is_class));
-                if (related) {
+                const Node* const to = of_function
+                    ? peel_type_alias_chain(&referent, st, ctor_param_scope, st.instance_registry()) : nullptr;
+                if (to && to->kind == NodeKind::FunctionType) {
+                    bind = ps.is_rvalue_ref ? 1 : 0;   // [over.ics.rank]/3.2.4
+                } else if (related) {
                     bind = probe_bind_score(ps, *source);
                 } else {
                     // A temporary of the referent type: an rvalue.
@@ -1261,6 +1276,12 @@ static Result ref_binding_unguarded(const Node& arg_type, unsigned arg_cv,
     const int inner = conversion_rank(arg_type, pointee, st, scope,
                                       param_scope, allow_udc,
                                       category);
+    // A function is an lvalue whatever refers to it: `F&&` binds it, only
+    // worse than `F&` does ([over.ics.rank]/3.2.4).
+    if (rref && lv && inner == kRankExact
+        && names_function_type(pointee, st, param_scope ? param_scope : scope)) {
+        return direct(kRankExact + 1);
+    }
     if (inner == kRankIncompat) {
         // An incompatible CONCRETE referent rejects the candidate —
         // `inner + penalty` would turn the -1 sentinel into a small,

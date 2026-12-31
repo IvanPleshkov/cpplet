@@ -1398,6 +1398,11 @@ bool is_type_shaped(NodeKind k) {
         || k == NodeKind::DecltypeExpr;
 }
 
+static bool names_a(std::string_view name, const Node& n) {
+    return (n.kind == NodeKind::NameRef && n.text == name)
+        || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && names_a(name, *c); });
+}
+
 // Build a synthetic scope that exposes the requires-expr's parameters
 // (`requires(T x, U y) { … }`) as ordinary Variable Declarations so
 // the same `infer_type` / `lookup_name_decl` path used by the rest of
@@ -1445,6 +1450,8 @@ Scope* synthesise_req_param_scope(const Node& re,
         adjust_parameter_type(sub.tree, st, outer);
         Declaration* pd = st.make_declaration(name_n.text, DeclKind::Variable,
                                                 get_synth(), ast_node);
+        // `K<decltype(f(t))>` for a `requires (const I& t)`: that `t` is another one. Nobody knows the type yet.
+        if (has_decltype(*sub.tree) && names_a(name_n.text, *sub.tree)) return;
         pd->synthesized_type = std::move(sub.tree);
     };
 
@@ -2378,18 +2385,6 @@ ConstraintResult eval_requires_expr(const Node& re,
     // continue treating substitution-OK as the verdict, matching
     // the old default-true behaviour so we don't regress concepts
     // that previously evaluated through.
-    // Helper — return the rightmost name in a NameRef / QualifiedName.
-    auto trailing_name = [](const Node& n) -> std::string_view {
-        if (n.kind == NodeKind::NameRef) return n.text;
-        if (n.kind == NodeKind::QualifiedName
-            && !n.children.empty()
-            && n.children.back()
-            && n.children.back()->kind == NodeKind::NameRef) {
-            return n.children.back()->text;
-        }
-        return {};
-    };
-
     // #1152 — set when the walker took a PERMISSIVE exit because it
     // could not see an operand (no type, a type name it cannot resolve
     // to a class): its `true` there is "not checked", and the whole
@@ -2437,104 +2432,6 @@ ConstraintResult eval_requires_expr(const Node& re,
         }
         return d->is_static_member || d->is_const_method
             || ast_helpers::has_explicit_object_parameter(fn);
-    };
-    // A call operator that takes any argument of its parameter's type, or
-    // says by `requires` which it refuses: no `decltype` or defaulted
-    // template parameter that could refuse one. An object with such an operator is no customization point
-    // over the member of its own name, `ranges::begin` over `x.begin()`.
-    // Nor is a pointer to a function.
-    auto has_plain_call_operator = [&](const Node& object) -> bool {
-        const NodePtr type = infer_operand_type(object, st, eval_scope);
-        const Node* named = type ? peel_ref_cv(type.get()) : nullptr;
-        if (const Node* const aliased = named ? peel_type_alias_chain(named, st, eval_scope, st.instance_registry()) : nullptr;
-            aliased && (aliased->kind == NodeKind::PointerType || aliased->kind == NodeKind::FunctionType)) return true;
-        if (named && named->kind == NodeKind::TemplateId && !named->children.empty())
-            named = named->children[0].get();
-        if (!named || (named->kind != NodeKind::NameRef && named->kind != NodeKind::QualifiedName))
-            return false;
-        const Declaration* cls = resolve_class_decl_for_concept(*named, st, eval_scope);
-        const std::vector<Declaration*>* operators = nullptr;
-        for (int depth = 0; cls && !operators && depth < 16; ++depth) {
-            const Scope* members = cls->ast_node ? st.scope_for(cls->ast_node) : nullptr;
-            operators = members ? members->find_direct("operator()") : nullptr;
-            cls = cls->bases.size() == 1 ? cls->bases[0] : nullptr;
-        }
-        if (!operators) return false;
-        const std::function<bool(const Node&)> computes = [&](const Node& t) {
-            return t.kind == NodeKind::DecltypeExpr
-                || std::any_of(t.children.begin(), t.children.end(),
-                               [&](const NodePtr& c) { return c && computes(*c); });
-        };
-        const std::string_view own_name = trailing_name(object);
-        const std::function<bool(const Node&, int)> asks_member = [&](const Node& t, int depth) {
-            if (depth > 16) return true;
-            if (t.kind == NodeKind::MemberAccess && t.children.size() == 2 && t.children[1]
-                && t.children[1]->kind == NodeKind::NameRef && t.children[1]->text == own_name)
-                return true;
-            const Declaration* used = t.resolved_decl;
-            if (used && used->kind == DeclKind::Concept && used->ast_node
-                && asks_member(*used->ast_node, depth + 1)) return true;
-            return std::any_of(t.children.begin(), t.children.end(),
-                               [&](const NodePtr& c) { return c && asks_member(*c, depth); });
-        };
-        // `inline constexpr Beg beg;` over `r.begin()`: no operator asks for a member `beg`.
-        if (std::none_of(operators->begin(), operators->end(), [&](const Declaration* d) {
-                return !d->ast_node || asks_member(d->template_decl_node ? *d->template_decl_node : *d->ast_node, 0); }))
-            return true;
-        return std::any_of(operators->begin(), operators->end(), [&](const Declaration* d) {
-            const Node* fn = d->ast_node;
-            if (fn && fn->kind == NodeKind::TemplateDecl) fn = template_wrapped_decl(*fn);
-            if (!fn || (fn->kind != NodeKind::FuncDef && fn->kind != NodeKind::FuncDecl)
-                || fn->children.size() < 3 || !fn->children[0] || !fn->children[2]) return false;
-            if (!d->is_template) return true;
-            const Node* params = d->template_decl_node && !d->template_decl_node->children.empty()
-                ? d->template_decl_node->children[0].get() : nullptr;
-            if (!params) return false;
-            // The overload ranker reads the constraints, unless they ask for
-            // a member of the object's own name.
-            if (const AssociatedConstraints c = d->associated_constraints())
-                return !(c.head && asks_member(*c.head, 0)) && !(c.trailing && asks_member(*c.trailing, 0));
-            if (computes(*fn->children[0])) return false;
-            for (const auto& c : fn->children)
-                if (c && c->kind == NodeKind::DecltypeExpr) return false;
-            for (const auto& p : params->children)
-                if (!p || ast_helpers::template_param_default(*p)) return false;
-            // The overload for arrays stands beside the others.
-            const Node& list = *fn->children[2];
-            const Node* param = !list.children.empty() && list.children[0]
-                    && !list.children[0]->children.empty() ? list.children[0]->children[0].get() : nullptr;
-            const Node* base = param ? peel_ref_cv(param) : nullptr;
-            return base && base->kind != NodeKind::ArrayType;
-        });
-    };
-    // The free `nm(x)` of the standard ranges is no way around that: it is
-    // `-> decltype(x.nm())`, or takes an array ([iterator.range]) or a
-    // `std::initializer_list` ([support.initlist.range]).
-    auto takes_no_such_object = [](const Declaration* d, std::string_view nm) -> bool {
-        const Node* fn = d ? d->ast_node : nullptr;
-        if (fn && fn->kind == NodeKind::TemplateDecl) fn = template_wrapped_decl(*fn);
-        if (!fn || (fn->kind != NodeKind::FuncDef && fn->kind != NodeKind::FuncDecl) || fn->children.size() < 3
-            || !fn->children[0] || !fn->children[2] || fn->children[2]->children.size() != 1) return false;
-        const Node* param = fn->children[2]->children[0].get();
-        if (!param || param->kind != NodeKind::ParamDecl || param->children.size() < 2
-            || !param->children[0] || !param->children[1]) return false;
-        const Node& type = *param->children[0];
-        if (type.kind == NodeKind::ReferenceType && !type.children.empty() && type.children[0]
-            && type.children[0]->kind == NodeKind::ArrayType) return true;
-        if (type.kind == NodeKind::TemplateId && !type.children.empty() && type.children[0]) {
-            const Node* head = type.children[0].get();
-            if (head->kind == NodeKind::QualifiedName && !head->children.empty() && head->children.back())
-                head = head->children.back().get();
-            if (head->kind == NodeKind::NameRef && head->text == "initializer_list") return true;
-        }
-        const Node& ret = *fn->children[0];
-        const Node* call = ret.kind == NodeKind::DecltypeExpr && !ret.children.empty() ? ret.children[0].get() : nullptr;
-        if (!call || call->kind != NodeKind::CallExpr || call->children.empty()) return false;
-        const Node* member = call->children[0].get();
-        return member && member->kind == NodeKind::MemberAccess && member->children.size() == 2
-            && member->children[0] && member->children[0]->kind == NodeKind::NameRef
-            && member->children[0]->text == param->children[1]->text
-            && member->children[1] && member->children[1]->text == nm;
     };
     // Asks for the specialisation `W<int>` that is the class of a parameter
     // named in `expr` and has no instance yet; true when one was asked for.
@@ -2759,116 +2656,6 @@ ConstraintResult eval_requires_expr(const Node& re,
             else
                 semantics::ast_sizeof(*type, st, eval_scope, &refusal);
             if (refusal.kind == semantics::AstLayoutRefusal::Incomplete) return false;
-        }
-        // CPO-style dispatcher: `obj(arg)` where `obj` is a
-        // namespace-scope `inline constexpr` Variable of class type
-        // (the customization-point-object shape) is satisfied when
-        // `arg.<obj_name>()` is a well-formed member call — or
-        // `arg` is a raw array for the CPOs that include a
-        // `T (&)[N]` overload. Recognising the CPO structurally
-        // via the callee's pinned `resolved_decl` (which substitute
-        // now propagates for namespace-scope variables) lets
-        // user-defined CPOs land on the same path as the
-        // std/ranges set without a hard-coded name list.
-        if (e.kind == NodeKind::CallExpr
-            && e.children.size() == 2
-            && e.children[0]
-            && e.children[1]
-            && e.children[1]->kind == NodeKind::ArgList
-            && e.children[1]->children.size() == 1
-            && e.children[1]->children[0]) {
-            const Node& callee = *e.children[0];
-            std::string_view nm = trailing_name(callee);
-            // Resolve callee to its Declaration via the leaf
-            // NameRef's `resolved_decl`. QualifiedName-shape
-            // callees carry the pin on the trailing leaf.
-            const Declaration* callee_decl = callee.resolved_decl;
-            if (!callee_decl
-                && callee.kind == NodeKind::QualifiedName
-                && !callee.children.empty()
-                && callee.children.back()) {
-                callee_decl = callee.children.back()->resolved_decl;
-            }
-            const bool is_cpo_object =
-                callee_decl
-                && callee_decl->kind == DeclKind::Variable
-                && callee_decl->owning_scope
-                && (callee_decl->owning_scope->kind
-                        == ScopeKind::Namespace
-                    || callee_decl->owning_scope->kind
-                        == ScopeKind::Global)
-                && !nm.empty()
-                && !has_plain_call_operator(callee);
-            // A string literal is an array, whatever type it is given here.
-            if (is_cpo_object && e.children[1]->children[0]->kind != NodeKind::StringLit) {
-                NodePtr arg_ty =
-                    infer_operand_type(*e.children[1]->children[0], st, eval_scope);
-                if (!arg_ty
-                    && e.children[1]->children[0]->kind == NodeKind::NamedCast
-                    && !e.children[1]->children[0]->children.empty()) {
-                    arg_ty = deep_copy(*e.children[1]->children[0]->children[0]);
-                }
-                if (arg_ty) {
-                    const Node* base = peel_ref_cv(arg_ty.get());
-                    // CPO call on a raw array — `ranges::begin(arr)`
-                    // returns the decayed pointer per the std/ranges
-                    // `T (&)[N]` overload. Well-formed for any
-                    // element type, no member lookup needed.
-                    if (base && base->kind == NodeKind::ArrayType) {
-                        // OK — fall through to recurse children below.
-                    }
-                    // CPO call on a non-class non-array type (`int`,
-                    // `int*`, function type, …) is ill-formed: the
-                    // std/ranges CPO has no overload matching it.
-                    // Reject so `range<int>` evaluates to `false`
-                    // rather than getting the previous permissive
-                    // pass.
-                    if (base
-                        && base->kind != NodeKind::NameRef
-                        && base->kind != NodeKind::QualifiedName
-                        && base->kind != NodeKind::ArrayType
-                        && base->kind != NodeKind::TemplateId) {
-                        return false;
-                    }
-                    if (base && base->kind != NodeKind::ArrayType) {
-                        if (const Scope* const member_scope = members_of_object(*base)) {
-                            const auto* hit =
-                                member_scope->find_direct(nm);
-                            if ((!hit || hit->empty())
-                                && !bases_may_hide_member(member_scope)) {
-                                return false;
-                            }
-                            // #2976 — this arm reads the CPO as the
-                            // member call `arg.<nm>()`; on a const
-                            // argument (`requires(const D& d) {
-                            // ranges::begin(d); }`) a `nm` that only
-                            // has non-const members cannot be called,
-                            // as in the member-call arm below. The
-                            // members found hide any base's. The CPO
-                            // then tries the free `nm(arg)` by ADL
-                            // ([range.access.begin]/2.6): any
-                            // function of that name ADL can reach (a
-                            // hidden friend, one in an associated
-                            // namespace) leaves the call unrefused,
-                            // unless it needs the member itself.
-                            if (hit && !hit->empty()
-                                && object_type_is_const(arg_ty.get())
-                                && std::none_of(hit->begin(), hit->end(),
-                                                const_object_may_call)) {
-                                const AdlAssociated assoc = associated_entities(
-                                    {e.children[1]->children[0].get()}, st,
-                                    eval_scope);
-                                const auto free = adl_lookup_functions(nm, assoc.namespaces, assoc.classes, eval_scope);
-                                if (std::all_of(free.begin(), free.end(), [&](const Declaration* d) {
-                                        return takes_no_such_object(d, nm);
-                                    })) {
-                                    return false;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
         }
         // `recv.method(args...)` member-call shape — verify some
         // overload of `method` matches the call's arg count. Without
@@ -6581,35 +6368,43 @@ static void clear_dependence(Node& n) {
 
 // Replaces each `decltype(e)` in `n` whose `e` names a parameter of the template, or of the
 // requires-expression around the atom, by the type it denotes under the arguments: `substitute`
-// loses what such a name stands for. False when one of them denotes no type.
-static bool name_parameter_types(NodePtr& n, const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
-                                 SymbolTable& st, const Scope* scope, bool& changed) {
-    if (n->kind == NodeKind::RequiresExpr) return true;   // reads its operands in its own scope
+// loses what such a name stands for. `NoType`: one of them denotes none. `Waits`: the type of one is not known yet, and
+// its name `t` would be the `t` of the next requires-expression that it is an argument for, `K<decltype(f(t))>`.
+enum class ParameterTypes { Named, NoType, Waits };
+static ParameterTypes name_parameter_types(NodePtr& n, const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
+                                           SymbolTable& st, const Scope* scope, bool& changed) {
+    if (n->kind == NodeKind::RequiresExpr) return ParameterTypes::Named;   // reads its operands in its own scope
     if (n->kind != NodeKind::DecltypeExpr) {
-        for (auto& c : n->children)
-            if (c && !name_parameter_types(c, mapping, packs, st, scope, changed)) return false;
-        return true;
+        ParameterTypes all = ParameterTypes::Named;
+        for (auto& c : n->children) {
+            if (!c) continue;
+            const ParameterTypes one = name_parameter_types(c, mapping, packs, st, scope, changed);
+            if (one == ParameterTypes::NoType) return one;
+            if (one == ParameterTypes::Waits) all = one;
+        }
+        return all;
     }
     NodePtr type = param_decltype_through_mapping(*n, mapping, packs, st);
     if (!type) {
         const Scope* const params = parameter_scope_of_atom(*n, mapping, packs, st, scope);
         const Scope* const required = requirement_scope_named(*n, scope);
-        if (params == scope && !required) return true;
+        if (params == scope && !required) return ParameterTypes::Named;
         SubstitutionResult sub = substitute(*n, mapping, packs, st.target_info());
-        if (!sub.ok || !sub.tree) return true;
+        if (!sub.ok || !sub.tree) return ParameterTypes::Named;
         if (params != scope) pin_parameters(*sub.tree, *params);
         for (const Scope* s = required; s && s->ast_node && s->ast_node->kind == NodeKind::RequiresExpr; s = s->parent)
             pin_parameters(*sub.tree, *s);
-        if (tree_has_dependent_name_ref(*sub.tree)) return true;
+        if (tree_has_dependent_name_ref(*sub.tree)) return ParameterTypes::Named;
         clear_dependence(*sub.tree);
-        if (type_provably_ill_formed(*sub.tree, st, params)) return false;
+        if (type_provably_ill_formed(*sub.tree, st, params)) return ParameterTypes::NoType;
         type = reduce_decltype_template_arg(*sub.tree, st, params);
-        if (!type) return true;
+        if (!type) return required ? ParameterTypes::Waits : ParameterTypes::Named;
     }
     type->start_loc = n->start_loc;
     type->end_loc = n->end_loc;
     n = std::move(type);
-    return changed = true;
+    changed = true;
+    return ParameterTypes::Named;
 }
 
 // Is a concept-id, a requires-expression or a constant made from one part of `n`?
@@ -6765,7 +6560,9 @@ static ConstraintResult evaluate_here(const Node& expr, const SubstitutionMap& m
         && has_decltype(expr)) {
         NodePtr named = deep_copy(expr);
         bool changed = false;
-        if (!name_parameter_types(named, mapping, pack_mapping, st, scope, changed)) return {false, &expr, false, true};
+        const ParameterTypes types = name_parameter_types(named, mapping, pack_mapping, st, scope, changed);
+        if (types == ParameterTypes::NoType) return {false, &expr, false, true};
+        if (types == ParameterTypes::Waits) return {true, nullptr, true};
         if (changed) {
             ConstraintResult r = evaluate_constraint(*named, mapping, pack_mapping, st, scope);
             if (r.failed_at) r.failed_at = &expr;

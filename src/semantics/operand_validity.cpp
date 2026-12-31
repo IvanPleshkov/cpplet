@@ -1722,11 +1722,12 @@ private:
                                                || (use == Use::Not && v.kind == Kind::Null))) && takes(v, use);
         };
         if (std::none_of(x.given.begin(), x.given.end(), fits)) return true;
-        if (use == Use::Step || use == Use::Condition || use == Use::Not || !x.several() || !weighable(x)) return false;
+        if (use == Use::Step || use == Use::Condition || use == Use::Not || !weighable(x)
+            || (!x.several() && std::none_of(x.given.begin(), x.given.end(), is_deleted_conversion))) return false;
         std::vector<BuiltInCandidate> candidates;
         for (const TypeView& v : x.given)
-            if (fits(v)) add_candidate(candidates, {*promoted(v), {}});
-        return built_in_tie({x}, candidates);
+            if (fits(v) && promoted(v)) add_candidate(candidates, {*promoted(v), {}});
+        return built_in_tie({x}, candidates) || converts_by_deleted({x}, candidates);
     }
 
     // A condition is the initialisation of a `bool` ([conv.general]/4): of the functions that
@@ -1914,6 +1915,14 @@ private:
     bool built_in_tie(const std::vector<BuiltInOperand>& operands, const std::vector<BuiltInCandidate>& candidates) {
         return !candidates.empty() && !best_built_in(operands, candidates);
     }
+    // Does the best one convert an operand by a deleted function? That one takes part in the choice like any other.
+    bool converts_by_deleted(const std::vector<BuiltInOperand>& operands, const std::vector<BuiltInCandidate>& candidates) {
+        const auto best = best_built_in(operands, candidates);
+        for (std::size_t i = 0; best && i < operands.size(); ++i)
+            if (operands[i].of_class && is_deleted_conversion(operands[i].given[(*best)[i]])) return true;
+        return false;
+    }
+    static bool is_deleted_conversion(const TypeView& t) { return t.by && t.by->is_deleted; }
     // The conversion function of each operand for the best candidate.
     std::optional<std::array<std::size_t, 2>> best_built_in(const std::vector<BuiltInOperand>& operands,
                                                             const std::vector<BuiltInCandidate>& candidates) {
@@ -2009,10 +2018,13 @@ private:
             }
         return candidates;
     }
+    // ... or does the best one convert an operand by a deleted function?
     bool built_in_binary_tie(PunctuatorId op, bool subscript, const BuiltInOperand& l, const BuiltInOperand& r) {
-        if ((!l.several() && !r.several()) || (compound_assignment(op) && l.of_class)) return false;
+        const auto deleted = [](const BuiltInOperand& o) {
+            return std::any_of(o.given.begin(), o.given.end(), is_deleted_conversion); };
+        if ((!l.several() && !r.several() && !deleted(l) && !deleted(r)) || (compound_assignment(op) && l.of_class)) return false;
         const auto candidates = built_in_candidates(op, subscript, l, r);
-        return candidates && built_in_tie({l, r}, *candidates);
+        return candidates && (built_in_tie({l, r}, *candidates) || converts_by_deleted({l, r}, *candidates));
     }
 
     template <class Keeps>

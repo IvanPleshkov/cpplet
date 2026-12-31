@@ -7114,6 +7114,18 @@ static NodePtr fold_intrinsic_call(const Node& call, SymbolTable& st, std::strin
         if (from_written && to_written
             && reference_binds_related(*to_written, *from_written, st, scope, st.instance_registry()) == false)
             return make_bool_lit(false, call);
+        // `int (&)(int)` and `int (*)(int)` take a function that is `noexcept`, too. No function is called for it, so what
+        // can be constructed converts.
+        const auto names_function = [&](const Node* t) {
+            for (const NodeKind around : {NodeKind::ReferenceType, NodeKind::PointerType}) {
+                t = peel_type_alias_global(unwrap_type(t));
+                if (t && t->kind == around && !t->children.empty()) t = t->children[0].get();
+            }
+            t = peel_type_alias_global(unwrap_type(t));
+            return t && t->kind == NodeKind::FunctionType;
+        };
+        if (from_written && to_written && names_function(from_written) && names_function(to_written))
+            return make_bool_lit(can_construct_type(*to_written, {from_written}, st, scope), call);
         // To was a reference and From was not: whatever `to` names
         // below is BOUND, never copy-initialised by a constructor.
         bool to_ref_single = false;
@@ -7278,9 +7290,11 @@ static NodePtr fold_intrinsic_call(const Node& call, SymbolTable& st, std::strin
                     const Node* tp = unwrap_type(peel_type_alias_global(to->children[0].get()));
                     return make_bool_lit(tp && types_equal(*from, *tp), call);
                 }
-                // `bool` and a class are made of the pointer ([conv.bool]).
-                decayed = pointer_type_to(*from);
-                from = decayed.get();
+                // `bool` is made of the pointer ([conv.bool]). (The constructor of a class may take the function itself.)
+                if (to->kind == NodeKind::BuiltinType) {
+                    decayed = pointer_type_to(*from);
+                    from = decayed.get();
+                }
             } else if (from->kind == NodeKind::ArrayType && to->kind == NodeKind::BuiltinType && !from->children.empty()) {
                 decayed = pointer_type_to(*from->children[0]);
                 from = decayed.get();

@@ -1,0 +1,53 @@
+// `int (&)(int)` binds a function that is `noexcept` ([dcl.init.ref]/4, [conv.fctptr]), and that is the identity conversion
+// ([over.ics.ref]/1); a pointer to one converts, but `int (**)(int) noexcept` is no `int (**)(int)`. Success is 42.
+int g(int x) noexcept { return x; }
+int h(int x) { return x; }
+using G = int(int) noexcept;
+using H = int(int);
+
+struct A { int v; A(int (&f)(int)) : v(f(1)) {} };
+int take(A a) { return a.v; }
+struct S { int k; S(int (&)(int)) : k(1) {} S(int (&)(long)) : k(2) {} };
+int kind(S s) { return s.k; }
+
+int only_noexcept(int (&)(int) noexcept) { return 1; }
+int only_noexcept(...) { return 3; }
+int first(int (&)(int)) { return 1; }                      // the identity, and no template
+template <class F> int first(F&&) { return 2; }
+int second(int (*)(int)) { return 1; }                     // a conversion for `g`
+int second(int (*)(int) noexcept) { return 2; }
+int function(int f(int)) { return f(5); }
+
+int pointer(H*&) { return 1; }
+int pointer(...) { return 2; }
+int constant(H* const&) { return 1; }
+int constant(...) { return 2; }
+int nested(H**) { return 1; }
+int nested(...) { return 2; }
+
+template <class F> concept bound = requires(F& f) { take(f); };
+
+static_assert(__is_constructible(A, G&) && __is_convertible(G&, A) && __is_convertible(H&, A));
+static_assert(__is_convertible(G&, H&) && __is_convertible(G&, H&&) && !__is_convertible(H&, G&));
+static_assert(__is_convertible(G*, H*) && __is_convertible(G&, H*) && !__is_convertible(H*, G*));
+static_assert(__is_convertible(G*, H* const&) && !__is_convertible(G*, H*&) && !__is_convertible(G**, H**));
+static_assert(!__is_constructible(H**, G**) && !__is_constructible(H*&, G*&) && __is_constructible(H*&&, G*&));
+static_assert(!__is_convertible(G&, long (&)(int)));
+
+int main() {
+    if (take(g) != 1 || take(h) != 1) return 50;
+    if (kind(g) != 1 || kind(h) != 1) return 51;
+    if (only_noexcept(g) != 1 || only_noexcept(h) != 3) return 52;
+    if (first(g) != 1 || first(h) != 1) return 53;
+    if (second(g) != 2 || second(h) != 1) return 54;
+    if (function(g) != 5 || function(h) != 5) return 55;
+    G* p = g;
+    H* q = g;
+    G** pp = &p;
+    if (pointer(p) != 2 || pointer(q) != 1) return 56;
+    if (constant(p) != 1 || constant(q) != 1 || constant(g) != 1) return 57;
+    if (nested(pp) != 2 || nested(&q) != 1) return 58;
+    if (!bound<G> || !bound<H> || bound<int>) return 59;
+    int (&r)(int) = g;
+    return r(42);
+}

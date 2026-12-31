@@ -1772,6 +1772,13 @@ int ctor_param_score(const ::target::TargetInfo& ti, const Function& ctor,
     // [conv.func]: a function lvalue that is no name (`static_cast<F&>(f)`,
     // `*pf`) meets a pointer to its type as the pointer that it decays to.
     if (at && at->kind == TypeKind::Function && pt && pt->kind == TypeKind::Pointer && pt->pointee == at) at = pt;
+    // A function's name is lowered as its address: `R (&)(A)` binds it, `R (&)(A) noexcept` only one that is `noexcept`
+    // ([dcl.init.ref]/4).
+    if (at && pt && pt->kind == TypeKind::Function) {
+        const TypePtr f = at->kind == TypeKind::Pointer ? at->pointee : at;
+        if (f && f->kind == TypeKind::Function && function_pointers_ordered(f, pt))
+            return f == pt || function_pointer_type_compatible(f, pt) ? 100 : -1;
+    }
     // #1314 — a `nullptr_t` parameter is decided by the SPELLING, ahead
     // of every IR-type comparison, because the carrier it lowers to
     // (`Pointer(Void)`) is also a real `void*`'s type. See
