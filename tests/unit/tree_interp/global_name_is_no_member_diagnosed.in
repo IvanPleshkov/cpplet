@@ -1,0 +1,32 @@
+// #3447 item 2 — `::Shape` names a member of the global namespace. A nested class with this name was taken silently, and
+// `::v` for a variable of another scope was accepted and stopped the program at run time.
+struct Q {
+    struct Shape { int v = 42; static int f() { return 42; } };
+    using I = int;
+    static int s;
+    int a() { return ::Shape::f(); }                          // error
+    int b() { ::Shape x; return x.v; }                        // error
+    int c() { ::I i = 42; return i; }                         // error
+    int d() { return ::s; }                                   // error
+};
+int Q::s = 42;
+namespace N {
+    struct T { int v = 42; };
+    template <class X> struct V { X v; };
+    enum { e = 42 };
+    int v = 42;
+    int h() { return 42; }
+    int a() { ::T t; return t.v; }                            // error
+    int b() { ::V<int> t{42}; return t.v; }                   // error
+    int c() { return ::e; }                                   // error
+    int d() { return ::v; }                                   // error
+    int g() { return ::h(); }                                 // error
+}
+template <class X> struct P {
+    struct Inner { static int f() { return 42; } };
+    int g() { return ::Inner::f(); }                          // error
+};
+int main() {
+    int local = 42;
+    return ::local;                                           // error
+}

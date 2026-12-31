@@ -186,6 +186,7 @@ bool try_resolve_cast_ambig(Node& amb, Scope* current,
     req.tu = amb.tu_index;   // #798: the ambiguity is this TU's text
     if (name_node) apply_global_qualifier(st, *name_node, req);   // #1253
     LookupResult res = lookup(st, req);
+    discard_hidden_tags(res);
 
     if (!res.found_any() || res.is_ambiguous) return true;  // shape matched
 
@@ -2625,6 +2626,33 @@ void report_ambiguous_name(const Node& name, std::string why) {
     if (!g_ambiguous_names->has_error_at(at)) g_ambiguous_names->error(at, std::move(why));
 }
 
+// Is child `at` of `decl` a type and nothing else: `W` in `W w;`, `W f();`, `f(W w)` and `new W`?
+bool names_type_of_a_declaration(const Node& decl, std::size_t at) {
+    if (at != 0) return false;
+    if (decl.kind == NodeKind::NewExpr) return !decl.is_pack;   // (a placement has its arguments in front)
+    const bool of_name = decl.kind == NodeKind::VarDecl || decl.kind == NodeKind::ParamDecl || decl.kind == NodeKind::FuncDef
+        || decl.kind == NodeKind::FuncDecl;
+    return of_name && decl.children.size() > 1 && decl.children[1] && decl.children[1]->kind == NodeKind::NameRef;
+}
+
+// `int W = 2; W w;`: the variable hides the class `W` ([basic.scope.hiding]/2).
+void report_object_as_a_type(const Node& name, const std::vector<const Declaration*>& found) {
+    if (name.is_elaborated_type || name.keyword_id != KeywordId::Invalid || found.empty()) return;
+    const auto is_object = [](const Declaration* d) {
+        return d && (d->kind == DeclKind::Variable || d->kind == DeclKind::Enumerator) && !d->is_dependent && d->ast_node; };
+    // (`W W;`, and `W W, other;`: the type is written once, in front of both.)
+    const auto is_later = [&](const Declaration* d) {
+        const Node& own = d->ast_node->children.size() > 1 && d->ast_node->children[1] ? *d->ast_node->children[1] : *d->ast_node;
+        return own.start_loc.line > name.start_loc.line
+            || (own.start_loc.line == name.start_loc.line && own.start_loc.column >= name.start_loc.column);
+    };
+    if (std::any_of(found.begin(), found.end(), [&](const Declaration* d) { return is_object(d) && is_later(d); })) return;
+    const auto is_type = [](const Declaration* d) { return d && d->kind == DeclKind::Type && !d->is_template; };
+    if (std::none_of(found.begin(), found.end(), is_object)
+        || !std::all_of(found.begin(), found.end(), [&](const Declaration* d) { return is_object(d) || is_type(d); })) return;
+    report_ambiguous_name(name, "'" + std::string(name.text) + "' is no type here: a variable or an enumerator has that name");
+}
+
 // `D::f`, for that `req` finds more than one member: is it one of two bases of `D` ([class.member.lookup]/6)?
 void report_member_of_two_bases(const Node& name, const LookupRequest& req, SymbolTable& st) {
     LookupRequest of = req;
@@ -2902,6 +2930,8 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                 res = lookup_visible_at(st, outer, node.tu_order);
             }
         }
+        if (g_ambiguous_names && !defining && !wrong_scope_for_this_name && !res.is_ambiguous && parent_node
+            && names_type_of_a_declaration(*parent_node, index_in_parent)) report_object_as_a_type(node, res.candidates);
         if (g_ambiguous_names && !defining && !wrong_scope_for_this_name && !res.is_ambiguous)
             report_two_entities(node, res.candidates, parent_kind == NodeKind::QualifiedName, st);
         // `two<char>` with the class template `two` of the base `base<int>`, which has no instance yet: it is named by its
@@ -3286,6 +3316,8 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                 else report_two_entities(*node.children.back(), res.candidates, false, st);
             }
             const Declaration* picked = nullptr;
+            if (!node.children.back()->is_elaborated_type && !node.is_elaborated_type
+                && !is_type_context(parent_kind) && !is_bare_type_slot(parent_kind, index_in_parent)) discard_hidden_tags(res);
             if (res.found_any() && !res.is_ambiguous) {
                 if (res.candidates.size() == 1) {
                     picked = res.candidates.front();

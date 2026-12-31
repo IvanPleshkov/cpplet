@@ -1,0 +1,65 @@
+// `struct S {…}; int S;`: a name that is no elaborated-type-specifier is the variable, wherever it stands
+// ([basic.lookup.general]/4), and `struct S` is the class.
+namespace n {
+struct S { int v; };
+int S = 7;
+}
+
+struct O {
+    struct In { int v; };
+    static const int In = 7;
+    enum K { a, b } K = b;
+    int g() {
+        auto k = K;
+        return k == O::b ? In : 0;
+    }
+};
+
+struct S { int v; };
+int S = 21;
+enum color { red, green } color;
+struct wide { long v, w; };
+char wide = 1;
+struct list { int v; };
+int list[2] = {1, 41};
+struct item { int v; } item{1}, other{41}, *pointer = &item;
+
+template<class T>
+int size_of(T) { return sizeof(T); }
+template<class T>
+auto add(T x) { return x + S; }
+auto twice() { return S * 2; }
+int as_int(enum color c) { return c; }
+
+int local_class() {
+    int W = 1;
+    struct W* p = nullptr;
+    return p ? 0 : W;
+}
+int loops() {
+    int count = 0;
+    for (struct item item{0}, last{3}; item.v < last.v; ++item.v) ++count;
+    for (auto x : list) count += x;
+    return count;
+}
+
+int main() {
+    if (n::S != 7 || O::In != 7 || O{}.g() != 7) return 50;
+    struct n::S far{35};
+    if (far.v + n::S != 42) return 51;
+    auto x = S;
+    int& r = S;
+    const auto& c = S;
+    auto* p = &S;
+    if (x != 21 || r + c - *p != 21 || (S) + 1 != 22 || (S)-(-1) != 22) return 52;
+    if (add(21) != 42 || twice() != 42 || [] { return S * 2; }() != 42) return 53;
+    color = green;
+    auto shade = color;
+    if (shade != green || as_int(color) != 1) return 54;
+    if (size_of(wide) != 1 || sizeof(wide) != 1 || sizeof(struct wide) != 2 * sizeof(long)) return 55;
+    if (local_class() != 1 || loops() != 45) return 56;
+    auto copy = item;
+    if (copy.v + other.v != 42 || pointer->v != 1) return 57;
+    struct S s{S};
+    return s.v * 2;
+}

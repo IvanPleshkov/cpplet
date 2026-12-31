@@ -1,0 +1,19 @@
+// #3498 item 1 — a default argument was read only where a call used it, so an undeclared name in one was accepted, and the
+// program failed at the call or ran on. Every line marked `error` is one.
+int f(int x, int y = missing) { return x + y; }               // error
+int g(int, int b = sizeof(absent)) { return b; }              // error
+int declared_only(int = gone);                                // error
+struct S {
+    S(int a, int b = lost) {}                                 // error
+    int m(int a = nothing) { return a; }                      // error
+    int later(int a = below) { return a; }
+    static const int below = 1;
+};
+template <class T> int t(T x, int y = missed) { return x + y; }   // error
+template <class T> struct U {
+    int m(T a, int b = nowhere, int c = sizeof(T)) { return b; }  // error
+};
+int main() {
+    auto l = [](int a, int b = vanished) { return a + b; };   // error
+    return 42;
+}

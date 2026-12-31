@@ -32,6 +32,7 @@ const Declaration* lookup_name_decl(const Node& name_ref,
     // `lookup`.
     LookupResult res = lookup_declared_before(st, req, name_ref.tu_order);
     if (!res.found_any() || res.is_ambiguous) return nullptr;
+    if (!name_ref.is_elaborated_type) discard_hidden_tags(res);
     if (res.candidates.size() != 1)
         return single_ordinary_function(res.candidates, name_ref, st.target_info());
     return res.candidates.front();

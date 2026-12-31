@@ -118,6 +118,10 @@ LookupResult lookup_visible_at(const SymbolTable& st,
                                const LookupRequest& req,
                                std::uint32_t at_order);
 
+// `struct S {…}; int S;`: a name that is no elaborated-type-specifier is that of the variable or enumerator, and the class
+// or enumeration of its scope is discarded ([basic.lookup.general]/4).
+void discard_hidden_tags(LookupResult& found);
+
 // Is `s` the namespace `std` or a scope in it?
 bool is_of_std(const Scope* s);
 

@@ -1,0 +1,59 @@
+// The forms next to the three tests `undeclared_name_in_a_default_argument_diagnosed`, `global_name_is_no_member_diagnosed`
+// and `reference_capture_of_a_temporary_diagnosed`: every line of this program is valid.
+int v = 42;
+struct T { int v = 42; };
+namespace N {
+    int v = 1;
+    int g() { return ::v; }
+    struct T { int v = 3; };
+    int k() { return ::T{}.v; }
+}
+namespace M { int z = 4; }
+using namespace M;
+inline namespace I { int y = 5; struct P { int v = 6; }; template <class X> struct W { X v; }; }
+namespace { int u = 7; }
+struct Q { static int f() { return 8; } struct R { static int f() { return 9; } }; };
+
+struct D {
+    static const int k = 2;
+    int f(int a = k, int b = later) { return a + b; }
+    static const int later = 40;
+};
+int plain(int x, int y = [] { return 2; }(), int = sizeof(int)) { return x + y; }
+template <class X> int generic(X a, int b = sizeof(X), X c = X()) { return a + b + c; }
+template <class X, int N> struct Box { int m(X a, int b = N, X c = X{}) { return a + b + c; } };
+
+int& ref() { static int s = 42; return s; }
+const int two() { return 2; }
+template <class X> int captures(X x) {
+    auto l = [&r = x, &c = static_cast<const X&>(X(1))] { return r; };
+    x = 42;
+    return l();
+}
+
+int main() {
+    if (N::g() != 42) return 50;
+    if (N::k() != 42) return 51;
+    if (::z != 4) return 52;
+    if (::y != 5 || ::P{}.v != 6 || ::W<int>{7}.v != 7) return 53;
+    if (::u != 7) return 54;
+    if (::Q::f() != 8 || ::Q::R::f() != 9 || ::N::v != 1) return 55;
+    if (D{}.f() != 42) return 56;
+    if (plain(40) != 42) return 57;
+    if (generic(38) != 42) return 58;
+    if (Box<int, 2>{}.m(40) != 42) return 59;
+    int x = 1, a[2] = {1, 41};
+    auto l = [&r = x] { return r; };
+    x = 42;
+    if (l() != 42) return 60;
+    const auto text = [&r = "abc"] { return r[0]; };
+    if (text() != 'a') return 61;
+    auto both = [&r = a[1], &q = a] { return r + q[0]; };
+    if (both() != 42) return 62;
+    auto call = [&r = ref()] { return r; };
+    if (call() != 42) return 63;
+    auto view = [&r = static_cast<const int&>(x)] { return r; };
+    if (view() != 42) return 64;
+    if (captures(1) != 42) return 65;
+    return 42;
+}

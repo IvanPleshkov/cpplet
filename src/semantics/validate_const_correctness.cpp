@@ -684,6 +684,38 @@ struct Checker {
         diag.error(loc_of(*init), why);
     }
 
+    // `[&r = e]` declares `auto& r = e;` ([expr.prim.lambda.capture]/6).
+    void check_reference_captures(const Node& lambda, Scope* s) const {
+        if (scope_inside_template(s) || std::any_of(lambdas_.begin(), lambdas_.end(), [&](const Node* l) { return l != &lambda; }))
+            return;
+        for (const NodePtr& list : lambda.children) {
+            if (!list || list->kind != NodeKind::CaptureList) continue;
+            for (const NodePtr& c : list->children) {
+                const Node* const name = c && c->kind == NodeKind::Capture && c->is_pack ? child_at(*c, 0) : nullptr;
+                const Node* const init = name && name->kind == NodeKind::NameRef ? child_at(*c, 1) : nullptr;
+                NodePtr of = init && init->kind != NodeKind::InitList
+                    ? infer_operand_type(*init, st, s, st.instance_registry()) : nullptr;
+                if (of && of->kind == NodeKind::ReferenceType) {
+                    NodePtr referent = of->children.empty() ? nullptr : std::move(of->children[0]);
+                    of = std::move(referent);
+                }
+                if (!of) continue;
+                Node type;
+                type.kind = NodeKind::ReferenceType;
+                type.punct_id = PunctuatorId::Amp;
+                type.start_loc = c->start_loc;
+                type.children.push_back(std::move(of));
+                Declaration declared;
+                declared.kind = DeclKind::Variable;
+                declared.name = name->text;
+                declared.owning_scope = s;
+                std::string why;
+                if (reference_init_provably_ill_formed(type, *init, declared, st, s, why) && !diag.has_error_at(loc_of(*init)))
+                    diag.error(loc_of(*init), why);
+            }
+        }
+    }
+
     static bool has_keyword(const Node& mods, KeywordId keyword) {
         for (const auto& m : mods.children) {
             if (m && m->kind == NodeKind::TokenKw && m->keyword_id == keyword) return true;
@@ -1081,6 +1113,9 @@ struct Checker {
                     check_deduced_binding(n, s);
                     check_reference_init(n, s);
                 }
+                break;
+            case NodeKind::LambdaExpr:
+                if (deduced_mutations_only) check_reference_captures(n, s);
                 break;
             case NodeKind::CallExpr:
                 if (!deduced_mutations_only) check_const_receiver_call(n, s, in_const_method);

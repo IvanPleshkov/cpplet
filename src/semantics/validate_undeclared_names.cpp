@@ -585,7 +585,9 @@ struct Checker {
             case NodeKind::ClassBody:
             case NodeKind::ClassDecl:
             case NodeKind::FuncDef:
+            case NodeKind::FuncDecl:
             case NodeKind::CtorDef:
+            case NodeKind::CtorDecl:
             case NodeKind::DtorDef:
             case NodeKind::VarDecl:
             case NodeKind::FieldDecl:
@@ -691,6 +693,14 @@ struct Checker {
         }
     }
 
+    // `int f(int x, int y = missing);`: no call has to use the default argument.
+    void default_arguments(Node& fn, Scope* s) {
+        for (auto& list : fn.children)
+            if (list && list->kind == NodeKind::ParamList)
+                for (auto& p : list->children)
+                    if (p && p->kind == NodeKind::ParamDecl && p->children.size() > 2) expr(p->children[2].get(), s);
+    }
+
     // The base-specifiers of a class definition (`struct D : Nope {}`
     // with `Nope` declared nowhere), looked up from the scope that
     // encloses the class — a base is never a member of the class being
@@ -768,11 +778,17 @@ struct Checker {
             // Children = (ReturnType, Name, ParamList[, Block|TryStmt]).
             case NodeKind::FuncDef:
                 signature_types(n, s);
+                default_arguments(n, inner);
                 any(child(n, 3), inner);
+                return;
+            case NodeKind::FuncDecl:
+            case NodeKind::CtorDecl:
+                default_arguments(n, inner);
                 return;
             // Children = (NameRef, ParamList, [MemInitList], Block).
             case NodeKind::CtorDef:
             case NodeKind::DtorDef:
+                default_arguments(n, inner);
                 for (auto& c : n.children) {
                     if (c && (c->kind == NodeKind::Block
                               || c->kind == NodeKind::TryStmt)) {
@@ -854,7 +870,7 @@ private:
             case NodeKind::TemplateArgList: case NodeKind::PointerType: case NodeKind::ReferenceType:
             case NodeKind::QualifiedType: case NodeKind::RequiresClause:
                 return true;
-            case NodeKind::VarDecl: case NodeKind::FieldDecl: case NodeKind::ParamDecl:
+            case NodeKind::VarDecl: case NodeKind::FieldDecl: case NodeKind::ParamDecl: return i != 1;
             case NodeKind::MemberAccess: case NodeKind::QualifiedName:
             case NodeKind::FuncDecl: case NodeKind::FuncDef: case NodeKind::NamedCast: case NodeKind::NewExpr:
                 return i == 0;
@@ -913,6 +929,26 @@ private:
     }
 };
 
+// `::Shape` names a member of the global namespace, in a template too, and no nested class with this name.
+void check_global_names(const Node& n, SymbolTable& st, Diagnostics& diag) {
+    const Node* const name = !n.is_global_qualified ? nullptr
+        : n.kind == NodeKind::QualifiedName && !n.children.empty() ? n.children[0].get() : &n;
+    const Node* const head = name && name->kind == NodeKind::TemplateId && !name->children.empty() ? name->children[0].get() : name;
+    if (head && head->kind == NodeKind::NameRef && !head->text.empty() && !(head->text.size() > 1 && head->text[0] == '_' && head->text[1] == '_')) {
+        LookupRequest req;
+        req.path = {head->text};
+        req.from_scope = &st.root();
+        req.global_qualified = true;
+        req.tu = n.tu_index;
+        const LookupResult found = lookup(st, req);
+        const DiagnosticLocation at = Checker::loc_of(*head);
+        if (!found.found_any() && !found.is_ambiguous && !diag.has_error_at(at))
+            diag.error(at, "no member named '" + std::string(head->text) + "' in the global namespace");
+    }
+    for (const NodePtr& c : n.children)
+        if (c) check_global_names(*c, st, diag);
+}
+
 }  // namespace
 
 void validate_undeclared_names(SymbolTable& st, Diagnostics& diag,
@@ -924,6 +960,7 @@ void validate_undeclared_names(SymbolTable& st, Diagnostics& diag,
     Scope* s = ck.scope_in(root, &st.root());
     ck.decl_children(root, s, /*in_class=*/false);
     TemplateNames{ck, root, {}}.walk(root, /*in_template=*/false);
+    check_global_names(root, st, diag);
 }
 
 namespace {

@@ -3177,6 +3177,19 @@ bool LookupResult::is_value_only() const {
     return true;
 }
 
+void discard_hidden_tags(LookupResult& found) {
+    auto& all = found.candidates;
+    if (all.size() < 2 || found.is_ambiguous) return;
+    const auto is_object = [](const Declaration* d) { return d && (d->kind == DeclKind::Variable || d->kind == DeclKind::Enumerator); };
+    const std::vector<const Declaration*> before(all.begin(), all.end());
+    all.erase(std::remove_if(all.begin(), all.end(), [&](const Declaration* d) {
+        return d && d->kind == DeclKind::Type && !d->is_template && d->ast_node
+            && (d->ast_node->kind == NodeKind::ClassDecl || d->ast_node->kind == NodeKind::EnumDecl)
+            && std::any_of(before.begin(), before.end(), [&](const Declaration* o) {
+                   return is_object(o) && o->owning_scope == d->owning_scope; });
+    }), all.end());
+}
+
 bool LookupResult::is_function_only() const {
     if (candidates.empty()) return false;
     for (const Declaration* d : candidates) {

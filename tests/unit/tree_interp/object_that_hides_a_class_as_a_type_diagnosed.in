@@ -1,0 +1,21 @@
+// The name of a variable or an enumerator that hides a class is no type ([basic.scope.hiding]/2): only `struct W` is.
+struct W { int v; };
+struct V { int v; };
+enum E { a };
+int V = 1;
+int E = 2;
+
+V v;                  // error
+E e;                  // error
+V make();             // error
+int take(V x);        // error
+struct V fine{1};
+
+int main() {
+    int W = 2;
+    W w{7};           // error
+    auto* n = new W{7};  // error
+    struct W good{W};
+    delete n;
+    return good.v + fine.v;
+}

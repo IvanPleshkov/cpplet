@@ -1,0 +1,5 @@
+<unknown>:7:20: error: cannot bind non-const lvalue reference 'int&' to an rvalue of type 'int'
+<unknown>:8:20: error: cannot bind non-const lvalue reference 'int&' to an rvalue of type 'int'
+<unknown>:9:20: error: cannot bind non-const lvalue reference 'S&' to an rvalue of type 'S'
+<unknown>:10:20: error: cannot bind non-const lvalue reference 'int&' to an rvalue of type 'int'
+<unknown>:11:20: error: cannot bind non-const lvalue reference 'int&' to an rvalue of type 'int'

@@ -1,0 +1,13 @@
+// #3105 part 1 — `[&r = e]` declares `auto& r = e;`: no reference to a non-const type is bound to a temporary. The
+// capture was accepted, and the reference was to an object that is gone.
+int f() { return 2; }
+struct S { int v = 42; };
+int main() {
+    int x = 1;
+    auto a = [&r = x + 1] { return r; };                      // error
+    auto b = [&r = f()] { return r; };                        // error
+    auto c = [&r = S{}] { return r.v; };                      // error
+    auto d = [&r = 42] { return r; };                         // error
+    auto e = [&r = static_cast<int&&>(x)] { return r; };      // error
+    return 42;
+}

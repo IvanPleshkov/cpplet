@@ -1,0 +1,11 @@
+<unknown>:7:24: error: no member named 'Shape' in the global namespace
+<unknown>:8:17: error: no member named 'Shape' in the global namespace
+<unknown>:9:17: error: no member named 'I' in the global namespace
+<unknown>:10:24: error: no member named 's' in the global namespace
+<unknown>:19:17: error: no member named 'T' in the global namespace
+<unknown>:20:17: error: no member named 'V' in the global namespace
+<unknown>:21:24: error: no member named 'e' in the global namespace
+<unknown>:22:24: error: no member named 'v' in the global namespace
+<unknown>:23:24: error: no member named 'h' in the global namespace
+<unknown>:27:24: error: no member named 'Inner' in the global namespace
+<unknown>:31:14: error: no member named 'local' in the global namespace

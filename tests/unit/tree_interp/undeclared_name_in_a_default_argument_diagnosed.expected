@@ -1,0 +1,8 @@
+<unknown>:17:32: error: use of undeclared identifier 'vanished'
+<unknown>:3:22: error: use of undeclared identifier 'missing'
+<unknown>:4:27: error: use of undeclared identifier 'absent'
+<unknown>:5:25: error: use of undeclared identifier 'gone'
+<unknown>:7:22: error: use of undeclared identifier 'lost'
+<unknown>:8:19: error: use of undeclared identifier 'nothing'
+<unknown>:12:39: error: use of undeclared identifier 'missed'
+<unknown>:14:24: error: use of undeclared identifier 'nowhere'

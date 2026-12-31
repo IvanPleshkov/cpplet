@@ -1,0 +1,6 @@
+<unknown>:8:1: error: 'V' is no type here: a variable or an enumerator has that name
+<unknown>:9:1: error: 'E' is no type here: a variable or an enumerator has that name
+<unknown>:10:1: error: 'V' is no type here: a variable or an enumerator has that name
+<unknown>:11:10: error: 'V' is no type here: a variable or an enumerator has that name
+<unknown>:16:5: error: 'W' is no type here: a variable or an enumerator has that name
+<unknown>:17:19: error: 'W' is no type here: a variable or an enumerator has that name
