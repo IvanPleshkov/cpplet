@@ -1,0 +1,38 @@
+// #2300 T1 target corpus — the size/pointer-width typedefs of <stdatomic.h>
+// are as wide as the type they hold (#2295): `atomic_size_t` is 4 bytes on
+// i386. Run by cpplet and, through tools/target-oracle.sh, by clang++ and
+// g++ with the real libstdc++ on x86_64; std/stdatomic.h is std/atomic under
+// the names of C, which neither of them can read (std/type_traits is written
+// over the intrinsics of cpplet). Returns 42 when every check held.
+#include <cstddef>
+#include <cstdint>
+#include <stdatomic.h>
+
+#if defined(__i386__)
+#define T_PTR 4
+#elif defined(__x86_64__) || defined(__aarch64__)
+#define T_PTR 8
+#else
+#error "target corpus: unknown triple"
+#endif
+
+// <stdatomic.h>: each atomic is as wide as the type it holds (#2295).
+static_assert(sizeof(atomic_size_t) == sizeof(std::size_t) && sizeof(atomic_size_t) == T_PTR,
+              "atomic_size_t");
+static_assert(sizeof(atomic_ptrdiff_t) == T_PTR, "atomic_ptrdiff_t");
+static_assert(sizeof(atomic_intptr_t) == T_PTR, "atomic_intptr_t");
+static_assert(sizeof(atomic_uintptr_t) == T_PTR, "atomic_uintptr_t");
+static_assert(sizeof(atomic_intmax_t) == 8 && sizeof(atomic_uintmax_t) == 8, "atomic_intmax_t");
+static_assert(ATOMIC_INT_LOCK_FREE == 2 && ATOMIC_LLONG_LOCK_FREE == 2
+                  && ATOMIC_POINTER_LOCK_FREE == 2, "lock-free atomics");
+
+int main() {
+    // Every bit of a `size_t` survives in the atomic, by the operators and by the functions of C.
+    atomic_size_t s = static_cast<std::size_t>(-1);
+    if (s != static_cast<std::size_t>(-1)) return 50;
+    atomic_store(&s, static_cast<std::size_t>(-2));
+    if (atomic_load(&s) != static_cast<std::size_t>(-2)) return 51;
+    atomic_uintmax_t big(0x100000000ull);
+    if (atomic_fetch_add(&big, 1) != 0x100000000ull || atomic_load(&big) >> 32 != 1) return 52;
+    return 42;
+}

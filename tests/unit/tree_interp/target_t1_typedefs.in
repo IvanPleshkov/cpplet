@@ -1,14 +1,12 @@
-// #2300 T1 target corpus — the std typedefs of <cstddef> / <cstdint> /
-// <stdatomic.h> name the C library's types for the triple (glibc): on
-// x86_64 `int64_t`, `intptr_t`, `intmax_t` and the fast types are `long`
-// (#2296), and the size/pointer-width atomic typedefs are as wide as
-// `size_t` (#2295). Run by cpplet on x86_64 and, through
+// #2300 T1 target corpus — the std typedefs of <cstddef> / <cstdint> name
+// the C library's types for the triple (glibc): on x86_64 `int64_t`,
+// `intptr_t`, `intmax_t` and the fast types are `long` (#2296); those of
+// <stdatomic.h> are target_t1_atomic_typedefs. Run by cpplet on x86_64 and, through
 // tools/target-oracle.sh, by clang++ and g++ for both triples with
 // cpplet's own std/ (-nostdinc++ -I std) and, on x86_64, with the real
 // libstdc++/glibc. Returns 42 when every check held.
 #include <cstddef>
 #include <cstdint>
-#include <stdatomic.h>
 
 template <class A, class B> struct same { static constexpr bool value = false; };
 template <class A> struct same<A, A> { static constexpr bool value = true; };
@@ -72,16 +70,6 @@ static_assert(same<std::intmax_t, T_W>::value && same<std::uintmax_t, unsigned T
 static_assert(same<std::intptr_t, T_P>::value && same<std::uintptr_t, unsigned T_P>::value, "ptr");
 static_assert(same<std::intptr_t, std::ptrdiff_t>::value, "intptr_t is ptrdiff_t (#2296)");
 
-// <stdatomic.h>: each atomic is as wide as the type it holds (#2295).
-static_assert(sizeof(atomic_size_t) == sizeof(std::size_t) && sizeof(atomic_size_t) == T_PTR,
-              "atomic_size_t");
-static_assert(sizeof(atomic_ptrdiff_t) == T_PTR, "atomic_ptrdiff_t");
-static_assert(sizeof(atomic_intptr_t) == T_PTR, "atomic_intptr_t");
-static_assert(sizeof(atomic_uintptr_t) == T_PTR, "atomic_uintptr_t");
-static_assert(sizeof(atomic_intmax_t) == 8 && sizeof(atomic_uintmax_t) == 8, "atomic_intmax_t");
-static_assert(ATOMIC_INT_LOCK_FREE == 2 && ATOMIC_LLONG_LOCK_FREE == 2
-                  && ATOMIC_POINTER_LOCK_FREE == 2, "lock-free atomics");
-
 int pick(long) { return 1; }
 int pick(long long) { return 2; }
 int pick(int) { return 3; }
@@ -92,10 +80,8 @@ int main() {
     if (pick(w) != (same<T_W, long>::value ? 1 : 2)) return 50;
     std::intptr_t p = 0;
     if (pick(p) != (same<T_P, long>::value ? 1 : 3)) return 51;
-    // A value past 2^32 survives in the pointer-width atomic types.
-    atomic_size_t s = static_cast<std::size_t>(-1);
-    if (s != static_cast<std::size_t>(-1)) return 52;
+    // A value past 2^32 survives.
     std::uint64_t big = 0x100000000ull;
-    if (big >> 32 != 1) return 53;
+    if (big >> 32 != 1) return 52;
     return 42;
 }

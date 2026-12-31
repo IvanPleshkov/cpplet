@@ -1,6 +1,6 @@
 # cpplet — agent guide
 
-Self-hosting C++ compiler (~395K lines of C++17 in src/, own std/ headers).
+Self-hosting C++ compiler (~414K lines of C++17 in src/, own std/ headers).
 Reality check: programs run in a CPS **interpreter** (`--execute`). A second
 backend generates **C** (#303, docs/design/codegen.md;
 `--execute --backend=c`), with real OS threads. WASM codegen does not
@@ -47,7 +47,7 @@ tests/run-one.sh <name>  # ONE test by name/path; --bless regenerates golden;
                          # driver surface linking bypasses is pinned by
                          # the `driver/` kind, which spawns the real
                          # binary.
-tests/run-unit.sh        # ~7400 unit tests (minutes)
+tests/run-unit.sh        # ~8200 unit tests (minutes)
 tests/run-harness-selftest.sh   # seconds; asserts BOTH runners' OWN
                          # verdict accounting (#293/#907) by pointing
                          # them at tests/harness-fixtures/ — a
@@ -61,7 +61,7 @@ tests/run-harness-selftest.sh   # seconds; asserts BOTH runners' OWN
                          # to cpplet: a "don't run the program" flag in
                          # the compiler is the exact failure this whole
                          # mechanism exists to catch.
-tests/run-std.sh         # ~1500 std tests    (hours of one core! avoid full runs;
+tests/run-std.sh         # ~1800 std tests    (hours of one core! avoid full runs;
                          # takes NO directory/filter argument — a stray arg is
                          # silently ignored and the FULL suite runs)
 ```
@@ -637,16 +637,17 @@ inventories live under docs/design/consolidation/.
 model, file layout, rule registration/priority, every trace knob, how to
 add a rule; docs/maps/parser.md stays the deep reference.
 Files >2000 lines — never read whole, use Grep/offsets, or send a subagent.
-Over 5000: cps_interp.cpp 11768 · lower_collect.cpp 11517 ·
-lower_class_init.cpp 11463 · fold_constants.cpp 10874 ·
-fold_variable_templates.cpp 10409 · lower_internal.h 9446 · lower_call.cpp
-8932 · lower_stmt.cpp 8603 · lower_coroutines.cpp 8346 · scope_builder.cpp
-8374 · intrinsics.cpp 8256 · constraint.cpp 6650 ·
-named_character_table_data.cpp 6302 · lower_expr.cpp 6253 ·
-lower_operators.cpp 5712 · specialize.cpp 5541 · deduce_expressions.cpp
-5488 · callable_select.cpp 5420 · lower_byval.cpp 5350. Another 34 have 2000
-to 5000 lines, among them 11 of the overload resolver, 2 of type inference
-and deduction and 4 of the instantiation engine (tables in
+Over 5000: fold_constants.cpp 13171 · lower_collect.cpp 11896 ·
+cps_interp.cpp 11864 · lower_class_init.cpp 11542 ·
+fold_variable_templates.cpp 11046 · lower_internal.h 9573 · lower_call.cpp
+9033 · lower_stmt.cpp 8622 · intrinsics.cpp 8443 · scope_builder.cpp 8392 ·
+lower_coroutines.cpp 8391 · constraint.cpp 7054 · lower_expr.cpp 6311 ·
+named_character_table_data.cpp 6302 · lower_operators.cpp 5915 ·
+specialize.cpp 5617 · deduce_expressions.cpp 5558 · lower_byval.cpp 5408 ·
+callable_select.cpp 5406 · overload_selection.cpp 5109 ·
+overload_constructors.cpp 5018. Another 33 have 2000 to 5000 lines, among
+them 9 of the overload resolver, 2 of type inference and deduction and 4 of
+the instantiation engine (tables in
 docs/maps/resolve.md).
 Module header docs (.h) are frequently **stale or wrong** (overload.h,
 constraint.h, apply_ctad.h, lower_coroutines.h) — trust code and
