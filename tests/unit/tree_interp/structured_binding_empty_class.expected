@@ -1,0 +1,1 @@
+<unknown>:25:5: error: cannot decompose class type 'Empty': it has 0 elements, and 2 names are given ([dcl.struct.bind])

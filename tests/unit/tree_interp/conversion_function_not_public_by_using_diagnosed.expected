@@ -1,0 +1,5 @@
+<unknown>:19:14: error: selected implicit conversion is inaccessible
+<unknown>:16:5: error: the conversion function 'A::operator int' is inaccessible here
+<unknown>:17:5: error: the conversion function 'A::operator int' is inaccessible here
+<unknown>:18:5: error: the conversion function 'B::operator long int*' is inaccessible here
+<unknown>:20:5: error: the conversion function 'D::operator int' is inaccessible here

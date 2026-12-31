@@ -1014,4 +1014,7 @@ bool spell_template_id(const Node& head_leaf, const Node* arg_list,
                        SpellRef spell_head, SpellRef spell_arg,
                        std::string& out, const target::TargetInfo& ti);
 
+// The name of an operator function: `operator+`, `operator const char*`, `operator""_kg`.
+std::string operator_function_name(const Node& name);
+
 }  // namespace canonical

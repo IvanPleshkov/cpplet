@@ -4,6 +4,7 @@
 #include "lexer/token.h"
 #include "parser/ast.h"
 #include "semantics/ast_helpers.h"
+#include "semantics/canonical_name.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
 #include "semantics/lookup.h"
@@ -69,7 +70,7 @@ Declaration::Access using_declaration_access(const Node& cls,
         }
         const Node* leaf = q->children.back().get();
         if (!leaf || (leaf->kind == NodeKind::OperatorName
-            ? simple_operator_name_text(*leaf) : leaf->text) != name) continue;
+            ? canonical::operator_function_name(*leaf) : std::string(leaf->text)) != name) continue;
         if (found != Declaration::Access::Unspecified && found != current) {
             return Declaration::Access::Unspecified;
         }
@@ -1195,6 +1196,30 @@ static std::pair<const Declaration*, Declaration::Access> named_by_using(const D
     return out;
 }
 
+bool imports_an_unread_conversion_function(const Declaration& cls, int depth) {
+    if (!cls.ast_node || depth > 16) return true;
+    const Scope* scope = cls.introduced_scope;
+    if (scope && scope->kind == ScopeKind::TemplateParams)
+        for (const Scope* const inner : scope->children)
+            if (inner && inner->kind == ScopeKind::Class) { scope = inner; break; }
+    for (const NodePtr& c : cls.ast_node->children) {
+        if (!c || c->kind != NodeKind::ClassBody) continue;
+        for (const NodePtr& m : c->children) {
+            const Node* const name = m && m->kind == NodeKind::UsingDecl ? child_at(*m, 0) : nullptr;
+            const Node* const leaf = name && !name->children.empty() ? name->children.back().get() : nullptr;
+            if (leaf && leaf->kind == NodeKind::OperatorName && !leaf->children.empty()
+                && !(scope && scope->by_name.count(canonical::operator_function_name(*leaf)))) return true;
+        }
+    }
+    return std::any_of(cls.bases.begin(), cls.bases.end(),
+                       [&](const Declaration* b) { return !b || imports_an_unread_conversion_function(*b, depth + 1); });
+}
+
+bool using_declaration_makes_public(const Declaration& cls, const Declaration& member) {
+    return member.owning_scope && named_by_using(cls, member.owning_scope->owning_decl, member.name).second
+        == Declaration::Access::Public;
+}
+
 bool member_provably_inaccessible(const Declaration& naming, const Declaration& holder,
                                   const Declaration& member, const Scope* from,
                                   bool through_object) {
@@ -1264,7 +1289,8 @@ bool destructor_provably_inaccessible(const Declaration& cls, KeywordId access, 
         && ctor_context_unprivileged(&cls, from);
 }
 
-bool selected_conversion_provably_inaccessible(const Declaration& member, const Scope* from) {
+bool selected_conversion_provably_inaccessible(const Declaration& member, const Scope* from, const Declaration* object) {
+    if (object && using_declaration_makes_public(*object, member)) return false;
     const Scope* owner = member.owning_scope;
     while (owner && owner->kind == ScopeKind::TemplateParams) owner = owner->parent;
     if (!owner || owner->kind != ScopeKind::Class) return false;

@@ -1,0 +1,44 @@
+// #2735 [over.match.general]/3: a conversion function that nothing but the initialisation or the operator names is
+// subject to access checking too; the private function was called from anywhere.
+struct M { int v; };
+struct C {
+    int v;
+    C(int x) : v(x) {}
+};
+class S {
+    operator int() const { return 1; }
+    operator M() const { return M{1}; }
+protected:
+    operator C() const { return C(2); }
+};
+class B {
+    operator bool() const { return true; }
+};
+struct Open {
+    operator int() const { return 3; }
+};
+struct Shut : private Open {};
+struct D : S {
+    static int from_base(const S& s) { return C(s).v; }   // an object of S, not of D
+};
+M give() { S s; return s; }
+template <class T> int plus(const T& t) { return t + 1; }
+int global = S();
+int main() {
+    S s;
+    M m = s;
+    M m2(s);
+    C c = s;
+    C c2(s);
+    int sum = s + 39;
+    int a[3]{};
+    sum += s;
+    sum += a[s];
+    sum += s == 1;
+    sum += true ? s : 2;
+    switch (s) { case 1: ++sum; }
+    if (B()) ++sum;
+    if (!B()) ++sum;
+    sum += Shut() + 1;
+    return sum + m.v + m2.v + c.v + c2.v + give().v + plus(s) + D::from_base(s);
+}

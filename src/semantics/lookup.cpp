@@ -3093,6 +3093,14 @@ StructuredBindingMemberClass structured_binding_member_class(
     return r;
 }
 
+int decomposed_member_count(const Declaration* e) {
+    const StructuredBindingMemberClass holder = structured_binding_member_class(e);
+    if (holder.verdict != StructuredBindingMemberClass::Found || !holder.cls || !holder.cls->ast_node) return -1;
+    int count = 0;
+    while (ast_helpers::field_decl_node_at(*holder.cls->ast_node, static_cast<std::size_t>(count))) ++count;
+    return count;
+}
+
 void class_template_base_instance_scopes(const Declaration* derived,
                                          const Declaration* base,
                                          std::vector<Scope*>& out) {

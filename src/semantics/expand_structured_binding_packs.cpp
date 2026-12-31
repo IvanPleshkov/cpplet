@@ -75,8 +75,8 @@ int infer_source_arity(const Node& src_type, SymbolTable& st,
         }
         return -1;
     }
-    // Class aggregate source: count public data members on the
-    // resolved class declaration. Skips through any wrapping cv /
+    // Class source: the members of the class, or of the base that has
+    // them all. Skips through any wrapping cv /
     // ref qualifiers off the inferred type (those don't change the
     // field count).
     if (src_type.kind == NodeKind::NameRef
@@ -102,22 +102,7 @@ int infer_source_arity(const Node& src_type, SymbolTable& st,
             if (cres.found_any() && !cres.is_ambiguous) {
                 for (const Declaration* d : cres.candidates) {
                     if (d->kind != DeclKind::Type) continue;
-                    if (!d->ast_node) continue;
-                    if (d->ast_node->kind != NodeKind::ClassDecl) continue;
-                    const Node* body = nullptr;
-                    for (const auto& c : d->ast_node->children) {
-                        if (c && c->kind == NodeKind::ClassBody) {
-                            body = c.get();
-                            break;
-                        }
-                    }
-                    if (!body) continue;
-                    int count = 0;
-                    for (const auto& c : body->children) {
-                        // #785 — wrapped `mutable` / `alignas` members count.
-                        if (ast_helpers::nonstatic_data_member(c.get())) ++count;
-                    }
-                    return count;
+                    if (const int count = decomposed_member_count(d); count >= 0) return count;
                 }
             }
         }

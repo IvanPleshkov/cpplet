@@ -202,25 +202,6 @@ int tfor_infer_arity(const Node& src_type, SymbolTable& st,
         }
         return -1;
     }
-    // Class aggregate: count own data-member-shaped children.
-    auto count_class_fields = [](const Declaration& d) -> int {
-        if (!d.ast_node || d.ast_node->kind != NodeKind::ClassDecl) {
-            return -1;
-        }
-        const Node* body = nullptr;
-        for (const auto& c : d.ast_node->children) {
-            if (c && c->kind == NodeKind::ClassBody) {
-                body = c.get();
-                break;
-            }
-        }
-        if (!body) return -1;
-        int count = 0;
-        for (const auto& c : body->children) {
-            if (ast_helpers::nonstatic_data_member(c.get())) ++count;  // #785
-        }
-        return count;
-    };
     if (src_type.kind == NodeKind::NameRef
         || src_type.kind == NodeKind::QualifiedName) {
         std::vector<std::string_view> path;
@@ -244,7 +225,7 @@ int tfor_infer_arity(const Node& src_type, SymbolTable& st,
             if (cres.found_any() && !cres.is_ambiguous) {
                 for (const Declaration* d : cres.candidates) {
                     if (d->kind != DeclKind::Type) continue;
-                    int n = count_class_fields(*d);
+                    int n = decomposed_member_count(d);
                     if (n >= 0) return n;
                 }
             }

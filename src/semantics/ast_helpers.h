@@ -349,6 +349,12 @@ inline bool is_unnamed_bit_field(const Node& m) {
     return m.kind == NodeKind::BitFieldDecl && m.children.size() == 2;
 }
 
+// A member that a structured binding names; an unnamed bit-field is none.
+inline const Node* decomposed_member(const Node* member) {
+    const Node* const m = nonstatic_data_member(member);
+    return m && !is_unnamed_bit_field(*m) ? m : nullptr;
+}
+
 // A member declared under one of these names is static with or without the
 // keyword ([class.free]/1).
 inline bool names_allocation_function(const Node* name) {
@@ -374,7 +380,7 @@ inline const Node* field_decl_type_at(const Node& class_decl_ast,
     if (!body) return nullptr;
     std::size_t cur = 0;
     for (const auto& m : body->children) {
-        const Node* c = nonstatic_data_member(m.get());
+        const Node* c = decomposed_member(m.get());
         if (!c) continue;
         if (c->children.empty()) continue;
         if (cur == index) return c->children[0].get();
@@ -397,7 +403,7 @@ inline const Node* field_decl_node_at(const Node& class_decl_ast,
     if (!body) return nullptr;
     std::size_t cur = 0;
     for (const auto& m : body->children) {
-        const Node* c = nonstatic_data_member(m.get());
+        const Node* c = decomposed_member(m.get());
         if (!c) continue;
         if (c->children.empty()) continue;
         if (cur == index) return c;

@@ -4056,6 +4056,8 @@ private:
     void report_deleted_call_pick(const Node& site, const Function& fn);
     // `x @ y` calls a member `operator@` that is private where the expression stands.
     void report_inaccessible_operator(const Node& op, const Function& target);
+    void report_inaccessible_conversion(const Function& fn, const Class* cls, const Node& at);
+    const Scope* initializer_access_scope();
     // An object of `from` initializes or binds as one of its base class `to`, which is private there or no single one.
     // `object`: an object of `to` is made, which another constructor than the copying one may do.
     void report_invalid_base_conversion(const Node& site, const Class& from, const Class& to, bool object = false);
@@ -4253,6 +4255,8 @@ private:
     //      level `auto` vs `auto&` distinction is captured by what
     //      `__sb` holds (copy vs reference).
     IrNodePtr lower_structured_binding_decl(const Node& n);
+    std::string decomposition_fault(const Node& bracket, TypePtr type, const Class* cls, const Class* holder,
+                                    const std::vector<std::size_t>& slots);
 
     // True iff `type_spec` has a `ReferenceType` wrapper anywhere
     // along the chain (`auto&`, `auto&&`, `const auto&`).
@@ -7608,6 +7612,7 @@ private:
     // class `cls`, the shape `lower_method_call` builds.
     IrNodePtr make_conversion_call(Function* fn, Class* cls,
                                    IrNodePtr this_addr, const Node& src) {
+        report_inaccessible_conversion(*fn, cls, src);
         const IrKind k = fn->is_virtual ? IrKind::VirtualCall : IrKind::Call;
         auto call = make_node(k, src);
         call->callee = fn;

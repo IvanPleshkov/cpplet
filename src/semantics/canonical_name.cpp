@@ -155,8 +155,7 @@ static bool is_overloaded_outside_definition(const Scope& fs, std::string_view n
     return declared != fs.parent->by_name.end() && declared->second.size() > 1;
 }
 
-// The name of an operator function: `operator+`, `operator const char*`, `operator""_kg`.
-static std::string operator_function_name(const Node& name) {
+std::string operator_function_name(const Node& name) {
     if (const Node* const to = conv_target_of_operator_name(name)) {
         std::string out = "operator ";
         return spell_conversion_target(*to, out) ? out : std::string();

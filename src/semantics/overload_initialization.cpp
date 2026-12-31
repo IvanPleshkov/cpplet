@@ -3591,6 +3591,6 @@ const char* implicit_conversion_access_error(const Node& argument, const Node& t
     if (!selected && !refused && !from && to && converting_constructors_tie(*to, argument, source, st, scope))
         return "implicit conversion is ambiguous";
     if (!selected) selected = refused;
-    return selected && selected_conversion_provably_inaccessible(*selected, scope)
+    return selected && selected_conversion_provably_inaccessible(*selected, scope, from)
         ? "selected implicit conversion is inaccessible" : nullptr;
 }

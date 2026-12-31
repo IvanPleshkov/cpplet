@@ -1,0 +1,17 @@
+<unknown>:22:47: error: the conversion function 'S::operator C' is inaccessible here
+<unknown>:24:24: error: the conversion function 'S::operator M' is inaccessible here
+<unknown>:29:5: error: the conversion function 'S::operator M' is inaccessible here
+<unknown>:30:5: error: the conversion function 'S::operator M' is inaccessible here
+<unknown>:31:5: error: the conversion function 'S::operator C' is inaccessible here
+<unknown>:32:5: error: the conversion function 'S::operator C' is inaccessible here
+<unknown>:26:1: error: the conversion function 'S::operator int' is inaccessible here
+<unknown>:25:50: error: the conversion function 'S::operator int' is inaccessible here
+<unknown>:33:15: error: the conversion function 'S::operator int' is inaccessible here
+<unknown>:35:12: error: the conversion function 'S::operator int' is inaccessible here
+<unknown>:36:12: error: the conversion function 'S::operator int' is inaccessible here
+<unknown>:37:12: error: the conversion function 'S::operator int' is inaccessible here
+<unknown>:38:19: error: the conversion function 'S::operator int' is inaccessible here
+<unknown>:39:13: error: the conversion function 'S::operator int' is inaccessible here
+<unknown>:40:9: error: the conversion function 'B::operator bool' is inaccessible here
+<unknown>:41:10: error: the conversion function 'B::operator bool' is inaccessible here
+<unknown>:42:12: error: the conversion function 'Shut::operator int' is inaccessible here

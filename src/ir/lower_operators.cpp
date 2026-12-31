@@ -345,6 +345,42 @@ void Lowerer::report_inaccessible_operator(const Node& op, const Function& targe
     report_lowering_error(diag_loc(op), "call to inaccessible member '" + std::string(member->name) + "'");
 }
 
+// [over.match.general]/3: `M m = s;`, `s + 39` through a private `operator M()` of `S` (#2735).
+void Lowerer::report_inaccessible_conversion(const Function& fn, const Class* cls, const Node& at) {
+    if (constexpr_if_depth_ != 0 || !fn.ast_back || !cls || !cls->ast_back || deleted_call_reported_.count(NodeKey{&at}))
+        return;
+    const Scope* const from = initializer_access_scope();
+    const Scope* const body = st_.scope_for(cls->ast_back);
+    const Declaration* const naming = body ? body->owning_decl : nullptr;
+    const Scope* const owner = fn.owning_class && fn.owning_class->ast_back ? st_.scope_for(fn.owning_class->ast_back)
+                                                                            : nullptr;
+    if (!from || !naming || !owner || imports_an_unread_conversion_function(*naming)) return;
+    const Declaration* member = instance_decl_of(*fn.ast_back);
+    for (const auto& [name, declared] : owner->by_name) {
+        if (member || name.substr(0, 9) != "operator ") continue;
+        for (const Declaration* const d : declared) if (d && d->ast_node == fn.ast_back) member = d;
+    }
+    if (!member || using_declaration_makes_public(*naming, *member)
+        || (!member_provably_inaccessible(*naming, *naming, *member, from, /*through_object=*/true)
+                    && !(owner != body && base_access_provably_invalid(naming, owner->owning_decl, from)))) return;
+    deleted_call_reported_.insert(NodeKey{&at});
+    std::string text = "the conversion function '" + std::string(cls->name) + "::" + std::string(fn.name) + "' is inaccessible here";
+    TypePtr made = fn.return_type;
+    if (made && made->kind == TypeKind::Reference) made = made->pointee;
+    if ((made && made->kind == TypeKind::Struct) || lowering_template_instance_body() || origin_unproven(current_fn_))
+        return report_lowering_error(diag_loc(at), std::move(text));
+    // `long n = s;` is judged by `validate_scalar_conversions`, which looks where nothing was refused before.
+    Module::UntypedSite site;
+    const DiagnosticLocation loc = diag_loc(at);
+    site.line = loc.line;
+    site.column = loc.column;
+    site.tu_index = loc.tu_index;
+    site.fn = unit_override_.is_none() ? current_fn_ : nullptr;
+    site.unless_reported = true;
+    site.text = std::move(text);
+    module_->deferred_error_sites.push_back(std::move(site));
+}
+
 // Build a `Call` to `target` for the operator-overload form of a
 // BinaryOp. Member operators consume LHS as `this` and RHS as the
 // single parameter; free operators take both sides as call args.

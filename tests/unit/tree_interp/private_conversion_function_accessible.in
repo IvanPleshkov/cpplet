@@ -1,0 +1,84 @@
+// The valid neighbours of private_conversion_function_diagnosed (#2735): members, friends, nested classes, lambdas,
+// default arguments, initializers of members and a public function that a using-declaration or a base gives.
+struct M { int v; };
+struct C {
+    int v;
+    C(int x) : v(x) {}
+};
+class S {
+    int k = 3;
+    operator int() const { return k; }
+    operator M() const { return M{k}; }
+    template <class T> friend int friend_template(const T&);
+    friend int friend_function(const S&);
+    friend class Friend;
+
+protected:
+    operator C() const { return C(k + 1); }
+
+public:
+    S() {}
+    int plus() const { return *this + 1; }
+    M copy() const { M m = *this; return m; }
+    M direct() const { M m(*this); return m; }
+    C made() const { C c = *this; return c; }
+    static int outside(const S& s) { return s + 2; }
+    int lambda() const { auto l = [this] { return *this * 2; }; return l(); }
+    struct Nested { static int get(const S& s) { int x = s; return x; } };
+    int defaulted(int x = S()) const { return x; }
+    explicit operator bool() const { return true; }
+    int index() const { int a[5] = {1, 2, 3, 4, 5}; return a[*this]; }
+    static int counter;
+};
+int S::counter = S() + 4;
+int friend_function(const S& s) { return s + 7; }
+template <class T> int friend_template(const T& t) { return t + 8; }
+class Friend {
+public:
+    static int get(const S& s) { M m(s); M m2 = s; return m.v + m2.v + s; }
+    int member = S();
+};
+struct D : S {
+    C up() const { return *this; }
+    int direct() const { C c(*this); return c.v; }
+};
+struct Imported : private S { using S::operator bool; };
+struct Base {
+    operator int() const { return 5; }
+    virtual operator long() const { return 6; }
+};
+struct Hidden : Base {
+private:
+    operator long() const override { return 7; }   // the access is that of the static type's function
+};
+struct Inside : private Base { int get() const { return *this; } };
+struct V {
+private:
+    int x = 1;
+
+public:
+    operator int() const { return x; }
+};
+int use(int v = V()) { return v; }
+int global = V();
+struct H {
+    int a = V();
+    int b;
+    H() : b(V()) {}
+};
+int main() {
+    S s;
+    if (s.plus() != 4 || s.copy().v != 3 || s.direct().v != 3 || s.made().v != 4 || S::outside(s) != 5) return 50;
+    if (s.lambda() != 6 || S::Nested::get(s) != 3 || s.defaulted() != 3 || !s || s.index() != 4) return 51;
+    if (S::counter != 7 || friend_function(s) != 10 || friend_template(s) != 11) return 52;
+    if (Friend::get(s) != 9 || Friend().member != 3) return 53;
+    if (D().up().v != 4 || D().direct() != 4) return 54;
+    Imported i;
+    if (!i) return 55;
+    Hidden h;
+    const Base& b = h;
+    long l = b;
+    if (l != 7 || Inside().get() != 5) return 56;
+    if (use() != 1 || global != 1 || H().a + H().b != 2) return 57;
+    return 42;
+}

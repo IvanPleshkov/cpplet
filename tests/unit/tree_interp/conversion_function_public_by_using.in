@@ -1,0 +1,58 @@
+// `using B::operator int;` gives the conversion function the access it stands in ([namespace.udecl]/19), though it is
+// protected in the base or the base is private.
+using I = int;
+int by_value(int k) { return k; }
+int by_reference(int& k) { return ++k; }
+class Lvalue {
+protected:
+    operator int&() { return t; }
+    int t{3};
+};
+struct A : Lvalue { using Lvalue::operator int&; };
+class Value {
+protected:
+    operator int() { return 4; }
+    operator bool() const { return true; }
+    operator char const*() const { return "text"; }
+};
+struct B : Value { using Value::operator int; };
+struct C : B {};                                      // the nearest using-declaration
+struct D : Value { using Value::operator I; using Value::operator bool; using Value::operator const char*; };
+template <class T> class Of {
+protected:
+    operator T&() { return t; }
+    operator T*() { return &t; }
+    T t{};
+};
+template <class T> struct E : Of<T> { using Of<T>::operator T&; };
+struct Object { int v = 5; };
+struct F : private Of<Object> { using Of<Object>::operator Object&; using Of<Object>::operator Object*; };
+static_assert(__is_constructible(int&, A&) && __is_convertible(A&, int&) && __is_convertible(A&, int));
+static_assert(__is_constructible(int, B&) && __is_convertible(B&, int) && __is_convertible(C&, long));
+static_assert(!__is_constructible(int, Value&) && !__is_convertible(Value&, int) && !__is_convertible(B&, const char*));
+int main() {
+    A a;
+    int& in_base = a;
+    in_base = 6;
+    if (by_reference(a) != 7 || static_cast<int&>(a) != 7 || in_base != 7 || by_value(a) != 7) return 50;
+    B b;
+    const int& bound = b;
+    int copied = b, direct(b);
+    if (bound + copied + direct + by_value(b) != 16) return 51;
+    C c;
+    long wider = c;
+    if (wider != 4 || by_value(c) != 4) return 52;
+    D d;
+    int aliased = d;
+    const char* text = d;
+    if (aliased != 4 || !d || text[1] != 'e') return 53;
+    E<int> e;
+    int& in_instance = e;
+    in_instance = 8;
+    if (static_cast<int&>(e) != 8) return 54;
+    F f;
+    Object& object = f;
+    Object* pointer = f;
+    if (object.v != 5 || pointer != &object) return 55;
+    return 42;
+}

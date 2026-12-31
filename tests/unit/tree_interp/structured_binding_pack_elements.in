@@ -1,0 +1,18 @@
+// #2677: the elements of a pack of names: those of the base that has all members, and no unnamed bit-field ([dcl.struct.bind]/5, /8). (g++ 13 and clang++ 18 know no such pack.)
+struct B { int a = 1; int : 3; int b = 2; };
+struct D : B {};
+template <class T> int number(T t) { auto [...x] = t; return sizeof...(x); }
+template <class T> int sum(T t) { auto [first, ...x] = t; return first + (x + ... + 0); }
+struct Bits { int a : 3; int : 4; int b : 5; };
+int main() {
+  D d;
+  if (number(d) != 2) return 50;
+  if (sum(d) != 3) return 51;
+  if (number(B{}) != 2) return 52;
+  if (number(Bits{1, 2}) != 2 || sum(Bits{1, 2}) != 3) return 53;
+  int arr[3] = {1, 2, 3};
+  if (auto [p, ...q] = d; sizeof...(q) != 1) return 54;
+  auto [...y] = arr;
+  if (sizeof...(y) != 3) return 55;
+  return 42;
+}

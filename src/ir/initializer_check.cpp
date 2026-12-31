@@ -19,6 +19,7 @@
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 #include "semantics/validate_aggregate_init.h"
+#include "semantics/validate_member_access.h"
 #include "semantics/value_category.h"
 
 #include <algorithm>
@@ -89,12 +90,23 @@ struct InitializerCheck {
             error = call_braced_initialization_error(st, made, const_cast<Scope*>(s));
             if (!error) error = explicit_list_constructor_error(*init, *bare, returned, st, s);
         }
-        const bool unmade = error ? error == kNoConstructorForList : !braced && construction_provably_ill_formed(st, made, s);
+        const bool unmade = (error ? error == kNoConstructorForList
+                                   : !braced && construction_provably_ill_formed(st, made, s))
+            && !may_convert_privately(*init, s);
         if (unmade)
             report(*at, "no initialization of " + (cls ? "'" + std::string(cls->name) + "'" : std::string("the array"))
                             + " from this initializer");
         else if (error)
             report(*at, error);
+    }
+
+    // The judge asks from outside of a class; a member or a friend may use its private conversion functions.
+    bool may_convert_privately(const ::Node& init, const Scope* s) {
+        return std::any_of(init.children.begin(), init.children.end(), [&](const NodePtr& e) {
+            const NodePtr type = e ? probed_operand_type(*e, st, s) : nullptr;
+            const Declaration* const from = type ? class_decl_for_type(*type, st, s, st.instance_registry()) : nullptr;
+            return from && !context_is_unprivileged(*from, s) && !class_provably_has_no_conversion_function(*from, st);
+        });
     }
 
     // `T()`, `new T`, `T x{}`: only a default constructor makes the object ([dcl.init.general]/7, /9), and nothing a

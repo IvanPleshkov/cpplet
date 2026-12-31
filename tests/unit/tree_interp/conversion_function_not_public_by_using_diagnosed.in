@@ -1,0 +1,22 @@
+// The neighbours of conversion_function_public_by_using: the using-declaration is not public, or it names another
+// function. g++ and clang++ refuse each of these lines.
+int by_value(int k);
+class Base {
+protected:
+    operator int() { return 4; }
+    operator long*() { return nullptr; }
+    int t{3};
+};
+class A : public Base { using Base::operator int; };
+struct B : Base { using Base::operator int; };
+struct C : B { private: using B::operator int; };
+struct D : Base { using Base::t; };
+int main() {
+    A a; B b; C c; D d;
+    int value = a;
+    const int& bound = a;
+    long* pointer = b;
+    by_value(c);
+    int other = d;
+    return value;
+}

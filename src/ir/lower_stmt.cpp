@@ -5,6 +5,7 @@
 
 #include "ir/arith_conv.h"
 #include "ir/callable_select.h"
+#include "ir/exception_rules.h"
 #include "ir/result_lend.h"
 #include "semantics/aggregate.h"
 #include "semantics/canonical_name.h"
@@ -7943,6 +7944,42 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
     return out;
 }
 
+// What is wrong with `auto [<names>] = <an object of type `type`>;`, or "" (#2677): each element has one
+// name, no element is a member of an anonymous union, and each is accessible as a member of `cls` ([dcl.struct.bind]).
+// `slots`: the elements, fields of `holder`, which is `cls` or a base of it.
+std::string Lowerer::decomposition_fault(const Node& bracket, TypePtr type, const Class* cls, const Class* holder,
+                                         const std::vector<std::size_t>& slots) {
+    std::size_t names = 0;
+    for (const auto& c : bracket.children) {
+        if (!c || c->kind == NodeKind::TokenPunct) continue;
+        if (c->kind != NodeKind::NameRef || c->is_pack) return "";
+        ++names;
+    }
+    const auto count = [&](std::size_t elements) {
+        return elements == names ? std::string()
+            : (cls ? "class type '" + std::string(cls->name) + "'" : "'" + type_name(type) + "'") + ": it has "
+                  + std::to_string(elements) + (elements == 1 ? " element, and " : " elements, and ") + std::to_string(names)
+                  + (names == 1 ? " name is given" : " names are given");
+    };
+    if (class_is_lambda_closure(cls)) return "a closure object";
+    if (!cls) return type && type->kind == TypeKind::Array && type->array.size ? count(type->array.size) : "";
+    if (holder->incomplete || !holder->flattened || holder->fields.size() != holder->field_origin.size()) return "";
+    const Scope* const body = cls->ast_back ? st_.scope_for(cls->ast_back) : nullptr;
+    const Scope* const members = holder->ast_back ? st_.scope_for(holder->ast_back) : nullptr;
+    const Declaration* const naming = body ? body->owning_decl : nullptr;
+    const Declaration* const owner = members ? members->owning_decl : nullptr;
+    for (const std::size_t k : slots) {
+        const Field& field = holder->fields[k];
+        const std::string whole = "class type '" + std::string(cls->name) + "': ";
+        if (field.anon_anchor) return whole + "it has an anonymous union or struct";
+        const auto* const declared = naming && owner ? members->find_direct(field.name) : nullptr;
+        if (declared && declared->size() == 1 && access_scope()
+            && member_provably_inaccessible(*naming, *owner, *declared->front(), access_scope(), /*through_object=*/true))
+            return whole + "its member '" + std::string(field.name) + "' is inaccessible here";
+    }
+    return count(slots.size());
+}
+
 // Lower `auto [a, b, …] = init;` per [dcl.struct.bind]. The
 // produced IR is a Block:
 //   1. A hidden `__sb_N` local of the initializer's type — copies
@@ -8320,11 +8357,17 @@ IrNodePtr Lowerer::lower_structured_binding_decl(const Node& n) {
         const std::size_t n_pair =
             std::min(holder->fields.size(), holder->field_origin.size());
         for (std::size_t k = 0; k < n_pair; ++k) {
-            if (holder->field_origin[k] == holder) {
+            // `int : 3;` is no member ([class.bit]/2).
+            if (holder->field_origin[k] == holder && !holder->fields[k].bit_unnamed) {
                 own_slots.push_back(k);
             }
         }
         holder_class = holder;
+    }
+    if (const std::string fault = decomposition_fault(bracket, src_type, src_class, holder_class, own_slots);
+        !fault.empty()) {
+        report_lowering_error(diag_loc(n), "cannot decompose " + fault + " ([dcl.struct.bind])");
+        return placeholder(n, "structured-binding: ill-formed");
     }
 
     // Iterate binding names and emit a reference-typed local per

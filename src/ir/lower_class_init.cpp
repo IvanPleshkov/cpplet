@@ -8802,6 +8802,20 @@ const Declaration* Lowerer::inaccessible_ctor_declaration(
         ? decl : nullptr;
 }
 
+// The scope whose access an initializer lowered now has; null: not known.
+// A default argument is judged from the function declaring it, a
+// static data member's initializer from its class (`access_context_`),
+// and any other namespace-scope initializer from the variable's own
+// scope: the scope `lower_global_initializers` leaves in force is the
+// last body's, not the initializer's.
+const Scope* Lowerer::initializer_access_scope() {
+    if (written_elsewhere()) return access_context_.access;
+    if (!cmp_current_global_ || current_scope_ != global_init_scope_) return current_scope_;
+    const Declaration* const var = cmp_current_global_->ast_back
+        ? access_declaration_of(*cmp_current_global_->ast_back) : nullptr;
+    return var ? var->owning_scope : nullptr;
+}
+
 // #2940 — [class.access]/4 + [over.match]/3: the constructor overload
 // resolution selected must be accessible where the object is created —
 // `D a(3);`, `D b = x;`, `D(3)` or a member's `m(3)` through a private
@@ -8823,21 +8837,8 @@ const Declaration* Lowerer::inaccessible_ctor_declaration(
 const Declaration* Lowerer::ctor_pick_provably_inaccessible(
         const Function& ctor, const Class* cls) {
     if (!cls || !current_scope_ || constexpr_if_depth_ != 0) return nullptr;
-    // A default argument is judged from the function declaring it, a
-    // static data member's initializer from its class (`access_context_`),
-    // and any other namespace-scope initializer from the variable's own
-    // scope: the scope `lower_global_initializers` leaves in force is the
-    // last body's, not the initializer's.
-    const Scope* from = current_scope_;
-    if (written_elsewhere()) {
-        from = access_context_.access;
-        if (!from) return nullptr;
-    } else if (cmp_current_global_ && current_scope_ == global_init_scope_) {
-        const Declaration* var = cmp_current_global_->ast_back
-            ? access_declaration_of(*cmp_current_global_->ast_back) : nullptr;
-        from = var ? var->owning_scope : nullptr;
-        if (!from) return nullptr;
-    }
+    const Scope* const from = initializer_access_scope();
+    if (!from) return nullptr;
     // #2927 — an inherited constructor has the access of the base
     // constructor it names, judged from the context of the initialisation.
     // A protected one is within reach of the members and friends of the

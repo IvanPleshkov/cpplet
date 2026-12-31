@@ -15,12 +15,8 @@
 // Fix: initialise `elem_type` (and the sibling `array_elem`) to
 // `nullptr` in src/ir/lower_stmt.cpp.
 //
-// This test exercises the boundary by writing a structured-binding
-// shape with more identifiers than the class supplies. Real C++
-// would diagnose this; cpplet currently accepts it and produces
-// undefined element values — what the test pins is "no crash, exits
-// 0 cleanly". Future tightening of SB validation can update the
-// expected behaviour without losing the SIGSEGV regression coverage.
+// The declaration names more elements than the class has, which is an
+// error ([dcl.struct.bind], #2677).
 
 class Empty {};
 

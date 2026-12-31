@@ -297,7 +297,7 @@ private:
         // Not read: a conversion function that is a template, and `float` as a `_Float32`.
         if (object && (class_may_convert_by_template(*cls, st_) || is_extended_float(*bare_type))) return;
         // The judge asks from outside of the class; a member or a friend may use what is private.
-        if (object && !context_is_unprivileged(*cls, s)
+        if (object && (!context_is_unprivileged(*cls, s) || imports_an_unread_conversion_function(*cls))
             && !class_provably_has_no_conversion_function(*cls, st_)) return;
         report(*from, spelling(*bare), *type);
     }
@@ -412,7 +412,7 @@ private:
             of->punct_id = PunctuatorId::LogicalAnd;
             if (binds()) return {};
         }
-        if (object && class_may_convert_by_template(*cls, st_)) return {};
+        if (object && (class_may_convert_by_template(*cls, st_) || imports_an_unread_conversion_function(*cls))) return {};
         for (const Declaration* const c : {object ? cls : nullptr, to_object ? target : nullptr})
             if (c && !context_is_unprivileged(*c, s)) return {};
         return "cannot bind a reference of type " + spelling(type) + (of->kind == NodeKind::ReferenceType

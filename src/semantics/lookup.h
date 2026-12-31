@@ -286,6 +286,8 @@ struct StructuredBindingMemberClass {
 };
 StructuredBindingMemberClass structured_binding_member_class(
     const Declaration* e);
+// How many members that are, unnamed bit-fields aside; -1: not known, or ill-formed.
+int decomposed_member_count(const Declaration* e);
 
 // #2127 — the Class scopes of EVERY registered instance of the class
 // template `base` among `derived`'s direct bases (`struct D : TB<int>`

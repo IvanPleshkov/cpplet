@@ -4839,18 +4839,22 @@ bool select_user_conversion(const Node& from_type,
         }
         if (chosen) {
             const Declaration* winner = chosen->decl;
-            if (winner->is_deleted || winner->access == Declaration::Access::Private
-                || winner->access == Declaration::Access::Protected) {
+            const Scope* owner_scope = winner->owning_scope;
+            const Declaration* owner = owner_scope ? owner_scope->owning_decl : nullptr;
+            // `using B::operator int;` gives the function the access it stands in ([namespace.udecl]/19), and the
+            // object converts to a base that is not accessible ([class.access.base]/5).
+            const bool imported = owner && owner != from_cls && using_declaration_makes_public(*from_cls, *winner);
+            if (winner->is_deleted || (!imported && (winner->access == Declaration::Access::Private
+                || winner->access == Declaration::Access::Protected))) {
                 if (refused) {
                     *refused = winner;
                     if (selected_result) *selected_result = std::move(chosen->result);
                 }
                 return false;
             }
-            const Scope* owner_scope = winner->owning_scope;
-            const Declaration* owner = owner_scope ? owner_scope->owning_decl : nullptr;
             if (owner && owner != from_cls
-                && !converts_to_base(from_cls, owner, st)) return false;
+                && !converts_to_base(from_cls, owner, st)
+                && !(imported && concrete_base_relation(from_cls, owner, st) == BaseRelation::Inaccessible)) return false;
             if (selected_conversion) *selected_conversion = winner;
             if (second_standard_rank) *second_standard_rank = chosen->tail;
             if (selected_result) *selected_result = std::move(chosen->result);

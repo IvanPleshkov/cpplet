@@ -7179,7 +7179,7 @@ static NodePtr fold_intrinsic_call(const Node& call, SymbolTable& st, std::strin
                                           false, nullptr, nullptr, nullptr, &undecided);
             if (undecided || (!value && base_awaits_instance(fcls))) return NodePtr();
             // Checked in a context unrelated to both types ([meta.rel]/5).
-            if (value && selected
+            if (value && selected && !using_declaration_makes_public(*fcls, *selected)
                 && (selected->access == Declaration::Access::Private
                     || selected->access == Declaration::Access::Protected)) {
                 return make_bool_lit(false, call);
@@ -7499,7 +7499,7 @@ static NodePtr fold_intrinsic_call(const Node& call, SymbolTable& st, std::strin
             // is checked in a context unrelated to both types, so a
             // selected non-public converting constructor (an inherited one
             // carries its base constructor's access, #2927) is refused.
-            if (value && selected
+            if (value && selected && !(fd && using_declaration_makes_public(*fd, *selected))
                 && (selected->access == Declaration::Access::Private
                     || selected->access == Declaration::Access::Protected)) {
                 value = false;

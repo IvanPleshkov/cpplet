@@ -70,10 +70,17 @@ bool member_provably_inaccessible(const Declaration& naming, const Declaration& 
                                   bool through_object = false);
 // `from` is in no member and no friend of `cls`, of its bases or of a class derived from it.
 bool context_is_unprivileged(const Declaration& cls, const Scope* from);
+// Is there a `using B::operator T;` in `cls` or a base of it that did not find the function, which has another name
+// (`operator int`)? It gives that function another access.
+bool imports_an_unread_conversion_function(const Declaration& cls, int depth = 0);
 bool base_access_provably_invalid(const Declaration* derived,
     const Declaration* base, const Scope* from);
 
-bool selected_conversion_provably_inaccessible(const Declaration& member, const Scope* from);
+// Is `member`, of a base of `cls`, public by `using B::member;` in `cls` or in a base of it that is nearer?
+bool using_declaration_makes_public(const Declaration& cls, const Declaration& member);
+// `object`: the class of the object that a conversion function is called for.
+bool selected_conversion_provably_inaccessible(const Declaration& member, const Scope* from,
+                                               const Declaration* object = nullptr);
 // The destructor of `cls`, which has this access, of a complete object of that class.
 bool destructor_provably_inaccessible(const Declaration& cls, KeywordId access, const Scope* from);
 

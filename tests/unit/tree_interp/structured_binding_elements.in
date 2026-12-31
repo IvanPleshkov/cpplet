@@ -1,0 +1,68 @@
+// #2677: valid neighbours of structured_binding_elements_diagnosed: a private member where it is accessible, an unnamed bit-field, which is no element, a base that has all members, and a number of names that `if constexpr` chooses.
+#include <array>
+#include <map>
+#include <tuple>
+class C {
+    int x = 1; int y = 2;
+public:
+    int sum() const { auto [a, b] = *this; return a + b; }
+    int of(C o) { auto& [a, b] = o; return a * 10 + b; }
+    int lambda() { return [this] { auto [a, b] = *this; return a - b; }(); }
+    friend int look(const C& c);
+    struct In { int read(const C& c) { auto [a, b] = c; return a + b; } };
+};
+int look(const C& c) { const auto& [a, b] = c; return a + b; }
+template <class T> class P {
+    T a = 5; T b = 6;
+    template <class U> friend int see(U);
+public:
+    int me() { auto [x, y] = *this; return x + y; }
+};
+template <class U> int see(U u) { auto [x, y] = u; return x * y; }
+struct Bits { int a : 3; int : 4; int b : 5; int : 0; int c; static int z; };
+int Bits::z = 9;
+struct V { virtual ~V() {} int a = 4; int b = 5; };
+struct D : V {};
+struct One { int a; };
+struct Two { int a, b; };
+template <class T> int number(T t) {
+    if constexpr (sizeof(T) == sizeof(Two)) { auto [a, b] = t; return a + b; }
+    else { auto [a] = t; return a; }
+}
+struct Marked { alignas(16) int a; const int b; mutable One c; };
+struct Named { int k = 7; union { int i; } n; };          // the union is a member with a name
+template <class... T> int count(T... t) { return sizeof...(t); }
+int main() {
+    C c;
+    if (c.sum() != 3 || c.of(c) != 12 || c.lambda() != -1) return 50;
+    if (look(c) != 3 || C::In{}.read(c) != 3) return 51;
+    if (P<int>{}.me() != 11 || see(P<int>{}) != 30) return 52;
+    Bits bits{1, 2, 6};
+    auto [b1, b2, b3] = bits;
+    if (b1 != 1 || b2 != 2 || b3 != 6) return 53;
+    auto& [r1, r2, r3] = bits;
+    r2 = 7; r3 = 8;
+    if (bits.a != 1 || bits.b != 7 || bits.c != 8 || r1 != 1) return 54;
+    D d;
+    auto& [v1, v2] = d;
+    if (v1 + v2 != 9) return 55;
+    if (number(One{3}) + number(Two{4, 5}) != 12) return 56;
+    Marked marked{1, 2, {3}};
+    auto& [m1, m2, m3] = marked;
+    if (m1 + m2 + m3.a != 6) return 57;
+    Named named{7, {1}};
+    auto [n1, n2] = named;
+    if (n1 != 7 || n2.i != 1) return 58;
+    std::map<int, int> map{{1, 2}};
+    int s = 0;
+    for (auto& [k, v] : map) s += k + v;
+    for (auto [k, v] : std::array<Two, 2>{Two{1, 2}, Two{3, 4}}) s += k * v;
+    if (s != 17) return 59;
+    int numbers[2] = {1, 2};
+    auto [q1, q2] = numbers;
+    auto [t1, t2, t3] = std::make_tuple(1, 2, 3);
+    if (q1 + q2 + t1 + t2 + t3 != 9) return 60;
+    struct { int a, b; } local{1, 2};
+    if (auto [x1, x2] = local; x1 + x2 != 3) return 61;
+    return 42;
+}

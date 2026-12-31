@@ -1,0 +1,36 @@
+// #2677: each element of the object has one name, is accessible where the names are declared, and is no member of an anonymous union ([dcl.struct.bind]).
+#include <initializer_list>
+class C { int x = 1; public: int y = 2; };
+struct Q { int a; int b; };
+struct U { union { int i; float f; }; int k = 2; };
+struct DU : U {};
+class B { protected: int a = 1; int b = 2; };
+struct E {};
+struct Bits { int a : 3; int : 4; int b : 5; };
+template <class T> int f(T t) { auto [a] = t; return a; }                  // error in f(q)
+template <class T> int unused(T t) { auto [a] = t; return a; }             // nobody calls it with a Q
+int main() {
+    C c;
+    auto [a, b] = c;                   // error: x is private
+    Q q{40, 2};
+    auto& [e] = q;                     // error: two elements
+    auto [e1, e2, e3] = q;             // error
+    auto&& [h1, h2, h3] = Q{1, 2};     // error
+    int numbers[3] = {1, 2, 3};
+    auto [i, j] = numbers;             // error: three elements
+    auto& [k, l, m, n] = numbers;      // error
+    U u{};
+    auto [o1, o2] = u;                 // error: an anonymous union
+    DU du{};
+    auto [p1, p2] = du;                // error: the same in a base
+    B base;
+    auto [r1, r2] = base;              // error: protected
+    E empty;
+    auto [s] = empty;                  // error: no element
+    Bits bits{1, 2};
+    auto [t1, t2, t3] = bits;          // error: an unnamed bit-field is no element
+    for (auto [w] : {q, q}) (void)w;   // error
+    if (auto [y1, y2, y3] = q; y1) return 1;                               // error
+    auto [z] = [v = 1] { return v; };  // error: a closure
+    return f(q);
+}
