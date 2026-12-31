@@ -1,0 +1,10 @@
+// `0` is a null pointer, too, and `5` is not: the answer for one was given for the other, by the order in the program.
+struct D { D(int*) {} D(long) {} };
+int main() {
+    D a(5);
+    D b(0);
+    D c((0));
+    int n = 0;
+    D d(n);
+    return 42;
+}

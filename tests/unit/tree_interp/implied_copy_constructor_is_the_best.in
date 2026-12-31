@@ -1,0 +1,20 @@
+// A class with a constructor for its base by value and one by `&&`: the copy and move constructors that are only implied take
+// part in the choice for an object of the class, and are the best. `C a{C(b)};` was refused as ambiguous.
+struct B { int v = 1; };
+struct C : B { int k; C(B&&) : k(1) {} C(B) : k(2) {} };
+struct D : C { D(B b) : C(b) {} };
+B b;
+int main() {
+    C one(b);
+    if (one.k != 2) return 50;
+    C a{C(b)};
+    if (a.k != 2) return 51;
+    C c(static_cast<C&&>(a));
+    if (c.k != 2) return 52;
+    C d(static_cast<D&&>(*new D(b)));
+    if (d.k != 2) return 53;
+    C* e = new C(static_cast<C&&>(c));
+    if (e->k != 2) return 54;
+    const C f(*e);
+    return f.k == 2 ? 42 : 55;
+}

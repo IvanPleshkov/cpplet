@@ -1,0 +1,4 @@
+tests/unit/tree_interp/warning_beside_an_error_diagnosed.in:3:30: warning: unknown escape sequence '\w'
+tests/unit/tree_interp/warning_beside_an_error_diagnosed.in:4:30: warning: unknown escape sequence '\d'
+<unknown>:3:43: error: no viable conversion from 'A' to 'int'
+<unknown>:4:45: error: no viable conversion from 'const char*' to 'int'

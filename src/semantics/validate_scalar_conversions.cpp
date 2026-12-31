@@ -2,6 +2,7 @@
 
 #include "diagnostics/diagnostics.h"
 #include "parser/ast.h"
+#include "semantics/aggregate.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/bind_capture_types.h"
 #include "semantics/builtin_kinds.h"
@@ -81,6 +82,7 @@ public:
             break;
         case NodeKind::CallExpr:
             if (n.children.size() != 2) break;
+            object_of_a_cast(n, s);
             initialise(child_at(n, 0), child_at(n, 1), s, /*copy=*/false, /*cast=*/true);
             arguments(n, s);
             break;
@@ -90,6 +92,7 @@ public:
             if (child_at(n, 1) && !diag_.has_error_at(location(*child_at(n, 1)))) cast(n, s);
             break;
         case NodeKind::CastExpr:
+            object_of_a_cast(n, s);
             initialise(child_at(n, 0), child_at(n, 1), s, /*copy=*/false, /*cast=*/true);
             break;
         case NodeKind::BinaryOp:
@@ -338,6 +341,40 @@ private:
             error(*from, "the initialization of " + spelling(*to) + " is ambiguous: no constructor is the best for the argument");
         else if (copy) report(*from, spelling(*bare), *to);
         else error(*from, "no constructor of " + spelling(*to) + " takes an argument of type " + spelling(*bare));
+    }
+
+    // `D(1.5)`, `(D)1.5` and `D{1.5}` initialize the object as `D d(1.5);` does ([expr.static.cast]/4).
+    void object_of_a_cast(const Node& n, const Scope* s) {
+        const Node* const type = child_at(n, 0);
+        const Node* from = child_at(n, 1);
+        if (!type || !from || is_reference(type, s)) return;
+        // (`f(1.5)` for a function or an object.)
+        if (n.kind == NodeKind::CallExpr && (!rules::is_type_kind(type->kind) || (n.resolved_decl
+                && n.resolved_decl->kind != DeclKind::Type && n.resolved_decl->kind != DeclKind::TypeAlias))) return;
+        if (from->kind == NodeKind::InitList) {
+            if (from->children.size() != 1 || !from->children[0] || !only_constructors_take_a_list(*type, s)) return;
+            from = from->children[0].get();
+        }
+        make_object(*type, from, s, /*copy=*/false, s, /*moves=*/false);
+    }
+
+    // Is a list with one element for the class `type` the argument of a constructor, no value of a member
+    // ([dcl.init.aggr]) and no `initializer_list` (`std::initializer_list<int>{1}` is one)?
+    bool only_constructors_take_a_list(const Node& type, const Scope* s) const {
+        const Node* const to = tree_has_dependent_name_ref(type) ? nullptr : scalar_type(type, s);
+        const Declaration* const cls = to ? class_instance_for_type(*to, st_, s, st_.instance_registry()) : nullptr;
+        if (!cls || !cls->ast_node || !is_whole_class(*cls) || semantics::is_aggregate_class(cls)
+            || is_initializer_list(*to, st_, s)) return false;
+        for (const Declaration* const c : overload_internal::class_constructor_candidates(*cls, &st_)) {
+            if (!c || !c->ast_node) return false;
+            for (const NodePtr& list : c->ast_node->children) {
+                if (!list || list->kind != NodeKind::ParamList) continue;
+                for (const NodePtr& p : list->children)
+                    if (const Node* const t = p ? child_at(*p, 0) : nullptr;
+                        t && is_initializer_list(*unwrap(*t), st_, c->owning_scope ? c->owning_scope : s)) return false;
+            }
+        }
+        return true;
     }
 
     // `struct H* h` in a block: one of the two may be the declaration of the other that the name has made.

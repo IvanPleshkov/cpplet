@@ -1,0 +1,2 @@
+<unknown>:5:8: error: the initialization of 'D' is ambiguous: no constructor is the best for the arguments
+<unknown>:6:8: error: the initialization of 'D' is ambiguous: no constructor is the best for the arguments

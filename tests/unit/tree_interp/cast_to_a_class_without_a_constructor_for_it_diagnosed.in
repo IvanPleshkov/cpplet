@@ -1,0 +1,19 @@
+// `D(1.5)` was made with the specialization `D(const long&)`, which another call had asked for: the value
+// was cut off without a word. The constraint of the template refuses a `double`.
+template <class R> struct D {
+    R v;
+    D() = default;
+    template <class R2> requires (!__is_floating_point(R2)) explicit D(const R2& r) : v(r) {}
+    long count() const { return v; }
+};
+struct P { int* p; explicit P(int* q) : p(q) {} };
+
+int main() {
+    D<long> a(2L), b = D<long>{3L}, c = (D<long>)4L;
+    auto one = D<long>(1.5);
+    auto two = (D<long>)1.5;
+    auto three = D<long>{1.5};
+    auto four = static_cast<D<long>>(1.5f);
+    P five = P(5);
+    return a.count() + b.count() + c.count() + one.count() + two.count() + three.count() + four.count();
+}

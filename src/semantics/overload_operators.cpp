@@ -1575,6 +1575,17 @@ bool is_derived_comparison(const Declaration& d) {
     return d.ast_node && d.ast_node->made_comparison == Node::MadeComparison::Function;
 }
 
+// An error, or a mark for the lowering where the body counts only if it is called: in a function template, and in the `<`
+// that is made of a `<=>` of the program, `(*this <=> o) < 0`.
+static void refuse_ambiguous(Node& op_node, const Scope* scope, std::string message) {
+    const Scope* in = scope;
+    while (in && in->kind != ScopeKind::Function) in = in->parent;
+    const Node* const body_of = in ? in->ast_node : nullptr;
+    if (g_record_unviable && !(body_of && body_of->made_comparison == Node::MadeComparison::Function))
+        record_or_stamp_unviable(op_node, op_node, std::move(message));
+    else op_node.operator_proven_ambiguous = true;
+}
+
 // Is `d` the function made beside `from`, the comparison that the program declares (or the `==`
 // of a defaulted `<=>`)? To call it is to call the rewritten candidate.
 static bool is_derived_from(const Declaration& d, const Declaration& from) {
@@ -2630,10 +2641,7 @@ static void pick_operator(SymbolTable& st,
                 }
                 if (implicit.ambiguous && unviable_verdict_wanted() && !g_template_body_depth
                     && !g_requirement_depth && !g_verdict_mute_depth) {
-                    if (g_record_unviable)
-                        record_or_stamp_unviable(op_node, op_node,
-                            "call to 'operator=' is ambiguous (the implicit assignment is as good)");
-                    else op_node.operator_proven_ambiguous = true;
+                    refuse_ambiguous(op_node, scope, "call to 'operator=' is ambiguous (the implicit assignment is as good)");
                     return;
                 }
             }
@@ -3608,10 +3616,7 @@ static void pick_operator(SymbolTable& st,
             NodePtr type = infer_type(*args[0], st, scope, &registry);
             const Declaration* cls = type ? class_decl_for_type(*type, st, scope, &registry) : nullptr;
             if (cls && class_has_no_conversion_function(*cls, 0, &st, &registry)) {
-                if (g_record_unviable)
-                    record_or_stamp_unviable(op_node, op_node,
-                        "call to '" + std::string(name) + "' is ambiguous");
-                else op_node.operator_proven_ambiguous = true;
+                refuse_ambiguous(op_node, scope, "call to '" + std::string(name) + "' is ambiguous");
                 return;
             }
         }
@@ -3635,10 +3640,7 @@ static void pick_operator(SymbolTable& st,
     const bool builtin_wins = (pick.concrete || pick.template_decl) && builtin_beats_in_order(pick);
     if (builtin_operator_ambiguous && unviable_verdict_wanted()
         && !g_template_body_depth && !g_requirement_depth && !g_verdict_mute_depth) {
-        if (g_record_unviable)
-            record_or_stamp_unviable(op_node, op_node,
-                "operator is ambiguous between a user function and a built-in candidate");
-        else op_node.operator_proven_ambiguous = true;
+        refuse_ambiguous(op_node, scope, "operator is ambiguous between a user function and a built-in candidate");
         return;
     }
     if (builtin_wins) {
@@ -3702,10 +3704,8 @@ static void weigh_against_built_in(SymbolTable& st, Node& op_node, const Scope* 
     if (choice.built_in) {
         if (!choice.none_viable) op_node.resolved_decl = nullptr;   // else the pick knows better
     } else if (choice.ambiguous && unviable_verdict_wanted() && !g_requirement_depth && !g_verdict_mute_depth) {
-        if (g_record_unviable)
-            record_or_stamp_unviable(op_node, op_node, "use of the overloaded operator '" + std::string(name.substr(8))
+        refuse_ambiguous(op_node, scope, "use of the overloaded operator '" + std::string(name.substr(8))
                                      + "' is ambiguous (the operands rank none of the functions and built-in candidates best)");
-        else op_node.operator_proven_ambiguous = true;
     }
 }
 

@@ -1,0 +1,5 @@
+<unknown>:13:24: error: no constructor of 'D<long int>' takes an argument of type 'double'
+<unknown>:14:25: error: no constructor of 'D<long int>' takes an argument of type 'double'
+<unknown>:15:26: error: no constructor of 'D<long int>' takes an argument of type 'double'
+<unknown>:16:17: error: no static_cast from 'float' to 'D<long int>'
+<unknown>:17:16: error: no constructor of 'P' takes an argument of type 'int'

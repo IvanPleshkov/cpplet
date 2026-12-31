@@ -1,0 +1,61 @@
+// `D(x)`, `(D)x` and `D{x}` with a value that is no object: each has a constructor, a member or a list for it.
+#include <initializer_list>
+
+enum Color { red, green };
+enum class Size : short { s = 3, l = 5 };
+int twice(int n) { return 2 * n; }
+struct Q { int v = 7; int get() const { return v; } };
+
+struct Number {
+    double v;
+    template <class T> requires (!__is_same(T, bool)) explicit Number(const T& t) : v(t) {}
+    Number(const Number&) = default;
+};
+struct Text { int n; Text(const char* s) : n(0) { while (s[n]) ++n; } explicit Text(decltype(nullptr)) : n(-1) {} };
+struct Call { int (*f)(int); Call(int (*g)(int)) : f(g) {} };
+struct Member { int Q::* m; int (Q::*g)() const; Member(int Q::* p) : m(p), g(nullptr) {} Member(int (Q::*p)() const) : m(nullptr), g(p) {} };
+struct Flag { bool b; explicit Flag(bool x) : b(x) {} };
+struct List { int n; List(std::initializer_list<int> l) : n((int)l.size() * 100) {} explicit List(int k) : n(k) {} };
+struct OnlyList { int n; OnlyList(std::initializer_list<long> l) : n((int)l.size()) {} };
+struct Point { int x, y; };
+struct Many { int n; Many(std::initializer_list<Flag> l) : n((int)l.size()) {} };
+struct Row { int a[2]; };
+struct Inner { Point p; int z; };
+struct Any { int n; template <class... A> Any(A&&... a) : n(sizeof...(a)) {} };
+struct Void { const void* p; Void(const void* q) : p(q) {} };
+struct Base { int k; Base(int n) : k(n) {} };
+struct Derived : Base { using Base::Base; };
+template <class T> struct Box { T v; explicit Box(T t) : v(t) {} };
+template <class T> struct Sized { int n; template <int N> Sized(T (&)[N]) : n(N) {} };
+template <class To, class From> To to(From f) { return To(f); }
+template <class To, class From> To braced(From f) { return To{f}; }
+struct Bits { unsigned b : 3; };
+
+using Real = Number;
+namespace n { struct Deep { long v; Deep(long l) : v(l) {} }; int Deep2(double) { return 9; } }
+struct Both { int v; Both(int k) : v(k) {} };
+int Both(double d) { return (int)d + 1; }   // hides the class
+
+int main() {
+    if (Number(1.5).v != 1.5 || ((Number)2).v != 2 || Real(3L).v != 3 || Number{4.5f}.v != 4.5 || Number(red).v != 0) return 50;
+    if (Text("abc").n != 3 || Text(nullptr).n != -1 || ((Text)"ab").n != 2 || Text{"a"}.n != 1) return 51;
+    if (Call(twice).f(4) != 8 || Call(&twice).f(5) != 10 || Call{twice}.f(1) != 2 || Call([](int k) { return k; }).f(3) != 3) return 52;
+    Q q;
+    if (q.*Member(&Q::v).m != 7 || (q.*Member(&Q::get).g)() != 7) return 53;
+    if (!Flag(2).b || Flag(0.0).b || !Flag("x").b || !Flag(twice).b || !Flag(green).b) return 54;
+    if (List(5).n != 5 || List{5}.n != 100 || ((List)6).n != 6 || OnlyList{5}.n != 1 || OnlyList({1, 2}).n != 2) return 55;
+    if (std::initializer_list<Number>{Number(1)}.size() != 1 || std::initializer_list<int>{1}.size() != 1 || Many{{Flag(1), Flag(2)}}.n != 2) return 66;
+    if (Point{3}.x != 3 || Row{4}.a[0] != 4 || Inner{5}.p.x != 5) return 56;
+    if (Any(1).n != 1 || Any{1}.n != 1 || Any(q).n != 1 || Any().n != 0) return 57;
+    int array[4] = {}; const int* p = array;
+    if (Void(array).p != array || Void(p).p != p || Void(&q).p != &q || Void(0).p || Void(nullptr).p) return 58;
+    if (Derived(6).k != 6 || Derived{7}.k != 7 || ((Derived)'a').k != 'a') return 59;
+    if (Box(8).v != 8 || Box<char>(65).v != 'A' || Box<long>{9}.v != 9 || Box<const char*>("x").v[0] != 'x') return 60;
+    if (Sized<int>(array).n != 4) return 61;
+    if (to<Number>(1.25).v != 1.25 || to<Text>("abcd").n != 4 || braced<Box<int>>(3).v != 3 || to<int>(2.5) != 2) return 62;
+    Bits bits{5};
+    if (Number(bits.b).v != 5 || n::Deep(4).v != 4 || n::Deep('a').v != 'a' || n::Deep2(1.5) != 9) return 63;
+    if (Both(1.5) != 2) return 64;
+    if (Box<Size>(Size::l).v != Size::l || Number((int)Size::s).v != 3) return 65;
+    return 42;
+}

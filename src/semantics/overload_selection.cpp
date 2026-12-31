@@ -3817,7 +3817,10 @@ bool constructor_call_is_ambiguous(const Declaration& cls, const std::vector<con
         // What it converts to may go to the copy constructor, too, or make the object itself ([over.best.ics]/4).
         const Declaration* const from = class_decl_for_type(strip_cv_ref(*type), st, scope, registry);
         if (from && !class_provably_has_no_conversion_function(*from, st)) return false;
-        question += a->kind == NodeKind::IntegerLit ? " l" + std::string(a->text)
+        // The constructors that are only implied, `X(X&&)`, take part and are no candidates here: they are the best for an `X`.
+        if (from && args.size() == 1 && (from == &cls || derives_from(from, &cls, st))) return false;
+        const Node* const written = ast_helpers::peel_parens(a);
+        question += written->kind == NodeKind::IntegerLit ? (written->int_value == 0 ? " l0" : " l")
             : ' ' + std::to_string(static_cast<int>(argument_value_category(*a, type.get(), st, scope)));
         semantics::append_structural_key(*type, question);
         if (!first) first = std::move(type);

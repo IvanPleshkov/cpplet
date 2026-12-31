@@ -1,0 +1,13 @@
+// `<` is `(a <=> b) < 0` for each `<=>` of the class; here that is ambiguous for a `W`, which matters only to a program that
+// compares with one.
+struct W {};
+template <class T> struct G {};
+struct M {
+    int operator<=>(const W&) { return 1; }
+    int operator<=>(W) { return 4; }
+    int operator<=>(const G<int>&) { return 1; }
+    int operator<=>(G<int>) { return 4; }
+    template <class T> int operator<=>(T&) { return 42; }
+};
+char c = 'c';
+int main() { M m; return (m <=> c) == (M() <=> c) ? m <=> c : 50; }

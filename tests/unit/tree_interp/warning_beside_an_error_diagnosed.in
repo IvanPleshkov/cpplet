@@ -1,0 +1,4 @@
+// A warning on the line of an error was taken for the error that is already said, and the program ran.
+struct A { int v; };
+int f(A a) { const char* t = "\w"; return a; }
+int main() { const char* s = "\d+"; int n = s; return n ? 42 : 42; }

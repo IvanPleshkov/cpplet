@@ -1,0 +1,7 @@
+// The `<` that is made of an ambiguous `<=>` is refused where it is used.
+struct W {};
+struct M {
+    int operator<=>(const W&) { return 1; }
+    int operator<=>(W) { return 4; }
+};
+int main() { M m; W w; return m < w; }

@@ -2168,15 +2168,18 @@ std::optional<int> Compiler::run_once(Stage stop) {
         std::unordered_set<const ir::Function*> live;
         for (const auto& f : module->functions) live.insert(f.get());
         // One error a line: the lowering says more than the conversion that it could not find.
-        const auto said_on_the_line = [](const Diagnostics& said, const DiagnosticLocation& loc) {
+        // A warning on that line, for the `\\d` of a string, says nothing of it.
+        const auto is_error = [](const Diagnostic& d) {
+            return d.severity == DiagnosticSeverity::Error || d.severity == DiagnosticSeverity::Fatal; };
+        const auto said_on_the_line = [&](const Diagnostics& said, const DiagnosticLocation& loc) {
             return std::any_of(said.entries().begin(), said.entries().end(), [&](const Diagnostic& d) {
-                return d.location.line == loc.line && d.location.tu_index == loc.tu_index; });
+                return is_error(d) && d.location.line == loc.line && d.location.tu_index == loc.tu_index; });
         };
         // One error a place: "the only constructor of 'D' that matches is explicit" says more than "no viable conversion".
         const Diagnostics said_before = diagnostics_;
         const auto said_there = [&](const DiagnosticLocation& loc) {
             return std::any_of(said_before.entries().begin(), said_before.entries().end(), [&](const Diagnostic& d) {
-                return d.location.line == loc.line && d.location.column == loc.column && d.location.tu_index == loc.tu_index; });
+                return is_error(d) && d.location.line == loc.line && d.location.column == loc.column && d.location.tu_index == loc.tu_index; });
         };
         const auto report = [&](const std::vector<ir::Module::UntypedSite>& sites, bool unless_reported) {
             for (const auto& site : sites) {
