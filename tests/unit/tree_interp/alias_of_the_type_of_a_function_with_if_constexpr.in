@@ -1,0 +1,44 @@
+// #3456 — `pointer_of_t<S>` in a template is `typename decltype(pointer_of<S>())::type`, and the function has `if constexpr`: the
+// call names the specialization, though the alias is written with the pattern. Success is 42.
+template <class T> struct Id { using type = T; };
+template <class S> constexpr auto pointer_of() {
+    if constexpr (requires { typename S::pointer; }) return Id<typename S::pointer>();
+    else return Id<void>();
+}
+template <class S> using pointer_of_t = typename decltype(pointer_of<S>())::type;
+
+struct Sm {
+    using pointer = int*;
+    int n = 0;
+    template <class Y> void reset(Y* y) { n = *y; }
+};
+struct Kept { template <class S, class P> void give(S& s, P p) { s.reset(p); } };
+template <class S> struct Out {
+    Kept args_;
+    S& s_;
+    int* p_ = nullptr;
+    void give() { args_.give(s_, static_cast<pointer_of_t<S>>(p_)); }
+};
+
+template <class S> struct Member {
+    pointer_of_t<S> p_;
+    pointer_of_t<S> get(pointer_of_t<S> other) const { pointer_of_t<S> q = p_ ? p_ : other; return q; }
+};
+
+template <class T, class U> constexpr auto pick(T t, U u) { if constexpr (sizeof(T) > sizeof(U)) return t; else return u; }
+template <class T, class U> using wider = decltype(pick(T(), U()));
+template <class T> bool sizes(T t) {
+    wider<T, long long> x = t;
+    wider<T, char> y = t;
+    return sizeof(x) == sizeof(long long) && sizeof(y) == sizeof(T) && x == y;
+}
+
+int main() {
+    int i = 7;
+    Sm s;
+    Out<Sm>{{}, s, &i}.give();
+    if (s.n != 7) return 50;
+    if (*Member<Sm>{nullptr}.get(&i) != 7) return 51;
+    if (!sizes<int>(5) || !sizes<short>(6)) return 52;
+    return 42;
+}

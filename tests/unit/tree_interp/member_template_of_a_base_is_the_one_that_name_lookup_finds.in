@@ -1,0 +1,98 @@
+// #3495: `typename Q::template in<int>` with `G<F<B1>>` for `Q` is the member template of `F<B1>`, which hides that of its
+// base `B1`; the first template of that name in the file was taken, and the class was made as a member of `G<F<B1>>`:
+// it was another type than `F<B1>::in<int>`. The path names the class that declares the template now.
+#include <type_traits>
+#include <vector>
+namespace hidden {
+struct B1 { template <class T> struct in { T t; static constexpr int k = 1; }; template <class T> using al = T; template <class T> static constexpr int v = 1; };
+struct M { template <class U> struct in { static constexpr int k = 4; }; template <class T> using al = T*; template <class T> static constexpr int v = 4; };
+template <class T> struct G : T {}; template <class T> struct F : T, M { using M::in; using M::al; using M::v; };
+template <class T> struct F2 : T { template <class U> struct in { static constexpr int k = 4; }; template <class U> using al = U*; template <class U> static constexpr int v = 4; };
+template <class Q> int a(typename Q::template in<int> x) { return x.k; }
+template <class Q> int b() { typename Q::template in<int> x{}; return x.k; }
+template <class Q> int c() { return sizeof(typename Q::template al<char>) == sizeof(char*) ? 4 : 1; }
+template <class Q> int d() { return Q::template v<int>; }
+template <class Q> int e(typename Q::template al<char> x) { return sizeof(x) == sizeof(char*) ? 4 : 1; }
+template <class Q> struct S { using t = typename Q::template in<int>; static constexpr int k = t::k; };
+int run() {
+  if (a<G<F2<B1>>>({}) != 4) return 50; if (b<G<F2<B1>>>() != 4) return 51; if (c<G<F2<B1>>>() != 4) return 52; if (d<G<F2<B1>>>() != 4) return 53;
+  if (e<G<F2<B1>>>({}) != 4) return 54; if (S<G<F2<B1>>>::k != 4) return 55;
+  if (a<G<F<B1>>>({}) != 4) return 56; if (b<G<F<B1>>>() != 4) return 57;
+  if (a<F2<B1>>({}) != 4) return 58; if (a<G<G<F2<B1>>>>({}) != 4) return 59; if (a<G<B1>>({}) != 1) return 60;
+  if (a<G<G<F2<G<B1>>>>>({}) != 4) return 61;
+  return 0; }
+}
+namespace plain {
+struct Base { template <class T> struct in { static constexpr int k = 1; }; };
+struct Mid : Base { template <class T> struct in { static constexpr int k = 4; }; };
+struct Low : Mid {};
+template <class T> struct Lw : T {};
+template <class Q> int a(typename Q::template in<int> x) { return x.k; }
+int run() { if (a<Low>({}) != 4) return 62; if (a<Lw<Mid>>({}) != 4) return 63; if (a<Lw<Low>>({}) != 4) return 64; if (a<Lw<Base>>({}) != 1) return 65;
+ Low::in<int> x; if (x.k != 4) return 66; Lw<Low>::in<int> y; if (y.k != 4) return 67; return 0; }
+}
+namespace one_type {
+struct B1 { template <class T> struct in { static constexpr int k = 1; int v = 7; }; };
+template <class T> struct G : T {};
+template <class T> struct F : T { template <class U> struct in { static constexpr int k = 4; int v = 8; }; };
+template <class A, class B> struct same { static constexpr bool v = false; }; template <class A> struct same<A, A> { static constexpr bool v = true; };
+template <class Q> int c() { typename Q::template in<int> x; B1::in<int>& r = x; return r.v; }
+template <class Q> int d() { typename Q::template in<int> x; typename F<B1>::template in<int>& r = x; return r.v; }
+int g(B1::in<int>) { return 1; } int g(F<B1>::in<int>) { return 2; }
+template <class Q> int e() { typename Q::template in<int> x; return g(x); }
+int run() {
+  if (!same<G<B1>::in<int>, B1::in<int>>::v) return 68;
+  if (!same<G<G<B1>>::in<int>, B1::in<int>>::v) return 69;
+  if (c<G<B1>>() != 7) return 70;
+  if (!same<G<F<B1>>::in<int>, F<B1>::in<int>>::v) return 71;
+  if (same<G<F<B1>>::in<int>, B1::in<int>>::v) return 72;
+  if (d<G<F<B1>>>() != 8) return 73;
+  if (e<G<B1>>() != 1) return 74; if (e<G<F<B1>>>() != 2) return 75;
+  return 0; }
+}
+namespace one_type_of_plain {
+struct B1 { template <class T> struct in { static constexpr int k = 1; int v = 7; }; };
+struct G : B1 {}; struct F : B1 { template <class U> struct in { static constexpr int k = 4; int v = 8; }; }; struct H : F {};
+template <class A, class B> struct same { static constexpr bool v = false; }; template <class A> struct same<A, A> { static constexpr bool v = true; };
+template <class Q> int c() { typename Q::template in<int> x; B1::in<int>& r = x; return r.v; }
+template <class Q> int d() { typename Q::template in<int> x; F::in<int>& r = x; return r.v; }
+int run() {
+  if (!same<G::in<int>, B1::in<int>>::v) return 76;
+  if (c<G>() != 7) return 77;
+  if (!same<H::in<int>, F::in<int>>::v) return 78;
+  if (same<H::in<int>, B1::in<int>>::v) return 79;
+  if (d<H>() != 8) return 80;
+  return 0; }
+}
+namespace library {
+namespace lib { template <class A> struct base { template <class U> struct rebind { using other = base<U>; }; template <class U, class V = A> struct two { using type = V; U u{}; }; }; 
+ struct plain { template <class U> struct in { static constexpr int k = 2; }; }; }
+template <class T> struct Derived : lib::base<T> {};
+template <class T> struct Der2 : Derived<T>, lib::plain {};
+template <class T> struct Amb1 { template <class U> struct in { static constexpr int k = 3; }; };
+template <class T> struct Mix : Der2<T>, Amb1<T> { using lib::plain::in; };
+template <class Q> using reb = typename Q::template rebind<char>::other;
+template <class Q> typename Q::template two<int>::type f(Q) { typename Q::template two<int> t; return typename Q::template two<int>::type(t.u + 5); }
+struct Vis { template <class T> int operator()(typename T::template in<T> v) { return v.k; } };
+struct User : Mix<int> { in<int> a; int g() { return a.k; } two<char> t; };
+template <class T> struct User2 : Mix<T> { typename Mix<T>::template in<T> a; int g() { return a.k; } typename User2::template two<char> t; };
+int run() {
+  if (!std::is_same_v<reb<Derived<int>>, lib::base<char>>) return 81;
+  if (!std::is_same_v<reb<Der2<int>>, lib::base<char>>) return 82;
+  if (f(Der2<long>{}) != 5 || !std::is_same_v<decltype(f(Der2<long>{})), long>) return 83;
+  if (Vis{}.operator()<Mix<int>>({}) != 2) return 84;
+  User u; if (u.g() != 2) return 85;
+  User2<short> w; if (w.g() != 2) return 86;
+  if (!std::is_same_v<Derived<int>::two<char>, lib::base<int>::two<char>>) return 87;
+  if (!std::is_same_v<Der2<int>::two<char, int>, lib::base<int>::two<char>>) return 88;
+  std::vector<Derived<int>::two<char>> v(3); if (v[0].u != 0 || v.size() != 3) return 89;
+  return 0; }
+}
+int main() {
+    if (const int bad = hidden::run()) return bad;
+    if (const int bad = plain::run()) return bad;
+    if (const int bad = one_type::run()) return bad;
+    if (const int bad = one_type_of_plain::run()) return bad;
+    if (const int bad = library::run()) return bad;
+    return 42;
+}

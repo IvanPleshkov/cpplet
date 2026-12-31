@@ -2824,6 +2824,14 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                 res = lookup_visible_at(st, outer, node.tu_order);
             }
         }
+        // `two<char>` with the class template `two` of the base `base<int>`, which has no instance yet: it is named by its
+        // class now, or `decltype(x)::type` with `two<char> x;` would be asked for a class that nobody knows.
+        if (!res.found_any() && !res.is_ambiguous && !defining && !wrong_scope_for_this_name && !node.is_dependent
+            && !node.is_global_qualified && parent_kind == NodeKind::TemplateId && index_in_parent == 0)
+            if (NodePtr base = uninstantiated_base_hiding(st, here, nullptr, node.text)) {
+                node = std::move(*member_of_class(std::move(base), node));
+                return;
+            }
         if (res.found_any() && !res.is_ambiguous) {
             if (!defining && !wrong_scope_for_this_name)
                 node.unqualified_lookup_bound_at_definition = true;
@@ -2905,7 +2913,7 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                 if ((of_namespace || of_outer_class) && !d->is_dependent
                     && !wrong_scope_for_this_name && !node.is_elaborated_type) {
                     // #3257 — a type of a base that has no instance yet.
-                    if (NodePtr base = uninstantiated_base_hiding(st, here, *d, node.text)) {
+                    if (NodePtr base = uninstantiated_base_hiding(st, here, d, node.text)) {
                         node = std::move(*member_of_class(std::move(base), node));
                         return;
                     }

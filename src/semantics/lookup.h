@@ -254,9 +254,9 @@ NodePtr type_in_instance(const Node& type, const Node& instance, const Declarati
 NodePtr uninstantiated_base_with_type(SymbolTable& st, const Declaration* cls,
                                       std::string_view name,
                                       const Node* instance = nullptr, bool or_alias = false);
-// The same for the classes around `from`, inside the scope of `found`.
+// The same for the classes around `from`, inside the scope of `found`; for all of them where nothing is found.
 NodePtr uninstantiated_base_hiding(SymbolTable& st, const Scope* from,
-                                   const Declaration& found, std::string_view name);
+                                   const Declaration* found, std::string_view name);
 
 // #2589 — [dcl.struct.bind]/5: a structured binding to a class E names
 // E's non-static data members, which must ALL be direct members of E or

@@ -1,0 +1,53 @@
+// #3495: `go(dv, dv<U>)` where nothing is called `go`: an argument that names functions brings in the namespaces of their
+// parameter types and return types ([basic.lookup.argdep]/3), here none. The requirement counted as satisfied, because
+// such an argument has no type of its own.
+template <class T> T dv() { return {}; }
+template <class T> struct Box {};
+template <class T> Box<T> boxed();
+struct X {};
+int fn(int);
+int several(int);
+int several(long);
+
+template <class, class U>
+    requires requires { go(dv, dv<U>); }
+int p(int) { return 1; }
+template <class, class> int p(int) { return 0; }
+
+template <class T> concept One = requires { go(dv<T>); };
+template <class T> concept Second = requires { go(dv<T>(), dv<T>); };
+template <class T> concept First = requires { go(fn, dv<T>()); };
+template <class T> concept Address = requires(T t) { go(&dv<T>, t); };
+template <class T> concept Bare = requires(T t) { go(t, dv); };
+template <class T> concept BareFirst = requires(T t) { go(dv, t); };
+template <class T> concept Boxed = requires(T t) { go(boxed, t); };
+template <class T> concept Overloaded = requires(T t) { go(several, t); };
+
+// The namespace of a type that the functions name has the function. (g++ 13 agrees; clang++ 18 does not look there.)
+namespace n {
+struct Y {};
+template <class T> struct Named {};
+template <class F, class T> int come(F, T) { return 7; }
+template <class T> int take(T (*)(), int) { return 8; }
+template <class T> int all(int (*)(T), int) { return 9; }
+}
+template <class T> n::Named<T> named() { return {}; }
+int with(n::Y) { return 1; }
+int with(int) { return 2; }
+template <class T> concept ByReturnType = requires(T t) { come(named<T>, t); };
+template <class T> concept ByTemplateArgument = requires { come(dv<n::Y>, dv<T>()); };
+template <class T> concept ByParameterOfOne = requires(T t) { all<n::Y>(with, t); };
+
+int main() {
+    if (p<X, X>(0) != 0) return 50;
+    if (One<X> || Second<X> || First<X> || Address<X>) return 51;
+    if (Bare<X> || BareFirst<X>) return 52;
+    if (Boxed<X> || Overloaded<X>) return 53;
+    if (!ByReturnType<int>) return 54;
+    if (!ByTemplateArgument<int>) return 55;
+    if (!ByParameterOfOne<int>) return 56;
+    if (come(named<int>, 1) != 7) return 57;
+    if (come(&dv<n::Y>, 1) != 7) return 58;
+    if (all<n::Y>(with, 1) != 9) return 59;
+    return 42;
+}

@@ -22,7 +22,8 @@ NodePtr type_of_named_specialization(const Node& tid, const Declaration* head, S
 }
 
 // See overload.h.
-bool names_overload_set(const Node& e, SymbolTable& st, const Scope* scope, bool* with_template) {
+bool names_overload_set(const Node& e, SymbolTable& st, const Scope* scope, bool* with_template,
+                        std::vector<const Declaration*>* functions) {
     const Node* const x = w73_over_over::function_name_operand(const_cast<Node&>(e));
     const Node* const name = x && x->kind == NodeKind::TemplateId ? x->children[0].get() : x;
     LookupRequest req;
@@ -35,6 +36,7 @@ bool names_overload_set(const Node& e, SymbolTable& st, const Scope* scope, bool
     const LookupResult found = lookup_declared_before(st, req, name->tu_order);
     if (with_template) *with_template = std::any_of(found.candidates.begin(), found.candidates.end(),
                                                     [](const Declaration* d) { return d && d->is_template; });
+    if (functions) functions->assign(found.candidates.begin(), found.candidates.end());
     return found.is_function_only();
 }
 
@@ -1110,8 +1112,8 @@ bool callee_is_object(SymbolTable& st, const Node& name, const Scope* scope, con
         if (named) *named = field;
         return field != nullptr;
     }
-    case NodeKind::TemplateId:
-        return false;
+    case NodeKind::TemplateId:   // `mk<int>(1)` with `template <class T> constexpr Make<T> mk;`
+        return value_category::names_variable_template(*callee);
     default:
         break;
     }

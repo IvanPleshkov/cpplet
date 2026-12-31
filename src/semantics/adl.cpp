@@ -7,6 +7,7 @@
 #include "semantics/deduce.h"
 #include "semantics/instantiate.h"
 #include "semantics/lookup.h"
+#include "semantics/overload.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 
@@ -352,6 +353,31 @@ bool names_alias_with_arguments(const Node& t) {
     return decl->kind == NodeKind::UsingAliasDecl;
 }
 
+// An argument that names functions brings in what the parameter types and the return types of all of them do, and the
+// template arguments that are written ([basic.lookup.argdep]/3, /4). A template parameter brings in nothing.
+static void collect_from_functions(const Node& arg, SymbolTable& st, const Scope* call_scope, AdlAssociated& out,
+                                   std::unordered_set<const Declaration*>& seen_decls) {
+    std::vector<const Declaration*> functions;
+    if (!names_overload_set(arg, st, call_scope, nullptr, &functions)) return;
+    for (const Declaration* const d : functions) {
+        const Node* const f = d->template_decl_node ? template_wrapped_decl(*d->template_decl_node) : d->ast_node;
+        if (!f || (f->kind != NodeKind::FuncDef && f->kind != NodeKind::FuncDecl)) continue;
+        const Scope* const written = d->template_decl_node ? st.scope_for(d->template_decl_node) : nullptr;
+        const Scope* const in = written ? written : d->owning_scope;
+        if (!f->children.empty() && f->children[0])
+            collect_from_type(*f->children[0], st, in, out.namespaces, out.classes, seen_decls);
+        if (f->children.size() < 3 || !f->children[2]) continue;
+        for (const NodePtr& p : f->children[2]->children)
+            if (p && p->kind == NodeKind::ParamDecl && !p->children.empty() && p->children[0])
+                collect_from_type(*p->children[0], st, in, out.namespaces, out.classes, seen_decls);
+    }
+    const Node* id = ast_helpers::peel_parens(&arg);
+    if (id && id->kind == NodeKind::UnaryOp && !id->children.empty()) id = ast_helpers::peel_parens(id->children[0].get());
+    if (!id || id->kind != NodeKind::TemplateId || id->children.size() < 2 || !id->children[1]) return;
+    for (const NodePtr& a : id->children[1]->children)
+        if (a) collect_from_type(*a, st, call_scope, out.namespaces, out.classes, seen_decls);
+}
+
 AdlAssociated associated_entities(
     const std::vector<const Node*>& args,
     SymbolTable& st,
@@ -364,6 +390,8 @@ AdlAssociated associated_entities(
         NodePtr hold;  // time7 — through the operator site's memo
         const Node* ty = infer_type_memo(*arg, st, call_scope, registry,
                                          hold);
+        if (!ty || ty->kind == NodeKind::FunctionType || ty->kind == NodeKind::PointerType)
+            collect_from_functions(*arg, st, call_scope, out, seen_decls);
         if (!ty) continue;
         NodePtr reduced;
         collect_from_type(reduced_alias_with_arguments(*ty, st, reduced), st, call_scope,

@@ -10263,10 +10263,41 @@ NodePtr fold_concept_id_argument(const Node& arg, SymbolTable& st) {
         }
     } decided_now;
     const Scope& from = *scope_of_locals_in(arg, at ? at : &st.root());
+    // A concept-id alone is asked again where the request is filed; `C<T> && D<T>` has no name to file.
+    const bool without_name = holds_an_operand(arg) || arg.kind != NodeKind::TemplateId;
+    // `derived_from<category_of<I>, contiguous_iterator_tag>` had no value 170 times within one question, for the
+    // category of an iterator whose class was not made yet: it has none until another instance is known.
+    struct WithoutValue {
+        unsigned long question = 0;
+        std::size_t instances = 0;
+        struct Rests { bool on_a_class, on_a_guess, on_a_type; };
+        std::unordered_map<std::string, Rests> known;
+    };
+    static thread_local WithoutValue asked;
+    const auto instances = [&] { return st.instance_registry() ? st.instance_registry()->entries().size() : 0; };
+    std::string key;
+    if (const unsigned long question = DecltypeAnswersKept::question()) {
+        if (asked.question != question || asked.instances != instances()) asked = {question, instances(), {}};
+        for (const void* const part : {static_cast<const void*>(&st), static_cast<const void*>(&from),
+                                       static_cast<const void*>(current_substitution_scope())})
+            key += std::to_string(reinterpret_cast<std::uintptr_t>(part)) + ',';
+        append_structural_key(arg, key);
+        if (const auto kept = asked.known.find(key); kept != asked.known.end()) {
+            if (kept->second.on_a_class) note_class_request_waited_for();
+            if (kept->second.on_a_guess) note_undecided_alias_pick();
+            if (kept->second.on_a_type) note_argument_without_a_type();
+            return nullptr;
+        }
+    }
+    const long cuts = cut_evaluation_count(), waits = class_requests_waited_for(), guesses = undecided_alias_pick_count(),
+               calls = g_calls_left_to_the_backend, types = arguments_without_a_type();
     if (!constraint_condition_verdict(arg, st, &from, value)
         && !(make_classes_named_in(arg, st) && constraint_condition_verdict(arg, st, &from, value))) {
-        // A concept-id alone is asked again where the request is filed; `C<T> && D<T>` has no name to file.
-        if (holds_an_operand(arg) || arg.kind != NodeKind::TemplateId) note_argument_without_a_type();
+        if (without_name) note_argument_without_a_type();
+        if (!key.empty() && asked.question == DecltypeAnswersKept::question() && asked.instances == instances()
+            && cuts == cut_evaluation_count() && calls == g_calls_left_to_the_backend)
+            asked.known.insert({std::move(key), {waits != class_requests_waited_for(), guesses != undecided_alias_pick_count(),
+                                                 types != arguments_without_a_type()}});
         return nullptr;
     }
     return make_bool_lit(value, arg);

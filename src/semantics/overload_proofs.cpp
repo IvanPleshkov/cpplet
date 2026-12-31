@@ -2185,12 +2185,15 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
         std::vector<NodePtr> types;
         bool waiting = false;
         for (const Node* a : args_v) {
-            types.push_back(infer_operand_type(*a, st, scope, nullptr));
-            if (!types.back()) return false;
-            waiting |= waits && request_associated_classes(*types.back(), st, scope);
+            NodePtr type = infer_operand_type(*a, st, scope, nullptr);
+            if ((!type || tree_has_dependent_name_ref(*type)) && names_overload_set(*a, st, scope))
+                continue;   // the lookup has read its functions
+            if (!type) return false;
+            waiting |= waits && request_associated_classes(*type, st, scope);
+            types.push_back(std::move(type));
         }
         if (waiting) *waits = true;
-        return !waiting && adl_set_complete(callee, types, args_v.size(), st.target_info());
+        return !waiting && adl_set_complete(callee, types, types.size(), st.target_info());
     }
     if (unqualified) drop_strange_friends(cc, st, scope);
     // #892 — a call through an OBJECT (`f(x)` with `f` a lambda): its

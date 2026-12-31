@@ -1,0 +1,65 @@
+// `template <> template <class U> struct base<int>::two { … };`: the member class template of one class ([temp.expl.spec]/16). It
+// was ignored without a word: `base<int>::two<char>` was made from the template in the class. The instance `base<int>` has it now.
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+
+template <class A> struct base {
+    template <class U> struct two { static constexpr int n = 1; U u; A a; };
+    int f() { return two<short>::n; }
+};
+template <> template <class U> struct base<int>::two {
+    static constexpr int n = 7;
+    U u[3];
+    int g(U x) { u[1] = x; return u[1] + n; }
+    template <class W> struct deep { W w; };
+};
+static_assert(base<int>::two<char>::n == 7 && base<long>::two<char>::n == 1);
+template <class T> int ask(T) { typename base<T>::template two<long> t; return t.n; }
+struct D : base<int> { two<int> mine; };
+template <class T, int N = base<int>::two<T>::n> struct Z { static constexpr int k = N; };
+
+// With default arguments, which stay those of the declaration in the class, and beside it a partial specialization.
+template <class A, int N = 2> struct O {
+    template <class U, int K = N> struct M { static constexpr int v = K; };
+    template <class U, class V = A> struct T { using type = V; };
+    using Q = M<A>;
+    static int own() { return M<char>::v + Q::v; }
+};
+template <> template <class U, int K> struct O<int>::M { static constexpr int v = 10 * K; };
+template <> template <int K> struct O<int>::M<char*, K> { static constexpr int v = 100 * K; };
+template <> template <class U, class W> struct O<int>::T { using type = W*; };
+template <class T> using I = typename O<T>::template M<T*>;
+
+// In a namespace, in a class of the class, and of the member template of a member template.
+namespace n {
+    template <class A, int N> struct Out {
+        struct In { template <class U> struct M { static int f() { return N; } }; };
+        template <class B> struct P { template <class U> struct M { static int f() { return -N; } }; };
+    };
+    template <> template <class U> struct Out<int, 1 + 2>::In::M { static int f() { return 33; } };
+    template <> template <> template <class U> struct Out<int, 3>::P<char>::M { static int f() { return 34; } };
+}
+
+// Declared in the class and defined outside: for one class and for the others.
+template <class A> struct Late { template <class U> struct two; template <class U> int f(U) { return sizeof(two<U>); } };
+template <> template <class U> struct Late<int>::two { U a[5]; };
+template <class A> template <class U> struct Late<A>::two { U a[2]; };
+
+int main() {
+    base<int> b;
+    base<int>::two<long> t;
+    base<int>::two<char>::deep<int> e{5};
+    D d;
+    if (b.f() != 7 || base<char>().f() != 1) return 50;
+    if (t.g(3) != 10 || e.w != 5 || d.mine.g(1) != 8) return 51;
+    if (ask(1) != 7 || ask(1L) != 1) return 52;
+    int a[base<int>::two<char>::n];
+    if (sizeof a != 7 * sizeof(int) || Z<char>::k != 7 || sizeof(base<int>::two<char>{}.u) != 3) return 53;
+    if (O<int>::own() != 40 || O<long>::own() != 4) return 54;
+    if (O<int>::M<char*>::v != 200 || O<int, 3>::M<char*>::v != 3 || I<int>::v != 20 || I<char>::v != 2) return 55;
+    if (!same<O<int>::T<char>::type, int*> || !same<O<long>::T<char>::type, long>) return 56;
+    if (n::Out<int, 3>::In::M<char>::f() != 33 || n::Out<int, 4>::In::M<char>::f() != 4) return 57;
+    if (n::Out<int, 3>::P<char>::M<int>::f() != 34 || n::Out<int, 3>::P<int>::M<int>::f() != -3) return 58;
+    if (Late<int>().f('a') != 5 || Late<long>().f('a') != 2) return 59;
+    return 42;
+}

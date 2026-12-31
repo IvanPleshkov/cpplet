@@ -1664,9 +1664,16 @@ const Declaration* resolve_class_decl(const Node& t,
     } else if (t.kind == NodeKind::QualifiedName) {
         path.reserve(t.children.size());
         for (const auto& c : t.children) {
+            // `typename T::type` with `W::L` for `T`: the argument is one component.
+            if (c->kind == NodeKind::QualifiedName) return class_decl_for_type(t, st, from, st.instance_registry());
             if (c->kind != NodeKind::NameRef) return nullptr;
             path.push_back(c->text);
         }
+        // `typename T::type` with the alias `X` of a function body for `T`: `from`, the scope of the template, does not
+        // see that `X`, or sees another one.
+        const Declaration* const head = path.empty() ? nullptr : t.children[0]->resolved_decl;
+        if (head && head->kind == DeclKind::Type && !head->is_template && !head->is_dependent && head->name == path[0]
+            && head->owning_scope && !scope_inside_template(head->owning_scope)) from = head->owning_scope;
     } else {
         return nullptr;
     }

@@ -601,7 +601,8 @@ bool build_concept_arg_mapping(const Declaration& concept_d,
                                  SubstitutionPackMap& inner_packs_out,
                                  SymbolTable& st,
                                  const Scope* scope,
-                                 bool* waits = nullptr) {
+                                 bool* waits = nullptr,
+                                 bool* guessed = nullptr) {
     if (args.kind != NodeKind::TemplateArgList) return false;
     if (!concept_d.template_decl_node) return false;
     const Node& td = *concept_d.template_decl_node;
@@ -634,11 +635,12 @@ bool build_concept_arg_mapping(const Declaration& concept_d,
         sub = substitute(*args_in, outer_mapping, outer_packs, st.target_info());
     }
     if (!sub.ok || !sub.tree) return false;
-    const long waited_before = class_requests_waited_for();
+    const long waited_before = class_requests_waited_for(), guesses = undecided_alias_pick_count();
     // Nested alias spellings survive substitution verbatim
     // (`const remove_reference_t<int&>&`); reduce them so the
     // concept body's atoms see the underlying types (#494).
     reduce_alias_types_deep(sub.tree, st);
+    if (guessed) *guessed = undecided_alias_pick_count() != guesses;
     // `Same<decltype(t.f()), int>` where no `f` can be called is not satisfied: the operand is
     // judged before its type, which is read from the declaration of `f`, stands for it.
     if (std::any_of(sub.tree->children.begin(), sub.tree->children.end(), [&](const NodePtr& a) {
@@ -1366,13 +1368,13 @@ ConstraintResult eval_concept_id(const Node& tid,
     SubstitutionMap inner_mapping;
     SubstitutionPackMap inner_packs;
     std::vector<NodePtr> storage;   // keeps substituted args alive
-    bool waits = false;
+    bool waits = false, guessed = false;
     if (!build_concept_arg_mapping(*cd, *tid.children[1], mapping, pack_mapping,
                                      storage, inner_mapping, inner_packs, st,
-                                     scope, &waits)) {
+                                     scope, &waits, &guessed)) {
         return waits ? ConstraintResult{true, nullptr, true} : ConstraintResult{false, &tid};
     }
-    return kept_satisfaction(satisfaction_key(address(cd), inner_mapping, inner_packs, scope), tid, inner_mapping, inner_packs, st, scope,
+    ConstraintResult result = kept_satisfaction(satisfaction_key(address(cd), inner_mapping, inner_packs, scope), tid, inner_mapping, inner_packs, st, scope,
                              [&]() -> ConstraintResult {
         static thread_local int depth = 0;
         refuse_too_deep(depth, tid);
@@ -1383,6 +1385,9 @@ ConstraintResult eval_concept_id(const Node& tid,
             ? scope_in_instance(written, scope) : nullptr);
         return evaluate_constraint(*ce, inner_mapping, inner_packs, st, scope);
     });
+    // `C<value_t<I>>` with an alias read from a specialization that is taken on a guess: the type is one, too.
+    if (guessed && !result.satisfied) result.undecided = true;
+    return result;
 }
 
 bool is_type_shaped(NodeKind k) {
@@ -2615,6 +2620,8 @@ ConstraintResult eval_requires_expr(const Node& re,
         if ((e.kind == NodeKind::UnaryOp || e.kind == NodeKind::PostfixUnaryOp
              || e.kind == NodeKind::BinaryOp || e.kind == NodeKind::SubscriptExpr)
             && request_parameter_classes(e, /*nested=*/false)) req_undecided = true;
+        if (e.kind == NodeKind::CallExpr && !e.children.empty() && e.children[0]
+            && waits_for_class_of_variable(*e.children[0], st, eval_scope)) req_undecided = true;
         if (const_builtin_mutation_target(e, st, eval_scope)
             || assignment_provably_deleted(e, st, eval_scope, access_scope)
             || expression_provably_selects_deleted(e, st, eval_scope, access_scope)

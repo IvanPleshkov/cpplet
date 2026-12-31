@@ -361,6 +361,10 @@ NodePtr variable_template_specialization_type(const Node& tid, SymbolTable& st,
                                               const Scope* scope,
                                               const InstanceRegistry* registry);
 
+// The object of `mk<int>(1)`, with a variable template `mk`, or of `mk<int>.f`: asks for the class of the variable where it is
+// a specialization that is not made. True while it waits (deduce_names.cpp).
+bool waits_for_class_of_variable(const Node& object, SymbolTable& st, const Scope* scope);
+
 // While one is alive the answers of `infer_decltype_type` are kept: a question about a
 // specialization asks for the type of one `decltype` thousands of times, and makes no class, binds
 // no name between them. An answer that was cut short is not kept, nor any beyond the next instance.

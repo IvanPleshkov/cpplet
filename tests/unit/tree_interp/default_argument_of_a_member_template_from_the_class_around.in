@@ -1,0 +1,31 @@
+// `base<int>::two<char>` is `base<int>::two<char, int>` with `template <class U, class V = A> struct two` in `base`:
+// where a specialization is chosen the two were different classes (#3495).
+template <class A, class B> struct same { static constexpr bool v = false; };
+template <class A> struct same<A, A> { static constexpr bool v = true; };
+
+template <class A> struct base {
+    template <class U, class V = A, class W = V*> struct two { V v{}; W w{}; };
+    template <class U, int N = int(sizeof(A))> struct sized { char a[N]; };
+};
+template <class T> struct Box {};
+
+template <class T> struct tr { static constexpr int v = 1; };
+template <> struct tr<base<int>::two<char, int>> { static constexpr int v = 2; };
+template <> struct tr<Box<base<long>::two<char>>> { static constexpr int v = 3; };
+template <class T> struct tr<Box<base<int>::two<T, int>>*> { static constexpr int v = 4 + sizeof(T); };
+
+base<int>::two<char> l;
+base<long>::two<char> k;
+
+int main() {
+    if (!same<decltype(l), base<int>::two<char, int>>::v) return 50;
+    if (!same<base<int>::two<char, int, int*>, decltype(l)>::v) return 51;
+    if (same<decltype(l), base<int>::two<char, long>>::v || same<decltype(l), decltype(k)>::v) return 52;
+    if (same<base<int>::two<char, long>, decltype(k)>::v) return 53;
+    if (tr<base<int>::two<char>>::v != 2 || tr<base<long>::two<char>>::v != 1) return 54;
+    if (tr<Box<base<long>::two<char, long>>>::v != 3) return 55;
+    if (tr<Box<base<int>::two<char>>*>::v != 5 || tr<Box<base<int>::two<char, long>>*>::v != 1) return 56;
+    if (!same<base<short>::sized<int>, base<short>::sized<int, 2>>::v) return 57;
+    if (same<base<short>::sized<int>, base<short>::sized<int, 3>>::v) return 58;
+    return 42;
+}

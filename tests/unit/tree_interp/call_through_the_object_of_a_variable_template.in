@@ -1,0 +1,40 @@
+// #3456 — `mk<T>(s)` with a variable template `mk` calls the `operator()` of an object ([over.call.object]): a requirement asks its
+// constraint, and the type of the call is known before anything else has made the class of the object. Success is 42.
+template <class A, class B> inline constexpr bool same = false;
+template <class A> inline constexpr bool same<A, A> = true;
+
+template <class T> struct box { T v; constexpr auto twice() const { return v + v; } };
+template <class T> struct make {
+    template <class U> requires (sizeof(T) > 4) constexpr auto operator()(U u) const noexcept { return box<T>{T(u)}; }
+};
+template <class T> inline constexpr make<T> mk{};
+template <class T, class S> concept can_make = requires(S& s) { mk<T>(s); };
+
+// Another specialization in each question: nothing has named its class before.
+static_assert(same<decltype(mk<long long>(2)), box<long long>>);
+static_assert(same<decltype((mk<double>)(2)), box<double>>);
+static_assert(same<decltype(mk<unsigned long long>.operator()(2)), box<unsigned long long>>);
+static_assert(!can_make<int, int>);
+
+template <class T> struct read {
+    constexpr T operator()(int i) const { return T(i); }
+    int operator()(const char*) const = delete;
+};
+namespace lib { template <class T> constexpr read<T> as{}; }
+template <class T, class S> concept can_read = requires(S s) { lib::as<T>(s); };
+
+template <class T> inline constexpr box<T> held{T(21)};
+static_assert(same<decltype(held<short>.twice()), int>);
+
+template <class T, class U> int pick(U u) requires requires { mk<T>(u); } { return int(mk<T>(u).v); }
+template <class T> int pick(...) { return 7; }
+
+int main() {
+    if (can_make<int, int> || can_make<char, int>) return 50;
+    if (!can_make<long long, int> || !can_make<double, char>) return 51;
+    if (can_read<int, const char*> || can_read<int, int*>) return 52;
+    if (!can_read<int, int> || !can_read<char, short>) return 53;
+    if (pick<int>(5) != 7 || pick<long long>(5) != 5) return 54;
+    if (mk<double>(3).v != 3.0 || lib::as<int>(4) != 4 || held<long long>.twice() != 42) return 55;
+    return 42;
+}

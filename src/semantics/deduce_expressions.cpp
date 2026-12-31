@@ -1188,8 +1188,16 @@ static NodePtr infer_type_as_spelled(const Node& expr,
             // not `ar<S>` has been instantiated yet). A type callee
             // (`S()`, a functional cast) and a callee nothing ranks
             // answer null here and keep the arms below.
+            // A copy of an alias template's body still has the pins of the pattern: `pointer_of<int>()` is not a call of the
+            // primary, whose `auto` stands for no type.
+            const auto undeduced_pattern = [&] {
+                const Declaration* const f = expr.resolved_decl;
+                return f->kind == DeclKind::Function && f->is_template && f->ast_node && !f->ast_node->children.empty()
+                    && f->ast_node->children[0] && type_contains_auto_anchor(*f->ast_node->children[0])
+                    && !tree_has_dependent_name_ref(expr);
+            };
             if (t_unevaluated_operand && expr.kind == NodeKind::CallExpr
-                && !expr.resolved_decl && expr.children.size() >= 2
+                && (!expr.resolved_decl || undeduced_pattern()) && expr.children.size() >= 2
                 && expr.children[0] && expr.children[1]
                 && expr.children[1]->kind == NodeKind::ArgList
                 && (expr.children[0]->kind == NodeKind::NameRef
@@ -2349,8 +2357,13 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                     || expr.children[0]->kind == NodeKind::ParenExpr
                     || expr.children[0]->kind == NodeKind::NamedCast
                     || expr.children[0]->kind == NodeKind::SubscriptExpr
-                    || expr.children[0]->kind == NodeKind::UnaryOp)) {
+                    || expr.children[0]->kind == NodeKind::UnaryOp
+                    || value_category::names_variable_template(*expr.children[0]))) {
                 const Node& obj = *expr.children[0];
+                if (waits_for_class_of_variable(obj, st, scope)) {
+                    note_undecided_alias_pick();
+                    return nullptr;
+                }
                 auto name = std::make_unique<Node>();
                 name->kind = NodeKind::NameRef;
                 name->text = "operator()";
@@ -3949,6 +3962,10 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                         return ret_copy;
                     }
                 }
+            }
+            if (waits_for_class_of_variable(*expr.children[0], st, scope)) {
+                note_undecided_alias_pick();
+                return nullptr;
             }
             NodePtr recv = infer_type(*expr.children[0], st, scope, registry);
             if (!recv) return nullptr;

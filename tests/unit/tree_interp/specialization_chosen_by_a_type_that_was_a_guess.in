@@ -1,0 +1,39 @@
+// #3456 — `value_of<Up>` is one of two specializations, and which one is not known before `found<Up>` is made: a concept that is
+// given the type of the one taken on a guess is not refuted by it. `A<It<Up>>` was the primary. Success is 42.
+template <class T> T&& val() noexcept;
+template <class A, class B> inline constexpr bool same = false;
+template <class A> inline constexpr bool same<A, A> = true;
+
+struct Up { using value_type = int; int n; int operator*() const { return n; } };
+struct Down { using value_type = int*; int n; int operator*() const { return n; } };
+template <class V> struct proxy { V v; const V* operator->() const { return &v; } };
+template <class T> using ref_t = decltype(*val<T&>());
+template <class T, class U> concept made_from = __is_constructible(T, U);
+
+template <class T> struct read {};
+template <class T> requires requires { typename T::value_type; } struct read<T> { using value_type = typename T::value_type; };
+template <class T> concept names_all = requires { typename T::pointer; typename T::value_type; };
+template <class T> concept steps = requires(T& t) { *t; t.next(); };
+template <class T> struct found {};
+template <class T> requires names_all<T> struct found<T> { using value_type = typename T::value_type; };
+template <class T> requires (!names_all<T>) && steps<T> struct found<T> { using value_type = typename read<T>::value_type; };
+template <class T, class = void> struct traits : found<T> {};
+template <class T> struct value_of : read<T> {};
+template <class T> requires requires { typename traits<T>::value_type; }
+struct value_of<T> { using value_type = typename traits<T>::value_type; };
+template <class T> using value_t = typename value_of<T>::value_type;
+
+template <class I> struct It {
+    I i;
+    constexpr auto operator->() const requires made_from<value_t<I>, ref_t<I>> { return proxy<int>{*i}; }
+};
+template <class T> struct A { using type = int; };
+template <class T> requires requires(const T& i) { i.operator->(); }
+struct A<T> { using type = decltype(val<const T&>().operator->()); };
+
+int main() {
+    if (same<A<It<Up>>::type, int>) return 50;
+    if (!same<A<It<Down>>::type, int>) return 51;   // no `int*` is made from an `int`: the primary
+    It<Up> it{{42}};
+    return *it.operator->().operator->();
+}

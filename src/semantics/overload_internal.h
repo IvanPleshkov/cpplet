@@ -741,6 +741,10 @@ bool holds_requires_or_fold(const Node& n);
 // `typename Q::template in<int>` or `typename Q::K::template in<int>::type` with a class put in for `Q`: `K` and `in` are
 // the members of that class from now on.
 void name_member_templates(Node& type, SymbolTable& st);
+// `Derived::in<int>` where a base of `Derived` declares `in`: it is `Base::in<int>`, one class, and is named so from now
+// on. `Waits`: `Derived`, or one of its bases that may have the name, is no instance yet.
+enum class InheritedTemplate { None, Named, Waits };
+InheritedTemplate name_inherited_member_template(Node& id, SymbolTable& st, InstanceRegistry& registry);
 
 }  // namespace overload_internal
 

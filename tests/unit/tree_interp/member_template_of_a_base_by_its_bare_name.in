@@ -1,0 +1,73 @@
+// `two<char>` in a class derived from `base<int>` is `base<int>::two<char>`, one class however it is named, also
+// before `base<int>` is made (#3495).
+template <class A, class B> struct same { static constexpr bool v = false; };
+template <class A> struct same<A, A> { static constexpr bool v = true; };
+
+template <class A> struct base {
+    template <class U, class V = A> struct two {
+        using type = V;
+        U u{};
+        V w{};
+        int size() const { return sizeof(V); }
+    };
+};
+
+struct User : base<int> {
+    two<char> t;
+    two<char>::type n = 5;
+    using X = two<char>;
+    static int f(two<char>*) { return 1; }
+    static int f(two<long>*) { return 2; }
+    template <class T> static int g(two<T>) { return sizeof(T); }
+};
+struct Other : base<long> { two<char> t; };
+struct Mid : base<int> {};
+struct OfMid : Mid { two<char> t; };
+template <class T> struct mid : base<T> {};
+struct OfTemplate : mid<int> { two<char> t; };
+struct Around : Mid {
+    struct In : base<long> { two<char> t; };
+    In in;
+    two<char> t;
+};
+
+// The base of `In` has no name yet when names are resolved: `two` is not looked for in the base of the class around.
+template <class T> struct Wrap { using type = base<T>; };
+struct Outer : base<int> {
+    struct In : Wrap<long>::type { two<char> t; };
+    In in;
+};
+
+// The one that is not found in the bases that depend on a parameter ([temp.dep]/3).
+template <class U> struct three { using type = U*; };
+template <class A> struct has_three { template <class U> struct three { using type = U; }; };
+template <class T> struct Dependent : has_three<T> { three<char> t; };
+
+template <class T> int which(base<int>::two<T>) { return sizeof(T); }
+int which(...) { return 0; }
+
+int main() {
+    User u;
+    Other o;
+    OfMid m;
+    OfTemplate p;
+    Around a;
+    Dependent<int> d;
+    if (!same<decltype(u.t)::type, int>::v) return 50;
+    if (!same<decltype(User::t), base<int>::two<char>>::v) return 51;
+    if (!same<decltype(u.n), int>::v || u.n + u.t.size() != 5 + int(sizeof(int))) return 52;
+    if (!same<User::X, base<int>::two<char>>::v) return 53;
+    if (same<decltype(u.t), decltype(o.t)>::v) return 54;
+    if (!same<decltype(o.t)::type, long>::v || o.t.size() != sizeof(long)) return 55;
+    if (!same<decltype(m.t), decltype(u.t)>::v) return 56;
+    if (!same<decltype(p.t), decltype(u.t)>::v) return 57;
+    if (!same<decltype(a.t), decltype(u.t)>::v || !same<decltype(a.in.t), decltype(o.t)>::v) return 58;
+    if (!same<decltype(d.t)::type, char*>::v) return 59;
+    base<int>::two<long> x;
+    if (User::f(&x) != 2 || User::f(&u.t) != 1) return 60;
+    if (User::g(x) != sizeof(long) || User::g(u.t) != 1) return 61;
+    if (which(u.t) != 1 || which(o.t) != 0) return 62;
+    Outer outer;
+    if (!same<decltype(outer.in.t.w), long>::v || outer.in.t.size() != sizeof(long)) return 63;
+    return 42;
+}

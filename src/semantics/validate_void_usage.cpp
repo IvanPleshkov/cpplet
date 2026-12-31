@@ -8,7 +8,9 @@
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 
+#include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -169,6 +171,12 @@ bool is_void_call(const Node* e, Scope* from, const SymbolTable& st) {
     e = peel_parens(e);
     if (!e || e->kind != NodeKind::CallExpr) return false;
     if (e->children.empty() || !e->children[0]) return false;
+    // `f(t)` in a template calls what its arguments find.
+    const std::function<bool(const Node&)> names_something = [&](const Node& n) {
+        return n.kind == NodeKind::NameRef
+            || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && names_something(*c); }); };
+    if (scope_inside_template(from) && e->children[0]->kind == NodeKind::NameRef && !e->children[0]->is_global_qualified
+        && e->children.size() > 1 && e->children[1] && names_something(*e->children[1])) return false;
     const Declaration* fd = sole_function_decl(*e->children[0], from, st);
     if (!fd) return false;
     return is_void_type(declared_return_type(*fd->ast_node));

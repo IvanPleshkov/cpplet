@@ -1726,6 +1726,55 @@ void name_member_templates(Node& type, SymbolTable& st) {
     }
 }
 
+// The class template `name` of the class `cls` or of a base of it. `waits`: not all of these classes are made.
+static const Declaration* member_template_named(const Declaration& cls, std::string_view name, SymbolTable& st, bool& waits,
+                                                int depth = 0) {
+    if (cls.template_decl_node) {
+        waits = true;
+        return nullptr;
+    }
+    const Scope* const members = class_scope_of(cls);
+    if (const auto* const own = members ? members->find_direct(name) : nullptr; own && !own->empty())
+        return own->front() && own->front()->is_template && own->front()->kind == DeclKind::Type ? own->front() : nullptr;
+    const Declaration* found = nullptr;
+    for (const Declaration* const base : concrete_member_bases(&cls, st, st.instance_registry())) {
+        const Declaration* const of_base = base && depth < 64 ? member_template_named(*base, name, st, waits, depth + 1) : nullptr;
+        if (of_base && found && found != of_base) return nullptr;
+        if (of_base) found = of_base;
+    }
+    return found;
+}
+
+InheritedTemplate name_inherited_member_template(Node& id, SymbolTable& st, InstanceRegistry& registry) {
+    Node* const head = id.kind == NodeKind::TemplateId && id.children.size() > 1 ? id.children[0].get() : nullptr;
+    if (!head || head->kind != NodeKind::QualifiedName || head->children.size() < 2 || !head->children.back()
+        || head->children.back()->kind != NodeKind::NameRef || head->is_dependent) return InheritedTemplate::None;
+    NodePtr path = deep_copy(*head);
+    path->children.pop_back();
+    path->resolved_decl = nullptr;
+    const Node& before = path->children.size() == 1 ? *path->children[0] : *path;
+    const Declaration* const cls = class_decl_for_type(before, st, nullptr, st.instance_registry());
+    if (!cls || cls->kind != DeclKind::Type || !cls->ast_node || cls->ast_node->kind != NodeKind::ClassDecl)
+        return InheritedTemplate::None;
+    bool waits = false;
+    const Declaration* const member = member_template_named(*cls, head->children.back()->text, st, waits);
+    if (waits) return InheritedTemplate::Waits;
+    const Scope* const home = member ? member->owning_scope : nullptr;
+    const Declaration* const owner = home && home->kind == ScopeKind::Class ? home->owning_decl : nullptr;
+    if (!owner || owner == cls || owner->template_decl_node) return InheritedTemplate::None;
+    NodePtr named = std::make_unique<Node>();
+    named->kind = NodeKind::QualifiedName;
+    named->start_loc = head->start_loc;
+    named->end_loc = head->end_loc;
+    named->resolved_decl = const_cast<Declaration*>(member);
+    named->children.push_back(named_class(*owner, id));
+    named->children.push_back(deep_copy(*head->children.back()));
+    named->children.back()->resolved_decl = nullptr;
+    std::swap(id.children[0], named);
+    registry.retire(std::move(named));   // other requests point into it
+    return InheritedTemplate::Named;
+}
+
 namespace {
 
 // #2845 — the constraint's NORMAL FORM ([temp.constr.normal]),

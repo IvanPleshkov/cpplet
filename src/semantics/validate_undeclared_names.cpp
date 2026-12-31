@@ -74,6 +74,12 @@ struct Checker {
         const auto& waiting = st.classes_with_unnamed_base;
         for (const Scope* s = waiting.empty() ? nullptr : from; s; s = s->lambda_enclosing ? s->lambda_enclosing : s->parent)
             if (s->kind == ScopeKind::Class && std::count(waiting.begin(), waiting.end(), s->owning_decl)) return true;
+        // A member of `base<int>`, a base that is not made yet: lookup reads the functions of its template alone.
+        for (const Scope* s = from; s; s = s->lambda_enclosing ? s->lambda_enclosing : s->parent) {
+            bool unknown = false;
+            if (s->kind == ScopeKind::Class && s->owning_decl
+                && (uninstantiated_base_member(st, s->owning_decl, name, &unknown, /*unqualified=*/true) || unknown)) return true;
+        }
         // The closure of a lambda in a member initializer or a default argument has no such edge.
         for (const Scope* s = from; s; s = s->parent) {
             if (s->kind != ScopeKind::Class || s->lambda_enclosing || !s->owning_decl

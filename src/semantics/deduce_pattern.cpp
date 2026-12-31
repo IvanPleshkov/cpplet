@@ -1938,6 +1938,11 @@ bool deduce_pattern(const Node& pattern,
             } else {
                 a_full = complete_defaulted_template_args(*arg_list_owner, ti);
             }
+            // `base<int>::two<T>`, a member of an instance: the default for its second parameter is written there.
+            if (SymbolTable* const st = t_derived_base_ctx ? t_derived_base_ctx->st : t_ttp_symbols; st && !p_full && !a_full) {
+                const Declaration* named = nullptr;
+                (pn < an ? p_full : a_full) = complete_member_template_id(pn < an ? pattern : *arg_list_owner, *st, &named);
+            }
             const Node& p2 = p_full ? *p_full : pattern;
             const Node& a2 = a_full ? *a_full : *arg_list_owner;
             if ((!p_full && !a_full) || p2.children.size() < 2

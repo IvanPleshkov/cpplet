@@ -2489,6 +2489,9 @@ bool request_constraint_decltype_classes(const Node& tree, SymbolTable& st,
                 && n.children[0]) {
                 need_type_of(*n.children[0], sc,
                              n.punct_id == PunctuatorId::Arrow);
+            } else if (n.kind == NodeKind::CallExpr && !n.children.empty() && n.children[0]
+                       && value_category::names_variable_template(*ast_helpers::peel_parens(n.children[0].get()))) {
+                need_type_of(*n.children[0], sc, false);
             } else if (n.kind == NodeKind::QualifiedName) {
                 for (std::size_t i = 0; i + 1 < n.children.size(); ++i) {
                     if (n.children[i]

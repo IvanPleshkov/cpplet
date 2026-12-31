@@ -5758,6 +5758,13 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                 tid = h->children.back().get();
                 leaf = tid->children[0].get();
             }
+            // `template <> template <class U> struct O<int>::M { … };`: the member template of one class. It has no argument
+            // list; the path stands for it.
+            if (!tid && h->kind == NodeKind::QualifiedName && h->children.size() > 1 && !td.children[0]->children.empty()
+                && h->children.back() && h->children.back()->kind == NodeKind::NameRef
+                && std::any_of(h->children.begin(), h->children.end(),
+                               [](const NodePtr& c) { return c && c->kind == NodeKind::TemplateId; }))
+                st.note_qualified_specialization(h->children.back()->text, h, h);
             if (leaf && leaf->kind == NodeKind::NameRef) {
                 const Node* args =
                     (tid->children.size() >= 2 && tid->children[1]

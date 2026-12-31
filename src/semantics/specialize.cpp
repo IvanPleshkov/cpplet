@@ -1283,6 +1283,53 @@ bool holds_alias_template_id(const Node& n, const SymbolTable* st) {
         || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && holds_alias_template_id(*c, st); });
 }
 
+// Gives `base<int>::two<char>` in `n` the default arguments that `base<int>` has for its `two`, in which a parameter of
+// `base` may be. Was there one?
+bool add_defaults_of_members(Node& n, SymbolTable& st) {
+    bool changed = false;
+    for (const NodePtr& c : n.children) changed = (c && add_defaults_of_members(*c, st)) || changed;
+    if (n.kind != NodeKind::TemplateId || n.children.size() < 2 || n.children[0]->kind != NodeKind::QualifiedName
+        || class_template_primary_of(*n.children[0])) return changed;
+    const Declaration* named = nullptr;
+    NodePtr whole = complete_member_template_id(n, st, &named);
+    if (!whole) return changed;
+    if (whole->children[1]->children.size() > n.children[1]->children.size()) {
+        n.children[1] = std::move(whole->children[1]);
+        changed = true;
+    }
+    auto&& args = n.children[1]->children;
+    const auto& params = named->template_decl_node->children[0]->children;
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        args[i]->is_default_filled_arg = false;   // or they are taken off again
+        // `long N = sizeof(T)` is a `long`, and so is the 2 of `in<char, 2>` ([temp.arg.nontype]/2).
+        if (i >= params.size() || params[i]->is_pack || params[i]->kind != NodeKind::TemplateNonTypeParam
+            || params[i]->children.empty() || !params[i]->children[0] || semantics::nttp_param_is_reference(*params[i])) continue;
+        NodePtr value = semantics::fold_template_arg(*args[i], st);
+        const bool folded = value != nullptr;
+        if (!folded && args[i]->kind == NodeKind::IntegerLit) value = deep_copy(*args[i]);
+        const bool typed = value && value->kind == NodeKind::IntegerLit
+            && semantics::stamp_literal_as_type(*value, *params[i]->children[0], st.target_info());
+        if (!folded && (!typed || (value->type_modifiers == args[i]->type_modifiers && value->int_value == args[i]->int_value))) continue;
+        args[i] = std::move(value);
+        changed = true;
+    }
+    return changed;
+}
+
+bool names_member_by_path(const Node& n) {
+    return (n.kind == NodeKind::TemplateId && !n.children.empty() && n.children[0]
+            && n.children[0]->kind == NodeKind::QualifiedName && !n.children[0]->resolved_decl)
+        || std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return c && names_member_by_path(*c); });
+}
+
+NodePtr with_defaults_of_members(const Node& type, SymbolTable& st) {
+    if (!names_member_by_path(type) || tree_has_dependent_name_ref(type)) return nullptr;
+    NodePtr out = deep_copy(type);
+    if (!add_defaults_of_members(*out, st)) return nullptr;
+    semantics::fold_template_arg_constants(*out, st);   // `int N = int(sizeof(T))`
+    return out;
+}
+
 bool try_match_spec_list(SymbolTable& st,
                          const Declaration& spec,
                          const std::vector<const Node*>& args,
@@ -1636,6 +1683,11 @@ bool try_match_spec_list(SymbolTable& st,
         if (const Node* t = decltype_declared_type(a)) return t;
         if (const Node* t = peel_alias_once(a)) return t;
         if (const Node* t = peel_member_alias(a)) return t;
+        if (NodePtr t = with_defaults_of_members(a, st)) {
+            const Node* raw = t.get();
+            out.mapping_storage.push_back(std::move(t));
+            return raw;
+        }
         last_hop_typed = false;
         // A non-type argument written as a constant EXPRESSION.
         // Routed through the pipeline's own evaluator — the very
@@ -2692,8 +2744,9 @@ bool try_match_spec_list(SymbolTable& st,
 
     // The pattern `Id<const T&>` is matched as the type it stands for, `T&` ([temp.alias]/2).
     auto match_at = [&](const Node& written, const Node& arg) -> bool {
-        if (!holds_alias_template_id(written, &st)) return match_type_at(written, arg);
-        NodePtr pattern = deep_copy(written);
+        NodePtr pattern = with_defaults_of_members(written, st);
+        if (!pattern && !holds_alias_template_id(written, &st)) return match_type_at(written, arg);
+        if (!pattern) pattern = deep_copy(written);
         expand_alias_template_ids(pattern, st);
         out.mapping_storage.push_back(std::move(pattern));
         return match_type_at(*out.mapping_storage.back(), arg);
@@ -5157,12 +5210,20 @@ EnclosingInstance class_of_head(const Node& head, const Declaration& primary,
 
 namespace {
 
-// `template <> template <class U> struct O<int>::M<U *> { … };` is in no list an
-// instance of `M` is chosen from. Its name is not completed then: it would find
-// the class of the template, silently.
+// `template <> template <class U> struct O<int>::P<char>::M<U *> { … };` is in no list an instance of `M` is chosen from:
+// only the member templates of one class, `O<int>::M<U *>`, are put into its instance (`splice_member_specialization`). The
+// name of such a template is not completed: it would find the class of the template, silently.
 bool has_unplaced_partial_specialization(const Declaration& member, const SymbolTable& st) {
-    for (const Node* args : st.qualified_specializations_named(member.name))
-        if (!args || any_dependent_node(*args)) return true;
+    for (const Node* args : st.qualified_specializations_named(member.name)) {
+        if (!args) return true;
+        if (!any_dependent_node(*args)) continue;
+        const Node* const head = st.qualified_specialization_head(args);
+        const Node* const path = head && head->kind == NodeKind::TemplateId && !head->children.empty() ? head->children[0].get() : nullptr;
+        if (!path || path->kind != NodeKind::QualifiedName || !path->children[0] || path->children[0]->kind != NodeKind::TemplateId
+            || any_dependent_node(*path->children[0])
+            || std::any_of(path->children.begin() + 1, path->children.end(),
+                           [](const NodePtr& c) { return !c || c->kind != NodeKind::NameRef; })) return true;
+    }
     return false;
 }
 

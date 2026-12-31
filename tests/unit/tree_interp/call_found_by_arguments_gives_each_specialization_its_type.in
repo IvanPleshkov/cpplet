@@ -1,0 +1,72 @@
+// #3456, case 4: `g(t)` in a template is a call of what each specialization finds by its arguments ([temp.dep.candidate]).
+// The type of the one `g` that the name finds in the template was taken for the type of the call, for `auto`,
+// `decltype(auto)` and an `auto` variable, wherever it was asked before the specialization was made: `decltype(call(d))` was
+// `int` where the call gives a `double`.
+template <class A, class B> inline constexpr bool same = false;
+template <class A> inline constexpr bool same<A, A> = true;
+template <class T> T&& val() noexcept;
+
+int g(int i) { return i; }
+template <class T> auto call(T t) { return g(t); }
+template <class T> auto through_variable(T t) { auto r = g(t); return r; }
+template <class T> auto twice(T t) { const auto& r = g(t); auto s = r; return s + s; }
+template <class T> decltype(auto) forward(T&& t) { return g(t); }
+template <class T> auto in_argument(T t) { return ::same<decltype(g(t)), int> ? g(g(t)) : 7; }
+template <class T> struct Holder {
+    T t;
+    auto get() { return g(t); }
+    auto two() { auto x = g(t); return x + x; }
+};
+
+namespace n {
+struct D { double v; };
+double g(D d) { return d.v; }
+struct R { long v; };
+long& g(R& r) { return r.v; }
+}
+
+// The function that is found in the template is deleted: the poison pill of the ranges library. Its type was `void`.
+namespace pill {
+void f() = delete;
+void h(auto&) = delete;
+template <class T> constexpr decltype(auto) call(T&& t) { return f(static_cast<T&&>(t)); }
+template <class T> constexpr decltype(auto) call_h(T&& t) { return h(t); }
+template <class T> constexpr auto keep(T&& t) { auto r = f(static_cast<T&&>(t)); return r; }
+}
+template <class I> struct C {
+    I i;
+    friend constexpr int&& f(const C& c) { return static_cast<int&&>(*c.i); }
+    friend constexpr long h(C&) { return 3; }
+};
+
+// `void` of the function found in the template is not the type of the initializer.
+void nothing(int) {}
+template <class T> auto value(T t) { auto r = nothing(t); return r; }
+namespace n { char nothing(D) { return 'n'; } }
+
+static_assert(same<decltype(call(1)), int> && same<decltype(call(n::D{})), double>);
+static_assert(same<decltype(through_variable(1)), int> && same<decltype(through_variable(n::D{})), double>);
+static_assert(same<decltype(twice(n::D{})), double>);
+static_assert(same<decltype(forward(val<n::R&>())), long&> && same<decltype(forward(1)), int>);
+static_assert(same<decltype(pill::call(val<C<int*>&>())), int&&> && same<decltype(pill::call_h(val<C<int*>&>())), long>);
+static_assert(same<decltype(pill::keep(val<C<int*>&>())), int>);
+static_assert(same<decltype(value(n::D{})), char>);
+decltype(call(n::D{})) half = 0.5;
+
+int main() {
+    if (call(3) != 3 || call(n::D{1.5}) != 1.5 || half != 0.5) return 50;
+    if (through_variable(3) != 3 || through_variable(n::D{1.5}) != 1.5) return 51;
+    if (twice(3) != 6 || twice(n::D{1.5}) != 3) return 52;
+    n::R r{4};
+    forward(r) = 5;
+    if (r.v != 5 || forward(2) != 2) return 53;
+    Holder<n::D> d{{2.5}};
+    Holder<int> i{4};
+    if (d.get() != 2.5 || d.two() != 5 || i.get() != 4 || i.two() != 8) return 54;
+    int k = 9;
+    C<int*> c{&k};
+    if (pill::call(c) != 9 || pill::call_h(c) != 3 || pill::keep(c) != 9) return 55;
+    if (value(n::D{}) != 'n') return 56;
+    if (in_argument(6) != 6 || in_argument(n::D{1.5}) != 7) return 57;
+    return 42;
+}

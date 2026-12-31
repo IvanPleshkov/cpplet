@@ -1,0 +1,39 @@
+// A template argument that is an alias of a function body, `f<X>(a)` with `using X = D;`: `typename T::type` in a
+// parameter names the member of `D`, though the scope of the template does not see `X`, or sees another one. `f(...)` was
+// called, for the class had no conversion from the argument.
+struct Tag {};
+struct Box { int v = 1; Box() {} Box(Tag) : v(7) {} };
+struct Other { int v = 2; };
+struct Has { using type = Box; struct In { int v; In(Tag) : v(9) {} }; };
+struct Not { using type = Other; struct In {}; };
+using Y = Not;
+
+template <class T> int by_value(typename T::type b) { return b.v; }
+template <class T> int by_value(...) { return 2; }
+template <class T> int by_reference(const typename T::type& b) { return b.v; }
+template <class T> int by_reference(...) { return 2; }
+template <class T> int nested(typename T::In b) { return b.v; }
+template <class T> int nested(...) { return 2; }
+template <class T> struct Wrap { using type = T; };
+template <class T> int outer(T) {
+    using X = Wrap<T>;
+    return by_value<X>(Tag{});
+}
+
+int main() {
+    using X = Has;
+    typedef Has Z;
+    if (by_value<X>(Tag{}) != 7) return 50;
+    if (by_reference<X>(Tag{}) != 7) return 51;
+    if (by_value<Z>(Tag{}) != 7 || nested<X>(Tag{}) != 9) return 52;
+    if (by_value<X>(3) != 2) return 53;
+    {
+        using Y = Has;   // and not the one of the namespace
+        if (by_value<Y>(Tag{}) != 7 || by_reference<Y>(Tag{}) != 7) return 54;
+    }
+    if (by_value<Y>(Tag{}) != 2 || nested<Y>(Tag{}) != 2) return 55;
+    if (outer(Box{}) != 7) return 56;
+    const Tag t;
+    auto l = [&t] { using V = X; return by_value<V>(t); };
+    return l() == 7 ? 42 : 57;
+}

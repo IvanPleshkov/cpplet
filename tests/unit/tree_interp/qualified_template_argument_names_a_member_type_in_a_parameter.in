@@ -1,0 +1,35 @@
+// #3495: `typename T::type` in a parameter with the argument `W::L` for `T` is `W::L::type`. The parameter was a type
+// that no argument converts to, and `f(...)` was called.
+struct Tag {};
+struct Box { int v = 1; Box() {} Box(Tag) : v(42) {} };
+struct W {
+    struct L { using type = Box; struct Q { using type = Box; }; };
+    using type = int;
+};
+struct Derived : W {};
+namespace n {
+struct M { using type = Box; };
+namespace k { struct M { using type = Box; }; }
+}
+template <class T> struct Gen { using type = T; struct I { using type = T; }; };
+
+template <class T> int by_value(typename T::type b) { return b.v; }
+template <class T> int by_value(...) { return 2; }
+template <class T> int by_reference(const typename T::type& b) { return b.v; }
+template <class T> int by_reference(...) { return 2; }
+
+int main() {
+    if (by_value<W::L>(Tag{}) != 42 || by_reference<W::L>(Tag{}) != 42) return 50;
+    if (by_value<W::L::Q>(Tag{}) != 42) return 51;
+    if (by_value<n::M>(Tag{}) != 42 || by_value<n::k::M>(Tag{}) != 42) return 52;
+    if (by_value<Gen<Box>>(Tag{}) != 42) return 53;
+    if (by_value<Gen<Box>::I>(Tag{}) != 42 || by_reference<Gen<Box>::I>(Tag{}) != 42) return 54;
+    if (by_value<Derived::L>(Tag{}) != 42) return 55;
+    struct Local { using type = Box; };
+    if (by_value<Local>(Tag{}) != 42) return 56;
+    using N = n::k::M;
+    using I = Gen<Box>::I;
+    if (by_value<N>(Tag{}) != 42 || by_value<I>(Tag{}) != 42) return 57;
+    if (by_value<W::L>(3) != 2) return 58;
+    return 42;
+}

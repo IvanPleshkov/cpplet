@@ -1874,9 +1874,11 @@ bool renaming_captures(const Node& n, const std::vector<std::string_view>& from,
                        [&](const NodePtr& c) { return c && renaming_captures(*c, from, to); });
 }
 
-// Has the member class template `leaf` a specialization of its own in one instance,
-// `template <> template <class U> struct O<int>::I { ... };`? No instance chooses it, so
-// the template keeps its declaration alone, and a use of it is refused.
+bool is_template_id_then_names(const Node& qn);
+
+// Has the member class template `leaf` a specialization of its own that no instance chooses,
+// `template <> template <class U> struct O<int>::P<char>::I { ... };`? The template keeps its
+// declaration alone then, and a use of it is refused. The one of `O<int>::I` is put into `O<int>`.
 bool specialized_in_an_instance(const std::vector<ChildList*>& scope, std::string_view leaf) {
     const auto is_one = [&](const NodePtr& d) {
         if (!d || d->kind != NodeKind::TemplateDecl || d->children.size() < 2 || !d->children[0]
@@ -1889,7 +1891,7 @@ bool specialized_in_an_instance(const std::vector<ChildList*>& scope, std::strin
         n = n->children[0].get();
         if (n && n->kind == NodeKind::TemplateId && !n->children.empty()) n = n->children[0].get();
         return n && n->kind == NodeKind::QualifiedName && !n->children.empty()
-            && n->children.back() && n->children.back()->text == leaf;
+            && n->children.back() && n->children.back()->text == leaf && !is_template_id_then_names(*n);
     };
     return std::any_of(scope.begin(), scope.end(), [&](const ChildList* list) {
         return std::any_of(list->begin(), list->end(), is_one);
@@ -2517,6 +2519,71 @@ Node* splice_member_template_of_instance(Node& class_decl, const Node& def) {
     return target;
 }
 
+// The path `C<int>::M` in the head of the class template definition `tmpl`, `struct C<int>::M {...}` or
+// `struct C<int>::M<U*> {...}`. Null for another template.
+const Node* member_class_template_path(const Node& tmpl) {
+    const Node* const cls = tmpl.children.size() == 2 ? tmpl.children[1].get() : nullptr;
+    if (!cls || cls->kind != NodeKind::ClassDecl || cls->children.empty() || !cls->children[0]) return nullptr;
+    const Node* path = cls->children[0].get();
+    if (path->kind == NodeKind::TemplateId && !path->children.empty()) path = path->children[0].get();
+    return path && is_template_id_then_names(*path) && path->children.back()->kind == NodeKind::NameRef ? path : nullptr;
+}
+
+// The class template `name` that `tmpl` declares, or a partial specialization of it. Null for another template.
+const Node* class_template_named(const Node* tmpl, std::string_view name) {
+    const Node* const cls = tmpl && tmpl->kind == NodeKind::TemplateDecl && tmpl->children.size() == 2
+        ? tmpl->children[1].get() : nullptr;
+    if (!cls || cls->kind != NodeKind::ClassDecl || cls->children.empty() || !cls->children[0]) return nullptr;
+    const Node* leaf = cls->children[0].get();
+    if (leaf->kind == NodeKind::TemplateId && !leaf->children.empty()) leaf = leaf->children[0].get();
+    return leaf && leaf->kind == NodeKind::NameRef && leaf->text == name ? cls : nullptr;
+}
+
+// `template <> template <class U> struct C<int>::M {...}` in the instance: `def` takes the place of its member template
+// `M`, and the partial specializations that the class template has for `M` are none of this one ([temp.spec.partial.member]/2).
+// `struct C<int>::M<U*> {...}` stands beside them.
+Node* splice_member_class_template(Node& class_decl, const Node& def) {
+    const Node& path = *member_class_template_path(def);
+    const std::string_view name = path.children.back()->text;
+    Node* const body = nested_owner_body(class_decl, path);
+    if (!body) return nullptr;
+    ChildList& members = body->children;
+    const bool partial = def.children[1]->children[0]->kind == NodeKind::TemplateId;
+    NodePtr copy = deep_copy(def);
+    Node& head = *copy->children[1];
+    if (partial) head.children[0]->children[0] = deep_copy(*path.children.back());
+    else head.children[0] = deep_copy(*path.children.back());
+    std::size_t first = members.size(), last = members.size();
+    for (std::size_t i = 0; i < members.size(); ++i)
+        if (class_template_named(members[i].get(), name)) {
+            if (first == members.size()) first = i;
+            last = i;
+        }
+    if (first == members.size()) return nullptr;
+    Node* const placed = copy.get();
+    if (partial) {
+        members.insert(members.begin() + static_cast<std::ptrdiff_t>(last + 1), std::move(copy));
+        return placed;
+    }
+    // Its default arguments are those of the declaration in the class.
+    const ChildList& declared = members[first]->children[0]->children;
+    ChildList& params = copy->children[0]->children;
+    std::vector<std::string_view> theirs, ours;
+    for (const NodePtr& p : declared) theirs.push_back(p ? template_param_name(*p) : std::string_view{});
+    for (const NodePtr& p : params) ours.push_back(p ? template_param_name(*p) : std::string_view{});
+    for (std::size_t i = 0; i < params.size() && i < declared.size() && params.size() == declared.size(); ++i) {
+        const Node* const value = declared[i] ? ast_helpers::template_param_default(*declared[i]) : nullptr;
+        if (!value || !params[i] || ast_helpers::template_param_default(*params[i])) continue;
+        NodePtr given = deep_copy(*value);
+        rename_template_params(*given, theirs, ours);
+        take_template_argument_default(*params[i], std::move(given), i);
+    }
+    for (std::size_t i = last + 1; i-- > first;)
+        if (class_template_named(members[i].get(), name)) members.erase(members.begin() + static_cast<std::ptrdiff_t>(i));
+    members.insert(members.begin() + static_cast<std::ptrdiff_t>(first), std::move(copy));
+    return placed;
+}
+
 // The `template <> R C<int>::m(…) { … }` shape, if `d` is one: the
 // qualifier TemplateId and the definition come back through `out`.
 // The empty template head is what tells a member SPECIALIZATION from
@@ -2538,6 +2605,13 @@ bool member_specialization_of(const Node& d, MemberSpecialization& out) {
         if (nested->children.size() != 2 || !nested->children[0]
             || nested->children[0]->kind != NodeKind::TemplateParamList) return false;
         if (!nested->children[0]->children.empty()) {
+            // `template <> template <class U> struct C<int>::M {...}`, `struct C<int>::M<U*> {...}`: a member class
+            // template of one instance ([temp.expl.spec]/16), and a partial specialization of it.
+            if (const Node* const path = member_class_template_path(*nested)) {
+                out.qualifier = path->children[0].get();
+                out.def = nested;
+                return true;
+            }
             // `template <> template <class U> int C<int>::m(U) {...}`: the member template of
             // one instance ([temp.expl.spec]/15).
             const Node* const fn = templated_function(*nested);
@@ -2900,6 +2974,7 @@ Node* splice_member_specialization(Node& class_decl, const Node& def,
         // `template <>` head: copied in unqualified, right after the
         // instance's member template (see `member_specialization_of`).
         if (def.children.size() != 2 || !def.children[1]) return nullptr;
+        if (member_class_template_path(def)) return splice_member_class_template(class_decl, def);
         if (!def.children[0]->children.empty()) return splice_member_template_of_instance(class_decl, def);
         if (const Node* vqn = member_variable_template_spec_name(def)) {
             return splice_member_variable_template_spec(class_decl, def, *vqn);

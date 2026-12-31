@@ -2885,18 +2885,18 @@ bool is_instance_of_primary(SymbolTable& st, const Node& type, const Declaration
     return !pick.spec && !pick.undecided && !pick.ambiguous && !pick.constraint_undecided;
 }
 
-}  // namespace
-
-NodePtr uninstantiated_base_with_type(SymbolTable& st, const Declaration* cls,
-                                      std::string_view name, const Node* instance,
-                                      bool or_alias) {
+// See `uninstantiated_base_with_type`. `unqualified`: a base that depended on the parameters of the template that `cls`
+// is an instance of is not searched ([temp.dep]/3) unless `of_one_class`, in a member that is specialized for `cls`; the
+// name of a variable template is taken too. `unknown`: a base is a type that has no name yet.
+NodePtr base_with_type(SymbolTable& st, const Declaration* cls, std::string_view name, const Node* instance,
+                       bool or_alias, bool unqualified, bool& unknown, bool of_one_class = false) {
     if (instance && !is_instance_of_primary(st, *instance, *cls)) return nullptr;
-    bool unknown = false;
     std::vector<BaseStep> path;
     const Declaration* d =
         member_lookup::uninstantiated_base_member(st, cls, name, instance ? 1 : 0, unknown,
-                                                  &path);
-    if (!d || (d->kind != DeclKind::Type && !(or_alias && d->kind == DeclKind::TypeAlias)))
+                                                  &path, false, unqualified && !of_one_class);
+    if (!d || (d->kind != DeclKind::Type && !(or_alias && d->kind == DeclKind::TypeAlias)
+               && !(unqualified && d->kind == DeclKind::Variable && d->template_decl_node)))
         return nullptr;
     NodePtr base;
     for (std::size_t i = path.size(); i-- > 0;) {
@@ -2915,13 +2915,40 @@ NodePtr uninstantiated_base_with_type(SymbolTable& st, const Declaration* cls,
     return base;
 }
 
+// Has `cls` a base like `Wrap<long>::type`, which depends on no parameter and has no declaration yet?
+bool has_base_without_declaration(SymbolTable& st, const Declaration& cls, bool of_one_class) {
+    std::vector<member_lookup::BaseEdge> edges;
+    if (!member_lookup::direct_bases(&cls, edges)) return true;
+    SmallVec<const Node*, 4> specs;
+    base_specs_of(&cls, specs);
+    for (std::size_t i = 0; i < edges.size(); ++i)
+        if (!edges[i].base && !(specs[i] && (member_lookup::names_template_param(*specs[i], cls.introduced_scope)
+                                             || (!of_one_class && st.base_spec_was_dependent(specs[i]))))) return true;
+    return false;
+}
+
+}  // namespace
+
+NodePtr uninstantiated_base_with_type(SymbolTable& st, const Declaration* cls,
+                                      std::string_view name, const Node* instance,
+                                      bool or_alias) {
+    bool unknown = false;
+    return base_with_type(st, cls, name, instance, or_alias, /*unqualified=*/false, unknown);
+}
+
 NodePtr uninstantiated_base_hiding(SymbolTable& st, const Scope* from,
-                                   const Declaration& found, std::string_view name) {
-    for (const Scope* s = from; s && s != found.owning_scope;
+                                   const Declaration* found, std::string_view name) {
+    bool of_one_class = false;   // in `template <> int D<int>::f() {...}`
+    for (const Scope* s = from; s && !(found && s == found->owning_scope);
          s = s->lambda_enclosing ? s->lambda_enclosing : s->parent) {
+        of_one_class = of_one_class || (s->ast_node && s->ast_node->is_concrete_member_specialization);
         if (s->kind != ScopeKind::Class || !s->owning_decl) continue;
         if (s->owning_decl->name == name) return nullptr;   // the injected-class-name
-        if (NodePtr base = uninstantiated_base_with_type(st, s->owning_decl, name)) return base;
+        bool unknown = false;
+        if (NodePtr base = base_with_type(st, s->owning_decl, name, nullptr, /*or_alias=*/false, /*unqualified=*/true, unknown,
+                                          of_one_class))
+            return base;
+        if (unknown || has_base_without_declaration(st, *s->owning_decl, of_one_class)) return nullptr;   // it may be of that base
     }
     return nullptr;
 }

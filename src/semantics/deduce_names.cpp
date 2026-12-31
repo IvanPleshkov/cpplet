@@ -656,6 +656,19 @@ static bool names_dependent_parameter(const Node& n) {
                        [](const NodePtr& c) { return c && names_dependent_parameter(*c); });
 }
 
+// Contract in deduce.h.
+bool waits_for_class_of_variable(const Node& object, SymbolTable& st, const Scope* scope) {
+    const Node* const id = ast_helpers::peel_parens(&object);
+    if (!id || !value_category::names_variable_template(*id)) return false;
+    const InstanceRegistry* const registry = st.instance_registry();
+    const NodePtr type = variable_template_specialization_type(*id, st, scope, registry);
+    const Node* t = ast_helpers::peel_cv(type.get());
+    if (t && t->kind == NodeKind::ReferenceType && !t->children.empty()) t = t->children[0].get();
+    if (t) t = ast_helpers::peel_cv(peel_type_alias_chain(ast_helpers::peel_cv(t), st, scope, registry));
+    return t && t->kind == NodeKind::TemplateId && !type_mentions_dependent(*t)
+        && !class_instance_for_type(*t, st, scope, registry) && request_class_instance(*t, st);
+}
+
 // `vt<args>` names a variable ([temp.pre]/1): its type is the declared type
 // of the specialisation the arguments pick, with the arguments put in, and
 // `const` when the declaration is `constexpr`. Null when `tid` names no

@@ -4,6 +4,7 @@
 
 #include "semantics/instantiate_internal.h"
 #include "semantics/constraint_values.h"
+#include "semantics/overload_internal.h"
 
 bool asks_a_requirement(const Node& n);
 
@@ -469,6 +470,22 @@ int instantiate_all(SymbolTable& st,
             std::string wait_canon;
             spell_with_st(*req.outer_use_site, wait_canon, st);
             if (!wait_canon.empty() && !registry.find(wait_canon)) {
+                req.outer_waited_at = created;
+                queue.push_back(std::move(req));
+                continue;
+            }
+        }
+        // `D<int>::in<char>` with the `in` of a base of `D<int>` is a request for `B::in<char>`.
+        if (const Node* const cls = template_wrapped_decl(*req.template_decl); cls && cls->kind == NodeKind::ClassDecl) {
+            const auto inherited = overload_internal::name_inherited_member_template(
+                const_cast<Node&>(*req.template_id), st, registry);
+            if (inherited == overload_internal::InheritedTemplate::Named) {
+                const std::size_t queued = queue.size();
+                scan_for_requests(*req.template_id, templates, req.depth, queue, st, &alias_templates, &alias_expanded_storage);
+                for (std::size_t i = queued; i < queue.size(); ++i) queue[i].found_in = req.found_in;
+                continue;
+            }
+            if (inherited == overload_internal::InheritedTemplate::Waits && req.outer_waited_at != created && !queue.empty()) {
                 req.outer_waited_at = created;
                 queue.push_back(std::move(req));
                 continue;

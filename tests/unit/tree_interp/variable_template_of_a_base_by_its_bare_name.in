@@ -1,0 +1,54 @@
+// `width<char>` in a class derived from `base<int>` is `base<int>::width<char>` (#3495): no instance was asked for it,
+// or the one of a variable template in a namespace. The same class templates and types in a member defined outside.
+template <class U> constexpr int width = 1;
+
+template <class A> struct base {
+    template <class U> static constexpr int width = 10 * sizeof(A) + sizeof(U);
+    template <class U> static constexpr bool bigger = sizeof(U) > sizeof(A);
+    template <class U> static inline int count = 0;
+    template <class U, class V = A> struct two { V w{}; };
+    using value = A;
+};
+
+template <bool B> struct sel { static constexpr int v = 1; };
+template <> struct sel<true> { static constexpr int v = 2; };
+
+struct User : base<short> {
+    static constexpr int w = width<char>;
+    sel<bigger<int>> s;
+    sel<bigger<char>> t;
+    template <class T> requires bigger<T> static int g(T) { return 1; }
+    static int g(...) { return 2; }
+    int f() { count<char> += 3; count<int>++; return count<char> * 10 + count<int>; }
+    int outside();
+    int types() const;
+};
+int User::outside() {
+    if constexpr (bigger<int>) return width<short>;
+    else return 0;
+}
+int User::types() const {
+    two<char> r;
+    r.w = 7;
+    value n = 5;
+    return r.w * n;
+}
+
+template <class T> struct Pattern : base<short> { int f() const { return width<T> + width<T*>; } };
+
+struct Own : base<short> {
+    int width = 7;
+    bool f() { return width < 9; }
+};
+
+int main() {
+    User u;
+    if (User::w != 21 || width<char> != 1) return 50;
+    if (u.s.v != 2 || u.t.v != 1) return 51;
+    if (User::g(1) != 1 || User::g('a') != 2) return 52;
+    if (u.f() != 31 || base<short>::count<char> != 3 || base<long>::count<char> != 0) return 53;
+    if (u.outside() != 22 || u.types() != 35) return 54;
+    if (Pattern<char>{}.f() != 41 + int(sizeof(char*))) return 55;
+    if (!Own{}.f()) return 56;
+    return 42;
+}

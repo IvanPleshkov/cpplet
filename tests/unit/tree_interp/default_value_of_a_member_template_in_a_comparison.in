@@ -1,0 +1,33 @@
+// [temp.arg.nontype]/2: a default like `sizeof(T)` has the type of the parameter, `int` for `int N = sizeof(T)`, also where
+// the template is a member of another one and the comparison comes before the class is made.
+template <class A, class B> struct same { static constexpr bool v = false; };
+template <class A> struct same<A, A> { static constexpr bool v = true; };
+template <class T> struct outer {
+    template <class U, int N = sizeof(T)> struct in { int a[N]; };
+    template <class U, unsigned char N = sizeof(T)> struct uc { int a[N]; };
+    template <class U, long N = sizeof(T) * 2> struct lo { int a[N]; };
+    template <class U, bool B = (sizeof(T) > 2)> struct bo { static const int n = B; };
+    template <class U, unsigned N = alignof(T) + 1> struct un { static const int n = N; };
+    template <class U, class V = T, int N = sizeof(V)> struct tw { static const int n = N; };
+    template <class U, auto N = sizeof(T)> struct au { static const int n = N; };
+    template <class U, short N = -int(sizeof(T))> struct ne { static const int n = N; };
+};
+template <class T> struct tr { static const int n = 0; };
+template <int N> struct tr<outer<short>::in<char, N>> { static const int n = N; };
+int main() {
+    if (!same<outer<short>::in<char>, outer<short>::in<char, 2>>::v) return 50;
+    if (same<outer<short>::in<char>, outer<short>::in<char, 3>>::v) return 51;
+    if (!same<outer<short>::uc<char>, outer<short>::uc<char, 2>>::v) return 52;
+    if (!same<outer<short>::lo<char>, outer<short>::lo<char, 4>>::v) return 53;
+    if (!same<outer<short>::bo<char>, outer<short>::bo<char, false>>::v) return 54;
+    if (!same<outer<int>::bo<char>, outer<int>::bo<char, true>>::v) return 55;
+    if (!same<outer<short>::un<char>, outer<short>::un<char, 3>>::v) return 56;
+    if (!same<outer<short>::tw<char>, outer<short>::tw<char, short, 2>>::v) return 57;
+    if (!same<outer<short>::tw<char, int>, outer<short>::tw<char, int, 4>>::v) return 58;
+    if (!same<outer<short>::au<char>, outer<short>::au<char, sizeof(short)>>::v) return 59;
+    if (same<outer<short>::au<char>, outer<short>::au<char, 2>>::v) return 60;
+    if (!same<outer<short>::ne<char>, outer<short>::ne<char, -2>>::v) return 61;
+    if (tr<outer<short>::in<char>>::n != 2) return 62;
+    if (sizeof(outer<short>::in<char>) != 8) return 63;
+    return 42;
+}

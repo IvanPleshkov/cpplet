@@ -1503,6 +1503,39 @@ static NodePtr pointee_for_pointer_pattern(const Node& type, NodePtr inferred, S
     return match_pointer_pattern(type, std::move(inferred), st, scope, reg, refused);
 }
 
+// Is the type of `e`, an expression in a template, the one of a call `f(t)` whose function each specialization finds by its
+// arguments ([temp.dep.candidate])? What the name finds here is one candidate, and may be another function.
+bool typed_by_a_dependent_call(const Node& e, int depth = 0) {
+    switch (e.kind) {
+        case NodeKind::NameRef: {   // `auto r = f(t); return r;`
+            const Node* const v = e.resolved_decl && e.resolved_decl->kind == DeclKind::Variable ? e.resolved_decl->ast_node : nullptr;
+            return v && depth < 16 && v->kind == NodeKind::VarDecl && v->children.size() > 2 && v->children[0] && v->children[2]
+                && contains_auto_anchor(*v->children[0]) && typed_by_a_dependent_call(*v->children[2], depth + 1);
+        }
+        case NodeKind::LambdaExpr: case NodeKind::RequiresExpr: case NodeKind::SizeofExpr: case NodeKind::SizeofType:
+        case NodeKind::NoexceptExpr: case NodeKind::NamedCast: case NodeKind::DecltypeExpr:
+            return false;
+        default: break;
+    }
+    if (e.kind == NodeKind::CallExpr && e.children.size() >= 2 && e.children[0] && e.children[1]) {
+        const Node& callee = *e.children[0];
+        const Declaration* const d = callee.resolved_decl;
+        const bool by_arguments = callee.kind == NodeKind::NameRef && !callee.is_global_qualified
+            && (!d || (d->kind == DeclKind::Function && !scope_pred::is_class(d->owning_scope)));
+        if (by_arguments && std::any_of(e.children[1]->children.begin(), e.children[1]->children.end(),
+                                        [](const NodePtr& a) { return a && expr_is_dependent_in_pattern(*a); })) return true;
+    }
+    return std::any_of(e.children.begin(), e.children.end(),
+                       [&](const NodePtr& c) { return c && typed_by_a_dependent_call(*c, depth); });
+}
+
+// ... of a `return` in `n`, the body of a function?
+bool returns_a_dependent_call(const Node& n) {
+    if (n.kind == NodeKind::LambdaExpr || n.kind == NodeKind::ClassDecl) return false;
+    if (n.kind == NodeKind::ReturnStmt) return !n.children.empty() && n.children[0] && typed_by_a_dependent_call(*n.children[0]);
+    return std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return c && returns_a_dependent_call(*c); });
+}
+
 // #577 — both resolvers report whether they actually deduced
 // something, so the CB-200 residual loop can count auto-progress in
 // its break condition. Once deduced, the type no longer contains an
@@ -2416,6 +2449,7 @@ bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope,
     NodePtr inferred = infer_func_def_return(fd, st, outer_scope, reg);
     if (!inferred) return false;
     if (in_template) {
+        if (returns_a_dependent_call(*fd.children[3])) return false;
         // `auto f() { enum E { a }; return a; }`: every specialization has an
         // `E` of its own ([temp.spec.general]/2), so each deduces its own; so has it
         // a closure ([expr.prim.lambda.closure]/1).
@@ -2447,7 +2481,9 @@ int walk(Node& n, SymbolTable& st, const Scope* current,
         if (outside) {
             const ReadThroughCaptures around;
             if (resolve_var_decl(n, st, outside, reg)) ++changed;
-        } else if (resolve_var_decl(n, st, current, reg)) {
+        } else if (!(in_template && n.children.size() > 2 && n.children[0] && contains_auto_anchor(*n.children[0]) && n.children[2]
+                     && typed_by_a_dependent_call(*n.children[2]))
+                   && resolve_var_decl(n, st, current, reg)) {
             ++changed;
         }
     } else if (n.kind == NodeKind::NewExpr) {
