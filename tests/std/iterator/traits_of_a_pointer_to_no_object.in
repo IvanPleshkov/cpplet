@@ -1,0 +1,37 @@
+// [iterator.traits]/5: `iterator_traits<T*>` is there where `T` is an object type; `void*` and a pointer to a function
+// are no iterators and have no `iter_difference_t`.
+#include <iterator>
+#include <memory>
+#include <type_traits>
+template <class I> concept Diff = requires { typename std::iter_difference_t<I>; };
+template <class I> concept Value = requires { typename std::iter_value_t<I>; };
+template <class I> concept Traits = requires { typename std::iterator_traits<I>::difference_type; };
+template <class I> concept Category = requires { typename std::iterator_traits<I>::iterator_category; };
+template <class I> concept Reference = requires { typename std::iterator_traits<I>::reference; };
+template <class I> inline constexpr bool none = !Diff<I> && !Value<I> && !Traits<I> && !Category<I> && !Reference<I>;
+template <class I> inline constexpr bool all = Diff<I> && Value<I> && Traits<I> && Category<I> && Reference<I>;
+struct S { int m; };
+struct Open;
+// The `enable_if` of a function that takes iterators.
+template <class I, class = typename std::iterator_traits<I>::iterator_category> int takes(I, int) { return 1; }
+template <class I> int takes(I, long) { return 2; }
+int function(int x) { return x; }
+
+int main() {
+    if (Diff<void*> || Traits<void*> || Traits<int (*)()>) return 50;
+    if (!none<void*> || !none<const void*> || !none<volatile void*>) return 51;
+    if (!none<int (*)()> || !none<void (*)(int) noexcept>) return 52;
+    if (!all<int*> || !all<const int*> || !all<int**> || !all<void**> || !all<S*>) return 53;
+    if (!all<int (**)()> || !all<int (*)[3]>) return 54;
+    if (!std::is_same_v<std::iterator_traits<const int*>::value_type, int>) return 55;
+    if (!std::is_same_v<std::iterator_traits<const int*>::reference, const int&>) return 56;
+    if (!std::is_same_v<std::iterator_traits<int (*)[3]>::value_type, int[3]>) return 57;
+    if (!std::is_same_v<std::iterator_traits<int*>::iterator_concept, std::contiguous_iterator_tag>) return 58;
+    if (!Traits<Open*>) return 59;
+    int x = 0;
+    void* p = &x;
+    if (takes(p, 0) != 2 || takes(&function, 0) != 2 || takes(&x, 0) != 1) return 60;
+    if (std::random_access_iterator<void*> || std::input_iterator<void*> || std::contiguous_iterator<int (*)()>) return 61;
+    if (!std::contiguous_iterator<int*> || !std::contiguous_iterator<const S*>) return 62;
+    return 42;
+}

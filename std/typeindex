@@ -13,33 +13,26 @@ namespace std {
 
 // https://en.cppreference.com/w/cpp/types/type_index
 //
-// All methods compare/hash the underlying `type_info*` address.
-// The standard guarantees that two `type_info` objects describing
-// the same type compare equal via `==` (implementations are free
-// to fold them to one instance, which is what we rely on here).
-// `type_info::operator==` itself isn't wired up yet (RTTI not
-// implemented in cpplet), but the address-equality fallback used
-// here is the standard's expected implementation.
+// [type.index.members]: every member asks the `type_info` it was made of, so the order is that of
+// `type_info::before` and the hash that of `type_info::hash_code`. Neither depends on an address: a
+// program has the same order in every run and with both backends.
 class type_index {
     const type_info* target;
 public:
     // https://en.cppreference.com/w/cpp/types/type_index/type_index
     type_index(const type_info& rhs) noexcept : target(&rhs) {}
     // https://en.cppreference.com/w/cpp/types/type_index/operator_cmp
-    bool operator==(const type_index& rhs) const noexcept { return target == rhs.target; }
-    bool operator< (const type_index& rhs) const noexcept { return target <  rhs.target; }
-    bool operator> (const type_index& rhs) const noexcept { return target >  rhs.target; }
-    bool operator<=(const type_index& rhs) const noexcept { return target <= rhs.target; }
-    bool operator>=(const type_index& rhs) const noexcept { return target >= rhs.target; }
-    auto operator<=>(const type_index& rhs) const noexcept {
-        if (target < rhs.target) return strong_ordering::less;
-        if (target > rhs.target) return strong_ordering::greater;
-        return strong_ordering::equal;
+    bool operator==(const type_index& rhs) const noexcept { return *target == *rhs.target; }
+    bool operator< (const type_index& rhs) const noexcept { return target->before(*rhs.target); }
+    bool operator> (const type_index& rhs) const noexcept { return rhs.target->before(*target); }
+    bool operator<=(const type_index& rhs) const noexcept { return !rhs.target->before(*target); }
+    bool operator>=(const type_index& rhs) const noexcept { return !target->before(*rhs.target); }
+    strong_ordering operator<=>(const type_index& rhs) const noexcept {
+        if (*target == *rhs.target) return strong_ordering::equal;
+        return target->before(*rhs.target) ? strong_ordering::less : strong_ordering::greater;
     }
     // https://en.cppreference.com/w/cpp/types/type_index/hash_code
-    size_t hash_code() const noexcept {
-        return static_cast<size_t>(reinterpret_cast<uintptr_t>(target));
-    }
+    size_t hash_code() const noexcept { return target->hash_code(); }
     // https://en.cppreference.com/w/cpp/types/type_index/name
     const char* name() const noexcept { return target->name(); }
 };

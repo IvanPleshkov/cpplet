@@ -1,0 +1,24 @@
+// [dcl.fct]/7: `int(char) volatile`, `int(char) const`, `int(char) &` and `int(char) && noexcept` are the types of a member
+// function; no reference and no pointer to one of them is a type.
+template <class T> struct Id { using type = T; };
+template <class T> concept MakesReference = requires { typename Id<T&>::type; };
+template <class T> concept MakesPointer = requires { typename Id<T*>::type; };
+// The same through a member of a class template that no instance has yet.
+template <class T> struct NoReference { using type = T; };
+template <class T> struct NoReference<T&> { using type = T; };
+template <class T> using PointerTo = typename NoReference<T>::type*;
+template <class T> concept HasPointerTo = requires { typename PointerTo<T>; };
+
+int main() {
+    if (!MakesReference<int(char)> || !MakesPointer<int(char)>) return 50;
+    if (MakesReference<int(char) volatile> || MakesPointer<int(char) volatile>) return 51;
+    if (MakesReference<int(char) const volatile> || MakesPointer<int(char) const volatile>) return 52;
+    if (MakesReference<int(char) const> || MakesPointer<int(char) const>) return 53;
+    if (MakesReference<int(char) volatile &> || MakesPointer<int() volatile &&>) return 54;
+    if (MakesReference<int() &> || MakesPointer<int(char) && noexcept>) return 55;
+    if (!MakesReference<int(volatile char*)> || !MakesPointer<volatile int*(char)>) return 56;
+    if (!MakesReference<volatile int> || !MakesPointer<int (*)(char)>) return 57;
+    if (!HasPointerTo<int> || !HasPointerTo<int&> || !HasPointerTo<void> || !HasPointerTo<int()>) return 58;
+    if (HasPointerTo<int() const> || HasPointerTo<int() volatile> || HasPointerTo<int() &&>) return 59;
+    return 42;
+}

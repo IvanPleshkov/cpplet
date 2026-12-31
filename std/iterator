@@ -43,7 +43,9 @@ struct iterator_traits<Iter, void_t<typename Iter::iterator_category, typename I
     using __primary_template = iterator_traits<Iter>;
 };
 
+// [iterator.traits]/5: `void*` and a pointer to a function are no iterators.
 template<class T>
+    requires is_object_v<T>
 struct iterator_traits<T*> {
     using iterator_category = random_access_iterator_tag;
     using iterator_concept = contiguous_iterator_tag;
@@ -128,12 +130,11 @@ template<class T> requires requires { typename T::element_type; } && is_object_v
 struct indirectly_readable_traits<T> { using value_type = remove_cv_t<typename T::element_type>; };
 
 // [iterator.traits]/2, /3. Asked only for a class that lacks one of the five names.
-template<class T> concept __referenceable = requires { typename type_identity_t<T&>; };
 template<class I>
 concept __cpp17_iterator = copyable<I> && requires(I i) {
-    { *i } -> __referenceable;
+    { *i } -> __has_reference;
     { ++i } -> same_as<I&>;
-    { *i++ } -> __referenceable;
+    { *i++ } -> __has_reference;
 };
 template<class I>
 concept __cpp17_input_iterator = __cpp17_iterator<I> && equality_comparable<I> && requires(I i) {
@@ -352,6 +353,7 @@ concept contiguous_iterator = random_access_iterator<I>
     && is_lvalue_reference_v<iter_reference_t<I>>
     && same_as<iter_value_t<I>, remove_cvref_t<iter_reference_t<I>>>
     && requires(const I& i) { { std::to_address(i) } -> same_as<add_pointer_t<iter_reference_t<I>>>; };
+template<class I> struct ranges::__is_contiguous : bool_constant<contiguous_iterator<I>> {};
 
 // https://en.cppreference.com/w/cpp/iterator/indirect_callable
 template<class F, class I>

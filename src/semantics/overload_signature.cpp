@@ -1085,6 +1085,15 @@ bool compound_type_cannot_be_formed(const Node& t, const SubstitutionMap& mappin
                     owned = std::move(unfolded);
                     next = owned.get();
                 }
+            if (next == v && v->kind == NodeKind::QualifiedName) {   // `typename H<int() const>::type`
+                const long guesses = undecided_alias_pick_count();
+                NodePtr type = reduce_member_alias_for_key(*v, st);
+                if (undecided_alias_pick_count() != guesses) return nullptr;
+                if (type) {
+                    owned = std::move(type);
+                    next = owned.get();
+                }
+            }
             if (!next || next == v) return nullptr;
             v = next;
         }
@@ -1095,7 +1104,7 @@ bool compound_type_cannot_be_formed(const Node& t, const SubstitutionMap& mappin
     };
     const auto is_function_of_an_object = [](const Node* n) {
         return n && n->kind == NodeKind::FunctionType
-            && (n->keyword_id == KeywordId::Const || n->keyword_id == KeywordId::Volatile || n->punct_id == PunctuatorId::Amp
+            && (n->keyword_id == KeywordId::Const || n->is_volatile_method || n->punct_id == PunctuatorId::Amp
                 || n->punct_id == PunctuatorId::LogicalAnd);
     };
     if (t.children.empty()) return false;

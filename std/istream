@@ -725,18 +725,25 @@ basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>& in, CharT
     }
     return in;
 }
-// [istream.extractors]/7-9 (the pre-C++20 pointer form): at most
-// `width() - 1` characters (unbounded when `width() <= 0`) up to
-// whitespace or end-of-file, then a null; `width(0)`; nothing
-// extracted → failbit.
+template<class Traits>
+basic_istream<char, Traits>& operator>>(basic_istream<char, Traits>& in, unsigned char& c) {
+    return in >> reinterpret_cast<char&>(c);
+}
+template<class Traits>
+basic_istream<char, Traits>& operator>>(basic_istream<char, Traits>& in, signed char& c) {
+    return in >> reinterpret_cast<char&>(c);
+}
+// [istream.extractors]/7-9: at most `n - 1` characters up to whitespace
+// or end-of-file, then a null, `n` being the size of the array and no
+// more than a positive `width()`; `width(0)`; nothing extracted → failbit.
 template<class CharT, class Traits>
-basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>& in, CharT* s) {
+void __extract_word(basic_istream<CharT, Traits>& in, CharT* s, size_t size) {
     ios_base::iostate err = ios_base::goodbit;
     typename basic_istream<CharT, Traits>::sentry se(in);
     if (se) {
-        streamsize w = in.width();
-        streamsize n = w > 0 ? w : numeric_limits<streamsize>::max();
-        streamsize i = 0;
+        const streamsize w = in.width();
+        const size_t n = w > 0 && static_cast<unsigned long long>(w) < size ? static_cast<size_t>(w) : size;
+        size_t i = 0;
         basic_streambuf<CharT, Traits>* sb = in.rdbuf();
         while (i + 1 < n) {
             typename Traits::int_type c = sb->sgetc();
@@ -755,6 +762,20 @@ basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>& in, CharT
         if (i == 0) err |= ios_base::failbit;
     }
     if (err != ios_base::goodbit) in.setstate(err);
+}
+template<class CharT, class Traits, size_t N>
+basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>& in, CharT (&s)[N]) {
+    std::__extract_word(in, s, N);
+    return in;
+}
+template<class Traits, size_t N>
+basic_istream<char, Traits>& operator>>(basic_istream<char, Traits>& in, unsigned char (&s)[N]) {
+    std::__extract_word(in, reinterpret_cast<char*>(s), N);
+    return in;
+}
+template<class Traits, size_t N>
+basic_istream<char, Traits>& operator>>(basic_istream<char, Traits>& in, signed char (&s)[N]) {
+    std::__extract_word(in, reinterpret_cast<char*>(s), N);
     return in;
 }
 

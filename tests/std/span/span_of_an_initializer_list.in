@@ -1,0 +1,62 @@
+// [range.prim.data]/3: `ranges::data` is the member `data()` where that gives a pointer, else `to_address(ranges::begin(t))`
+// of a contiguous iterator; so a `std::span<const T>` is made from a `std::initializer_list<T>`.
+#include <span>
+#include <array>
+#include <initializer_list>
+#include <iterator>
+#include <ranges>
+#include <string>
+#include <string_view>
+#include <deque>
+#include <vector>
+int sum(std::span<const int> s) { int r = 0; for (int x : s) r += x; return r; }
+template <class T> concept Data = requires(T&& t) { std::ranges::data(static_cast<T&&>(t)); };
+template <class T> concept CData = requires(T&& t) { std::ranges::cdata(static_cast<T&&>(t)); };
+
+// A contiguous range that names no `data`.
+struct Row {
+    int v[3] = {1, 2, 3};
+    int* begin() { return v; }
+    int* end() { return v + 3; }
+    const int* begin() const { return v; }
+    const int* end() const { return v + 3; }
+    std::size_t size() const { return 3; }
+};
+// `data()` that gives no pointer is no answer, `begin()` is asked.
+struct Named : Row { int data() const { return 7; } };
+
+int main() {
+    std::initializer_list<int> il = {1, 2, 3};
+    if (sum(il) != 6 || *std::ranges::data(il) != 1) return 50;
+    static_assert(std::is_same_v<decltype(std::ranges::data(il)), const int*>);
+    if (std::ranges::data(il) != il.begin()) return 51;
+    if (!std::is_convertible_v<std::initializer_list<int>, std::span<const int>>) return 52;
+    if (std::is_convertible_v<std::initializer_list<int>, std::span<int>>) return 53;
+    if (std::span(il).size() != 3) return 54;
+
+    Row row;
+    const Row fixed;
+    if (std::ranges::data(row) != row.v || std::ranges::data(fixed) != fixed.v) return 55;
+    static_assert(std::is_same_v<decltype(std::ranges::data(fixed)), const int*>);
+    if (std::ranges::cdata(row) != row.v) return 56;
+    if (sum(row) != 6 || sum(fixed) != 6) return 57;
+    std::span<int> writes(row);
+    writes[1] = 20;
+    if (row.v[1] != 20) return 58;
+    Named named;
+    if (std::ranges::data(named) != named.v) return 59;
+
+    std::vector<int> v = {4, 5};
+    if (std::ranges::data(v) != &v[0]) return 60;
+    std::string s = "abc";
+    if (std::ranges::data(s) != s.c_str() || *std::ranges::data(std::string_view("xy")) != 'x') return 61;
+    int a[2] = {8, 9};
+    if (std::ranges::data(a) != a) return 62;
+    std::array<int, 2> f = {1, 1};
+    if (std::ranges::data(f) != &f[0]) return 63;
+    if (Data<std::deque<int>&> || Data<int>) return 64;
+    if (!Data<std::initializer_list<int>&> || !Data<std::vector<int>&> || !Data<int (&)[2]>) return 65;
+    if (Data<std::vector<int>> || !Data<std::span<int>>) return 66;
+    if (!CData<Row&>) return 67;
+    return 42;
+}

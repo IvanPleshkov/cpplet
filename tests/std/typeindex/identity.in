@@ -1,29 +1,37 @@
-// type_index identity: same type_info reference → same index.
-// Cross-instance comparison can't be tested yet because `typeid()`
-// isn't wired up in cpplet (and constructing two derived type_info
-// instances at namespace scope hits an unrelated picker fault).
+// The comparisons, the hash and the name of std::type_index ([type.index]). The test took its two
+// `type_info` from a class derived of it before; `type_info` has no default constructor, so
+// `my_ti() {}` is ill-formed.
 
 #include <typeindex>
+#include <unordered_map>
 
-class my_ti : public std::type_info { public: my_ti() {} };
-my_ti g_a;
+struct Base { virtual ~Base() = default; };
+struct Derived : Base {};
 
 int main() {
-    std::type_index ia(g_a);
-    std::type_index ia2(g_a);
-    if (!(ia == ia2)) return 1;
-    if (ia != ia2) return 2;
-    if (ia < ia2) return 3;
-    if (ia > ia2) return 4;
-    if (!(ia <= ia2)) return 5;
-    if (!(ia >= ia2)) return 6;
-    if (ia.hash_code() != ia2.hash_code()) return 7;
-    // operator<=> is defined on type_index but cpplet's picker can't
-    // yet dispatch user-defined spaceship — test the ordered ops above
-    // (==, <, >, <=, >=) instead.
-
-    // hash specialization
+    std::type_index a = typeid(int), same = typeid(int), other = typeid(long);
+    if (!(a == same) || a != same || a < same || a > same || !(a <= same) || !(a >= same)) return 50;
+    if (a == other || !(a != other)) return 51;
+    // A total order: exactly one of the two is the smaller one, and the operators agree about it.
+    if ((a < other) == (other < a)) return 52;
+    if ((a < other) != (other > a) || (a <= other) != (a < other) || (a >= other) != (a > other)) return 53;
+    if ((a <=> same) != 0 || ((a <=> other) < 0) != (a < other)) return 54;
+    if (a.hash_code() != same.hash_code() || a.hash_code() != typeid(int).hash_code()) return 55;
     std::hash<std::type_index> h;
-    if (h(ia) != ia.hash_code()) return 9;
-    return 0;
+    if (h(a) != a.hash_code()) return 56;
+    if (a.name() != typeid(int).name()) return 57;
+
+    // The dynamic type of an object, and an assignment.
+    Derived d;
+    Base& b = d;
+    std::type_index of = typeid(b);
+    if (of != typeid(Derived) || of == typeid(Base)) return 58;
+    of = a;
+    if (of != same) return 59;
+
+    std::unordered_map<std::type_index, int> sizes;
+    sizes[typeid(int)] = 4;
+    sizes[typeid(Derived)] = 8;
+    if (sizes.size() != 2 || sizes.at(a) != 4 || sizes.count(other) != 0) return 60;
+    return 42;
 }

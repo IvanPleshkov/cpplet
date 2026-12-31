@@ -4,6 +4,7 @@
 // range: the access to its ends and its size, `from_range`, and the variable
 // templates that a class specializes to say what kind of range it is.
 
+#include "__pointer_traits"
 #include "concepts"
 #include "cstddef"
 #include "type_traits"
@@ -62,7 +63,6 @@ template<class T> concept __adl_rend = requires(T&& t) { rend(static_cast<T&&>(t
 template<class T> concept __member_size = requires(T&& t) { static_cast<T&&>(t).size(); };
 template<class T> concept __adl_size = requires(T&& t) { size(static_cast<T&&>(t)); };
 template<class T> concept __member_empty = requires(T&& t) { static_cast<T&&>(t).empty(); };
-template<class T> concept __member_data = requires(T&& t) { static_cast<T&&>(t).data(); };
 }
 
 // The iterators of `cbegin` and `cend`, in "__subrange".
@@ -204,21 +204,38 @@ struct __empty_fn {
     }
 };
 // https://en.cppreference.com/w/cpp/ranges/data
+// [range.prim.data]/3: the member where it gives a pointer to an object, else the address that a contiguous iterator
+// has; no pointer into a range that ends with the expression.
+template<class I> struct __is_contiguous;  // defined in <iterator>, behind the concept
+template<class T> concept __stays_alive = is_lvalue_reference_v<T> || enable_borrowed_range<remove_cv_t<T>>;
+template<class T> concept __gives_data = requires(T& t) {
+    requires is_pointer_v<decay_t<decltype(t.data())>> && is_object_v<remove_pointer_t<decay_t<decltype(t.data())>>>;
+};
+template<class T> concept __begins_contiguous = requires(T& t) { requires __is_contiguous<decltype(__begin_fn{}(t))>::value; };
 struct __data_fn {
     template<class T>
-        requires __cpo_helpers::__member_data<T>
+        requires __stays_alive<T> && __gives_data<T>
     constexpr auto operator()(T&& t) const noexcept(noexcept(t.data())) {
         return t.data();
+    }
+    template<class T>
+        requires __stays_alive<T> && (!__gives_data<T>) && (!is_array_v<remove_reference_t<T>>) && __begins_contiguous<T>
+    constexpr auto operator()(T&& t) const noexcept(noexcept(__begin_fn{}(t))) {
+        return std::to_address(__begin_fn{}(t));
     }
     template<class T, size_t N>
     constexpr T* operator()(T (&arr)[N]) const noexcept { return arr; }
 };
 // https://en.cppreference.com/w/cpp/ranges/cdata
+// [range.prim.cdata]: a pointer to constant elements, of the constant range where that has one.
 struct __cdata_fn {
     template<class T>
-    constexpr auto operator()(const T& t) const
-        requires requires { __data_fn{}(t); }
-    { return __data_fn{}(t); }
+        requires __stays_alive<T> && requires(T& t) { __data_fn{}(t); }
+    constexpr auto operator()(T&& t) const -> const remove_pointer_t<decltype(__data_fn{}(t))>* {
+        if constexpr (requires(const remove_reference_t<T>& c) { __data_fn{}(c); })
+            return __data_fn{}(static_cast<const remove_reference_t<T>&>(t));
+        else return __data_fn{}(t);
+    }
 };
 
 inline constexpr __begin_fn begin{};

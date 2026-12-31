@@ -1,0 +1,74 @@
+// [time.duration.cons]/1: a duration is made of every number that converts to its `rep`, but one that counts whole
+// ticks is made of no floating-point number.
+#include <chrono>
+#include <type_traits>
+using namespace std::chrono;
+using std::is_constructible_v;
+using std::is_convertible_v;
+using std::is_nothrow_constructible_v;
+
+struct Meters { long v; constexpr operator long() const { return v; } };
+struct Opaque { };
+struct ToDouble { constexpr operator double() const { return 2.75; } };
+enum Plain { one = 1 };
+enum class Scoped { one = 1 };
+// A `rep` of the program, made of one number only.
+struct Count {
+    long v;
+    constexpr Count(long x = 0) : v(x) {}
+};
+struct Fixed { double v; constexpr Fixed(double x = 0) : v(x) {} };
+template <> struct std::chrono::treat_as_floating_point<Fixed> : std::true_type { };
+
+template <class D, class T> concept Made = requires(const T& t) { D(t); };
+template <class D, class T> concept Assigned = requires(D& d, const T& t) { d = t; };
+template <class T> int pick(T) requires is_constructible_v<seconds, T> { return 1; }
+template <class T> int pick(T) { return 2; }
+
+int main() {
+    static_assert(!is_constructible_v<milliseconds, double>);
+    if (is_constructible_v<milliseconds, double>) return 50;
+    if (is_constructible_v<milliseconds, float> || is_constructible_v<hours, long double>) return 51;
+    if (is_constructible_v<seconds, const double&> || is_constructible_v<seconds, double&>) return 52;
+    if (Made<nanoseconds, double> || Made<duration<short>, float>) return 53;
+    if (!is_constructible_v<duration<double>, double> || !is_constructible_v<duration<float>, int>) return 54;
+    if (!is_constructible_v<seconds, int> || !is_constructible_v<seconds, unsigned char>) return 55;
+    if (!is_constructible_v<seconds, bool> || !is_constructible_v<seconds, Plain>) return 56;
+    if (is_constructible_v<seconds, Scoped> || is_constructible_v<seconds, Opaque> || is_constructible_v<seconds, const char*>) return 57;
+    if (is_constructible_v<seconds, std::nullptr_t>) return 58;
+    if (!is_constructible_v<seconds, Meters> || !is_constructible_v<seconds, ToDouble>) return 59;
+
+    // It is explicit, and it throws what the conversion may throw.
+    if (is_convertible_v<int, seconds> || is_convertible_v<double, duration<double>>) return 60;
+    if (Assigned<seconds, int>) return 61;
+    if (is_constructible_v<seconds, Fixed>) return 62;
+    if (!is_constructible_v<duration<Fixed>, double> || !is_constructible_v<duration<Fixed>, Fixed>) return 63;
+    if (is_constructible_v<duration<Count>, double>) return 64;
+    if (!is_constructible_v<duration<Count>, int> || !is_constructible_v<duration<Count>, Count>) return 65;
+    if (pick(1) != 1 || pick(1.0) != 2) return 66;
+
+    // [time.duration.cons]/3: from a duration.
+    if (!is_constructible_v<milliseconds, seconds> || is_constructible_v<seconds, milliseconds>) return 70;
+    if (is_constructible_v<seconds, duration<double>> || !is_constructible_v<duration<double>, milliseconds>) return 71;
+    if (!is_convertible_v<seconds, milliseconds> || is_convertible_v<duration<double, std::milli>, milliseconds>) return 72;
+    if (!is_convertible_v<minutes, duration<float, std::ratio<3600>>>) return 73;
+
+    // The values.
+    if (seconds(3).count() != 3 || seconds('a').count() != 'a' || seconds(true).count() != 1) return 80;
+    if (duration<double>(1.5).count() != 1.5 || duration<double>(2).count() != 2.0) return 81;
+    if (seconds(Meters{7}).count() != 7 || seconds(ToDouble{}).count() != 2) return 82;
+    if (seconds(one).count() != 1) return 83;
+    if (duration<short>(70000L).count() != short(70000L)) return 84;
+    const int n = 12;
+    int k = 13;
+    if (seconds(n).count() != 12 || seconds(k).count() != 13 || seconds{k + n}.count() != 25) return 85;
+    if (duration<unsigned char>(255).count() != 255) return 86;
+    if (duration<Count>(5).count().v != 5 || duration<Fixed>(0.5).count().v != 0.5) return 87;
+    constexpr milliseconds ms(250);
+    static_assert(ms.count() == 250 && milliseconds(seconds(2)).count() == 2000);
+    static_assert(duration<double>(milliseconds(1500)).count() == 1.5);
+    if ((milliseconds(1) * 2).count() != 2 || (milliseconds(1) * 2.5).count() != 2.5) return 88;
+    if (duration_cast<milliseconds>(duration<double>(1.5)).count() != 1500) return 89;
+    if (duration_cast<milliseconds>(milliseconds(3) * 1.5).count() != 4) return 90;
+    return 42;
+}

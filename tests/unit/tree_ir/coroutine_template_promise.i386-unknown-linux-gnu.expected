@@ -54,18 +54,6 @@
     (Methods operator value_type operator() ~std::integral_constant<bool, false>))
   (Class std::integral_constant<unsigned int, 0>
     (Methods operator value_type operator() ~std::integral_constant<unsigned int, 0>))
-  (Class std::add_lvalue_reference<void>
-    (Methods ~std::add_lvalue_reference<void>))
-  (Class std::add_lvalue_reference<const void>
-    (Methods ~std::add_lvalue_reference<const void>))
-  (Class std::add_lvalue_reference<volatile void>
-    (Methods ~std::add_lvalue_reference<volatile void>))
-  (Class std::add_lvalue_reference<const volatile void>
-    (Methods ~std::add_lvalue_reference<const volatile void>))
-  (Class std::add_rvalue_reference<void>
-    (Methods ~std::add_rvalue_reference<void>))
-  (Class std::add_rvalue_reference<const void>
-    (Methods ~std::add_rvalue_reference<const void>))
   (Class std::make_signed<char>
     (Methods ~std::make_signed<char>))
   (Class std::make_signed<signed char>
@@ -1984,36 +1972,6 @@
   (Function std::integral_constant<unsigned int, 0>::~std::integral_constant<unsigned int, 0>
     (Returns (Void))
     (Param this (Pointer (Struct std::integral_constant<unsigned int, 0>)))
-    (Body
-      (Block)))
-  (Function std::add_lvalue_reference<void>::~std::add_lvalue_reference<void>
-    (Returns (Void))
-    (Param this (Pointer (Struct std::add_lvalue_reference<void>)))
-    (Body
-      (Block)))
-  (Function std::add_lvalue_reference<const void>::~std::add_lvalue_reference<const void>
-    (Returns (Void))
-    (Param this (Pointer (Struct std::add_lvalue_reference<const void>)))
-    (Body
-      (Block)))
-  (Function std::add_lvalue_reference<volatile void>::~std::add_lvalue_reference<volatile void>
-    (Returns (Void))
-    (Param this (Pointer (Struct std::add_lvalue_reference<volatile void>)))
-    (Body
-      (Block)))
-  (Function std::add_lvalue_reference<const volatile void>::~std::add_lvalue_reference<const volatile void>
-    (Returns (Void))
-    (Param this (Pointer (Struct std::add_lvalue_reference<const volatile void>)))
-    (Body
-      (Block)))
-  (Function std::add_rvalue_reference<void>::~std::add_rvalue_reference<void>
-    (Returns (Void))
-    (Param this (Pointer (Struct std::add_rvalue_reference<void>)))
-    (Body
-      (Block)))
-  (Function std::add_rvalue_reference<const void>::~std::add_rvalue_reference<const void>
-    (Returns (Void))
-    (Param this (Pointer (Struct std::add_rvalue_reference<const void>)))
     (Body
       (Block)))
   (Function std::make_signed<char>::~std::make_signed<char>

@@ -1,0 +1,35 @@
+// [unique.ptr.io]: `os << p` is `os << p.get()`, and it is there where that is.
+#include <iostream>
+#include <memory>
+#include <sstream>
+#include <string>
+struct Handle { int n; bool operator==(const Handle&) const = default; Handle(int k = 0) : n(k) {} Handle(std::nullptr_t) : n(0) {} };
+std::ostream& operator<<(std::ostream& os, const Handle& h) { return os << "handle " << h.n; }
+struct Close { using pointer = Handle; void operator()(Handle) const {} };
+struct Silent { int n; Silent(int k = 0) : n(k) {} Silent(std::nullptr_t) : n(0) {} bool operator==(const Silent&) const = default; };
+struct Drop { using pointer = Silent; void operator()(Silent) const {} };
+struct Free { void operator()(char*) const {} };
+template <class T> concept Printed = requires(std::ostream& os, const T& t) { os << t; };
+
+template <class T> std::string text(const T& t) { std::ostringstream os; os << t; return os.str(); }
+
+int main() {
+    std::unique_ptr<int> p;
+    if (text(p) != text(static_cast<const void*>(nullptr))) return 50;
+    p = std::make_unique<int>(4);
+    if (text(p) != text(static_cast<const void*>(p.get()))) return 51;
+    std::unique_ptr<int[]> a(new int[2]);
+    if (text(a) != text(static_cast<const void*>(a.get()))) return 52;
+    if (text(std::unique_ptr<int, Close>(Handle(7))) != "handle 7") return 53;
+    static char word[] = "word";
+    if (text(std::unique_ptr<char, Free>(word)) != "word") return 54;
+    if (!Printed<std::unique_ptr<int>> || !Printed<std::unique_ptr<int, Close>>) return 55;
+    if (Printed<std::unique_ptr<int, Drop>>) return 56;
+    std::ostringstream os;
+    if (&(os << p) != &os) return 57;
+    os << '|' << std::make_shared<int>(1).get() << '|';
+    std::wostringstream w;
+    w << a;
+    if (w.str().empty()) return 58;
+    return 42;
+}

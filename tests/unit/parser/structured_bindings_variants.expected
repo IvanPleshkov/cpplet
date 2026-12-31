@@ -2263,65 +2263,53 @@
         (TemplateParamList
           (TemplateTypeParam class
             (NameRef T)))
+        (UsingAliasDecl
+          (NameRef __reference_to)
+          (ReferenceType
+            (NameRef T))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (ConceptDecl
+          (NameRef __has_reference)
+          (RequiresExpr
+            (Block
+              (TokenKw typename)
+              (ExprStmt
+                (TemplateId
+                  (NameRef __reference_to)
+                  (TemplateArgList
+                    (NameRef T))))))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
         (ClassDecl struct
           (NameRef add_lvalue_reference)
           (ClassBody struct
             (UsingAliasDecl
               (NameRef type)
+              (NameRef T)))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (RequiresClause
+          (TemplateId
+            (NameRef __has_reference)
+            (TemplateArgList
+              (NameRef T))))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef add_lvalue_reference)
+            (TemplateArgList
+              (NameRef T)))
+          (ClassBody struct
+            (UsingAliasDecl
+              (NameRef type)
               (ReferenceType
                 (NameRef T))))))
-      (TemplateDecl
-        (TemplateParamList)
-        (ClassDecl struct
-          (TemplateId
-            (NameRef add_lvalue_reference)
-            (TemplateArgList
-              (BuiltinType void)))
-          (ClassBody struct
-            (UsingAliasDecl
-              (NameRef type)
-              (BuiltinType void)))))
-      (TemplateDecl
-        (TemplateParamList)
-        (ClassDecl struct
-          (TemplateId
-            (NameRef add_lvalue_reference)
-            (TemplateArgList
-              (QualifiedType const
-                (BuiltinType void))))
-          (ClassBody struct
-            (UsingAliasDecl
-              (NameRef type)
-              (QualifiedType const
-                (BuiltinType void))))))
-      (TemplateDecl
-        (TemplateParamList)
-        (ClassDecl struct
-          (TemplateId
-            (NameRef add_lvalue_reference)
-            (TemplateArgList
-              (QualifiedType volatile
-                (BuiltinType void))))
-          (ClassBody struct
-            (UsingAliasDecl
-              (NameRef type)
-              (QualifiedType volatile
-                (BuiltinType void))))))
-      (TemplateDecl
-        (TemplateParamList)
-        (ClassDecl struct
-          (TemplateId
-            (NameRef add_lvalue_reference)
-            (TemplateArgList
-              (QualifiedType const
-                (QualifiedType volatile
-                  (BuiltinType void)))))
-          (ClassBody struct
-            (UsingAliasDecl
-              (NameRef type)
-              (QualifiedType const
-                (QualifiedType volatile
-                  (BuiltinType void)))))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
@@ -2343,32 +2331,26 @@
           (ClassBody struct
             (UsingAliasDecl
               (NameRef type)
+              (NameRef T)))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (RequiresClause
+          (TemplateId
+            (NameRef __has_reference)
+            (TemplateArgList
+              (NameRef T))))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef add_rvalue_reference)
+            (TemplateArgList
+              (NameRef T)))
+          (ClassBody struct
+            (UsingAliasDecl
+              (NameRef type)
               (ReferenceType
                 (NameRef T))))))
-      (TemplateDecl
-        (TemplateParamList)
-        (ClassDecl struct
-          (TemplateId
-            (NameRef add_rvalue_reference)
-            (TemplateArgList
-              (BuiltinType void)))
-          (ClassBody struct
-            (UsingAliasDecl
-              (NameRef type)
-              (BuiltinType void)))))
-      (TemplateDecl
-        (TemplateParamList)
-        (ClassDecl struct
-          (TemplateId
-            (NameRef add_rvalue_reference)
-            (TemplateArgList
-              (QualifiedType const
-                (BuiltinType void))))
-          (ClassBody struct
-            (UsingAliasDecl
-              (NameRef type)
-              (QualifiedType const
-                (BuiltinType void))))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
@@ -3422,6 +3404,41 @@
             (NameRef T)))
         (ClassDecl struct
           (NameRef add_pointer)
+          (ClassBody struct
+            (UsingAliasDecl
+              (NameRef type)
+              (NameRef T)))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (UsingAliasDecl
+          (NameRef __pointer_to)
+          (PointerType
+            (QualifiedName
+              (TemplateId
+                (NameRef remove_reference)
+                (TemplateArgList
+                  (NameRef T)))
+              (NameRef type)))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (RequiresClause
+          (RequiresExpr
+            (Block
+              (TokenKw typename)
+              (ExprStmt
+                (TemplateId
+                  (NameRef __pointer_to)
+                  (TemplateArgList
+                    (NameRef T)))))))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef add_pointer)
+            (TemplateArgList
+              (NameRef T)))
           (ClassBody struct
             (UsingAliasDecl
               (NameRef type)

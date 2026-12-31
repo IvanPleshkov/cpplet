@@ -45,12 +45,15 @@ struct duration_values {
 
 // https://en.cppreference.com/w/cpp/chrono/duration
 //
-// cpplet's `duration` covers the same-`Period` arithmetic path, the
-// standard-conformant `duration_cast`, and cross-`Period` arithmetic and
-// comparisons (`hours{1} + seconds{30}`) through the
-// `common_type<duration, duration>` specialization below
-// ([time.traits.specializations]/1), and the converting constructor
-// `duration(const duration<Rep2, Period2>&)` ([time.duration.cons]/3).
+// Cross-`Period` arithmetic and comparisons (`hours{1} + seconds{30}`) go
+// through the `common_type<duration, duration>` specialization below
+// ([time.traits.specializations]/1).
+
+// [time.duration.cons]/1 — `milliseconds(1.5)` is ill-formed: a duration that
+// counts whole ticks is made of no floating-point number.
+template<class Rep, class Rep2>
+concept __chrono_makes_rep = is_convertible_v<const Rep2&, Rep>
+    && (treat_as_floating_point_v<Rep> || !treat_as_floating_point_v<Rep2>);
 
 // [time.duration.cons]/3 — the converting constructor's constraint:
 // `treat_as_floating_point_v<rep>` or (`ratio_divide<Period2,
@@ -97,12 +100,9 @@ public:
     using period = Period;
     // Zero, where `= default` would leave an arithmetic `Rep` without a value.
     constexpr duration() noexcept(is_nothrow_constructible_v<Rep, int>) : rep_(0) {}
-    // Standard: `template<class Rep2> constexpr explicit duration(const Rep2&)`.
-    // cpplet uses by-value concrete `Rep` because tree-interp doesn't
-    // bind the templated single-arg ctor through to the field
-    // initialiser, and the `const Rep&` overload mistreats an rvalue
-    // arg as an uninitialised reference.
-    constexpr explicit duration(Rep r) : rep_(r) {}
+    template<class Rep2>
+        requires __chrono_makes_rep<Rep, Rep2>
+    constexpr explicit duration(const Rep2& r) : rep_(static_cast<Rep>(r)) {}
     // [time.duration.cons]/3 — NOT explicit: `milliseconds ms =
     // seconds(2);` copy-initialises through it (2000 ticks); a lossy
     // conversion (`seconds s = milliseconds(1500);`) is not viable and
@@ -128,9 +128,9 @@ public:
     constexpr duration& operator/=(const Rep& r) { rep_ /= r; return *this; }
     constexpr duration& operator%=(const Rep& r) { rep_ %= r; return *this; }
     constexpr duration& operator%=(const duration& d) { rep_ %= d.rep_; return *this; }
-    static constexpr duration zero() noexcept { return duration(0); }
-    static constexpr duration min() noexcept { return duration(numeric_limits<Rep>::lowest()); }
-    static constexpr duration max() noexcept { return duration(numeric_limits<Rep>::max()); }
+    static constexpr duration zero() noexcept { return duration(duration_values<Rep>::zero()); }
+    static constexpr duration min() noexcept { return duration(duration_values<Rep>::min()); }
+    static constexpr duration max() noexcept { return duration(duration_values<Rep>::max()); }
 };
 
 // https://en.cppreference.com/w/cpp/chrono/duration/operator_arith4

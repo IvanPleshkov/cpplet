@@ -1,0 +1,36 @@
+// [istream.extractors]/7-13: a stream of `char` reads a `signed char` and an `unsigned char`, and arrays of them, as
+// characters and as text.
+#include <istream>
+#include <sstream>
+#include <iomanip>
+#include <cstring>
+template <class S, class T> concept Read = requires(S& s, T& t) { s >> t; };
+
+int main() {
+    std::istringstream in("  a 7\n  Z");
+    unsigned char u = 0;
+    signed char s = 0;
+    in >> u >> s;
+    if (u != 'a' || s != '7') return 50;
+    if (!(in >> u) || u != 'Z') return 51;
+    if (in >> s) return 52;
+    if (!in.eof() || !in.fail() || s != '7') return 53;
+
+    std::istringstream words("one  twothree four");
+    unsigned char a[4];
+    signed char b[8];
+    words >> a >> b;
+    if (std::strcmp(reinterpret_cast<const char*>(a), "one") != 0) return 54;
+    if (std::strcmp(reinterpret_cast<const char*>(b), "twothre") != 0) return 55;
+    words >> std::setw(3) >> b;
+    if (std::strcmp(reinterpret_cast<const char*>(b), "e") != 0) return 56;
+    words >> std::setw(3) >> a;
+    if (std::strcmp(reinterpret_cast<const char*>(a), "fo") != 0) return 57;
+
+    std::istringstream high("\xe9");
+    if (!(high >> u) || u != 0xe9) return 58;
+    if (Read<std::wistream, unsigned char> || Read<std::wistream, signed char>) return 59;
+    if (!Read<std::istream, unsigned char> || !Read<std::istream, signed char[3]>) return 60;
+    if (Read<std::istream, const unsigned char>) return 61;
+    return 42;
+}

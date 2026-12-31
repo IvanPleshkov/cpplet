@@ -1,0 +1,42 @@
+// [meta.trans.ref], [meta.trans.ptr], [defns.referenceable]: `void` and a function type with a cv- or ref-qualifier
+// have neither a pointer nor a reference to them, and `add_pointer` and its two neighbours leave them as they are.
+#include <type_traits>
+#include <utility>
+#include <iterator>
+using std::is_same_v;
+using std::add_pointer_t;
+using std::add_lvalue_reference_t;
+using std::add_rvalue_reference_t;
+template <class T> inline constexpr bool stays =
+    is_same_v<add_pointer_t<T>, T> && is_same_v<add_lvalue_reference_t<T>, T> && is_same_v<add_rvalue_reference_t<T>, T>;
+template <class T> inline constexpr bool goes =
+    is_same_v<add_pointer_t<T>, T*> && is_same_v<add_lvalue_reference_t<T>, T&> && is_same_v<add_rvalue_reference_t<T>, T&&>;
+using CF = int(char) const;
+struct S { };
+template <class T> int which() { if constexpr (std::is_pointer_v<add_pointer_t<T>>) return 1; else return 0; }
+struct Open;
+
+int main() {
+    if (!stays<int(char) const>) return 50;
+    if (!stays<int(char) volatile>) return 51;
+    if (!stays<int(char) &>) return 52;
+    if (!stays<int(char) const&&>) return 53;
+    if (!stays<void(int, ...) const noexcept>) return 54;
+    if (!stays<CF>) return 55;
+    if (!is_same_v<add_pointer_t<void>, void*> || !is_same_v<add_pointer_t<const void>, const void*>) return 56;
+    if (!is_same_v<add_lvalue_reference_t<void>, void> || !is_same_v<add_rvalue_reference_t<void>, void>) return 57;
+    if (!is_same_v<add_lvalue_reference_t<const volatile void>, const volatile void>) return 58;
+    if (!is_same_v<add_rvalue_reference_t<volatile void>, volatile void>) return 59;
+    if (!is_same_v<add_rvalue_reference_t<const volatile void>, const volatile void>) return 60;
+
+    if (!goes<int> || !goes<const int> || !goes<int*> || !goes<int[3]> || !goes<int[]>) return 61;
+    if (!goes<int(char)> || !goes<void(int) noexcept> || !goes<int S::*> || !goes<Open>) return 62;
+    if (!is_same_v<add_pointer_t<int&>, int*> || !is_same_v<add_pointer_t<int(&)(char)>, int (*)(char)>) return 63;
+    if (!is_same_v<add_lvalue_reference_t<int&&>, int&> || !is_same_v<add_rvalue_reference_t<int&>, int&>) return 64;
+    if (!is_same_v<add_rvalue_reference_t<int&&>, int&&>) return 65;
+
+    if (which<int() const>() != 0 || which<int()>() != 1 || which<void>() != 1) return 66;
+    if (!is_same_v<std::add_pointer<int() const>::type, int() const>) return 67;
+    if (!is_same_v<decltype(std::declval<int(&)(char)>()), int (&)(char)>) return 68;
+    return 42;
+}

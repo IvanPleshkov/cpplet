@@ -538,6 +538,14 @@ strong_ordering operator<=>(const shared_ptr<T>& a, nullptr_t) noexcept {
     return compare_three_way()(a.get(), static_cast<typename shared_ptr<T>::element_type*>(nullptr));
 }
 
+// https://en.cppreference.com/w/cpp/memory/unique_ptr/operator_ltlt
+template<class CharT, class Traits, class T, class D>
+    requires requires(basic_ostream<CharT, Traits>& os, const typename unique_ptr<T, D>::pointer& p) { os << p; }
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const unique_ptr<T, D>& p) {
+    os << p.get();
+    return os;
+}
+
 // https://en.cppreference.com/w/cpp/memory/shared_ptr/operator_ltlt
 template<class CharT, class Traits, class T>
 basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const shared_ptr<T>& p) {
