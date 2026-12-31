@@ -59,6 +59,8 @@ bool apply_ctad(SymbolTable& st, Node& root);
 // just been made, and for `root` and all instances, for the arguments whose type
 // comes from a call that is resolved later (`B b(id(4));`).
 bool apply_ctad_in_instance(SymbolTable& st, Node& tree);
+// The same for `tree`, a copy that is asked about in `scope`: `decltype(vector(from_range, r))` as a template argument.
+bool deduce_classes_in(SymbolTable& st, Node& tree, const Scope* scope);
 bool apply_ctad_with_instances(SymbolTable& st, Node& root, InstanceRegistry& registry);
 
 // Is `type`, inferred for an expression in `scope`, a class template whose arguments

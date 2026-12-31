@@ -2088,12 +2088,14 @@ bool class_provably_not_deduced(SymbolTable& st, const Node& n, const Scope* sco
     return true;
 }
 
-bool apply_ctad_in_instance(SymbolTable& st, Node& tree) {
-    const bool before = any_deduced;   // an argument's type can make an instance
-    any_deduced = false;
-    walk(st, tree, nullptr);
+// An argument's type can make an instance, whose own classes are deduced then: `any_deduced` is put back.
+bool deduce_classes_in(SymbolTable& st, Node& tree, const Scope* scope) {
+    const bool before = std::exchange(any_deduced, false);
+    walk(st, tree, scope);
     return std::exchange(any_deduced, before);
 }
+
+bool apply_ctad_in_instance(SymbolTable& st, Node& tree) { return deduce_classes_in(st, tree, nullptr); }
 
 bool apply_ctad_with_instances(SymbolTable& st, Node& root, InstanceRegistry& registry) {
     const FoldMapWindow fold_maps(st, "apply_ctad_with_instances");

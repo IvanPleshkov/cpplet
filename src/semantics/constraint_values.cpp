@@ -4,6 +4,7 @@
 #include "ir/constant_evaluator.h"
 #include "ir/ir.h"
 #include "parser/ast.h"
+#include "semantics/apply_ctad.h"
 #include "semantics/canonical_name.h"
 #include "semantics/constraint.h"
 #include "semantics/declaration.h"
@@ -350,6 +351,14 @@ void tell(const NotedAtom& a, AtomValue value) {
                  value == AtomValue::None ? "no value" : value == AtomValue::Satisfied ? "true" : "false");
 }
 
+// `decltype(vector(from_range, r))` was an argument before the class of `vector(from_range, r)` was known. It is by now.
+void deduce_classes_of(NotedAtom& a, SymbolTable& st) {
+    const auto deduce = [&](NodePtr& n) { if (n) deduce_classes_in(st, *n, a.scope); };
+    deduce(a.atom);
+    for (auto& [name, arg] : a.mapping) deduce(arg);
+    for (auto& [name, args] : a.packs) for (NodePtr& arg : args) deduce(arg);
+}
+
 const Node* made_function(const NotedAtom& a, SymbolTable& st) {
     if (!a.function_template || !st.instance_registry()) return nullptr;
     const Declaration* const made = find_existing_instance(*a.function_template, a.single(), a.several(), nullptr, st,
@@ -482,6 +491,7 @@ bool request_functions_of_noted_atoms(SymbolTable& st) {
             const bool has_value = assumed != values_of_atoms().end() && assumed->second != AtomValue::None;
             // Most of them had no value because an instance was not made yet, or some of the arguments were not known.
             g_only_asking = true;
+            deduce_classes_of(noted, st);
             const bool to_compute = can_be_computed(noted, st)
                 && (noted.of_closures || has_value
                     || (evaluate_constraint(*noted.atom, noted.single(), noted.several(), st, noted.scope).undecided
