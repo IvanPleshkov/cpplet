@@ -1,0 +1,36 @@
+// #3549: the object of a constant array of a function and the value of a bound come from a copy of the initializer.
+// The search for classes that are only named (`p`, `q`) reads the nodes of that copy after the lowering.
+struct P {
+    int a;
+    constexpr P(int x) : a(x) {}
+    constexpr P operator+(P o) const { return P(a + o.a); }
+    constexpr int get() const { return a; }
+};
+template <class T> struct Bad { static_assert(sizeof(T) == 100); };
+Bad<int>* p;
+Bad<P>* q;
+constexpr int most(const int (&v)[2]) { return v[0] > v[1] ? v[0] : v[1]; }
+
+int of_numbers() {
+    constexpr int k = 4;
+    constexpr int a[] = {k + 2, -k};
+    static_assert(a[0] == 6 && a[1] == -4);
+    return a[0] + a[1];
+}
+int of_objects() {
+    constexpr P a[] = {P(1) + P(2), static_cast<P>(4)};
+    static_assert(a[0].get() == 3 && a[1].get() == 4);
+    return a[0].get() * a[1].get();
+}
+int of_a_bound() {
+    constexpr int k = most({1, 8});
+    char m[k + 1];
+    return sizeof(m);
+}
+int main() {
+    if (p || q) return 50;
+    if (of_numbers() != 2) return 51;
+    if (of_objects() != 12) return 52;
+    if (of_a_bound() != 9) return 53;
+    return 42;
+}

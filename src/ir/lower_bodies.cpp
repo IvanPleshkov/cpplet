@@ -2856,12 +2856,13 @@ GlobalVar* Lowerer::const_local_array(const Declaration& d,
         || (!d.is_constexpr && !(vd->children[0]
                                  && value_category::is_const_qualified_type(vd->children[0].get()))))
         return nullptr;
-    const NodePtr list = deep_copy(*vd->children[2]);
+    NodePtr copied = deep_copy(*vd->children[2]);
     in_progress.insert(&d);
-    substitute_constexpr_locals_impl(*list, in_progress);
+    substitute_constexpr_locals_impl(*copied, in_progress);
     in_progress.erase(&d);
+    const Node& list = own_synth_node(std::move(copied));   // the IR of the object names its nodes
     std::size_t pos = 0;
-    IrNodePtr value = build_array_value(*list, pos, type, *list);
+    IrNodePtr value = build_array_value(list, pos, type, list);
     const std::function<bool(const IrNode&)> lowered = [&](const IrNode& e) {
         return e.kind != IrKind::Placeholder
             && std::all_of(e.children.begin(), e.children.end(),

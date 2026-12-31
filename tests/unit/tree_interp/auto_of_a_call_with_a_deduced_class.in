@@ -1,0 +1,37 @@
+// `auto a = f<B>(…)` where `B` is `decltype(Box(…))`: the constraints of `f` have an answer only when the class of `Box(…)` is
+// deduced. A call that is ranked before that must not give its type to `a` (found by the review of #3550).
+template <class T> struct Hold { T t; T get() const { return t; } };
+template <class T> struct Box { T v; Box(T x) : v(x) {} };
+template <class T> Box(T) -> Box<T>;
+template <class A, class B> inline constexpr bool same = false;
+template <class A> inline constexpr bool same<A, A> = true;
+template <class C> concept Other = !same<C, Box<int>>;
+
+template <class C> requires (!Other<C>) int number(int) { return 1; }
+template <class C> requires Other<C> double number(int) { return 2.5; }
+struct One { int n; };
+struct Two { double d; };
+template <class C> requires (!Other<C>) One object(int) { return {1}; }
+template <class C> requires Other<C> Two object(int) { return {2.5}; }
+
+template <class T> double value(T x) {
+    using B = decltype(Box(Hold<T>{x}.get()));
+    if constexpr (Other<B>) { auto a = number<B>(1); return a; }
+    else { auto a = number<B>(1); return a; }
+}
+template <class T> int size(T x) {
+    using B = decltype(Box(Hold<T>{x}.get()));
+    if constexpr (Other<B>) { auto a = number<B>(1); return sizeof(a); }
+    else { auto a = number<B>(1); return sizeof(a); }
+}
+template <class T> double member(T x) {
+    using B = decltype(Box(Hold<T>{x}.get()));
+    if constexpr (Other<B>) { auto a = object<B>(1); return a.d; }
+    else { auto a = object<B>(1); return a.n; }
+}
+int main() {
+    if (value('a') != 2.5 || value(1) != 1) return 50;
+    if (size('a') != sizeof(double) || size(1) != sizeof(int)) return 51;
+    if (member('a') != 2.5 || member(1) != 1) return 52;
+    return 42;
+}

@@ -1724,10 +1724,11 @@ void Lowerer::lower_unread_constants() {
     Scope* const scope = current_scope_;
     const bool in_static_assert = std::exchange(in_static_assert_, true);   // a constant array of a function by its object
     while (unread_lowered_ < unread_.size()) {   // lowering one may note another
-        const Unread u = std::move(unread_[unread_lowered_++]);
+        Unread u = std::move(unread_[unread_lowered_++]);
         current_scope_ = u.scope;
-        IrNodePtr value = to_rvalue(contextual_convert(to_rvalue(lower_expr(*u.expr)), BuiltinOperand::Integral,
-                                                       "a constant", *u.expr));
+        const Node& expr = own_synth_node(std::move(u.expr));   // the IR of the constant names its nodes
+        IrNodePtr value = to_rvalue(contextual_convert(to_rvalue(lower_expr(expr)), BuiltinOperand::Integral,
+                                                       "a constant", expr));
         // A scoped enumeration does not convert to a size.
         const bool scoped = value && value->type && value->type->enum_of
             && !callable_select::is_unscoped_enumeration(value->type);
