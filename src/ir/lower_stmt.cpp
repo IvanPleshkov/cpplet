@@ -5825,7 +5825,7 @@ IrNodePtr Lowerer::build_array_value(const Node& list, std::size_t& pos,
         && (empty_list_runs_ctor(innermost->class_def) || empty_list_builds_elements(innermost->class_def))) {
         for (; j < n; ++j) {
             if (elem->kind == TypeKind::Array) {
-                const Node& empty = synth_empty_init_list(src);
+                const Node& empty = synth_empty_node(NodeKind::InitList, src);
                 std::size_t none = 0;
                 out->children.push_back(build_array_value(empty, none, elem, src));
                 continue;
@@ -6017,9 +6017,9 @@ const Node& Lowerer::own_synth_node(NodePtr n) {
     return *module_->synth_ast_nodes.back();
 }
 
-const Node& Lowerer::synth_empty_init_list(const Node& src) {
+const Node& Lowerer::synth_empty_node(NodeKind kind, const Node& src) {
     auto n = std::make_unique<Node>();
-    n->kind = NodeKind::InitList;
+    n->kind = kind;
     n->start_loc = src.start_loc;
     n->end_loc = src.end_loc;
     return own_synth_node(std::move(n));
@@ -6061,7 +6061,7 @@ bool Lowerer::emit_array_default_ctors(IrNode& block,
         && !(array_storage_ == NsdmiMode::None && storage_applies_any_initializer(innermost))
         && !empty_list_builds_elements(innermost->class_def))
         return false;
-    const Node& empty_init = synth_empty_init_list(src);
+    const Node& empty_init = synth_empty_node(NodeKind::InitList, src);
     // (#696) The local this element chain belongs to, so each emitted
     // ctor statement can stamp its slot for the scope-exit guard.
     Variable* owner = array_lvalue_owner(base_lvalue);
@@ -7273,12 +7273,8 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
         && v_ptr->type->kind == TypeKind::Struct
         && v_ptr->type->class_def
         && n.children.size() == 2) {
-        Node empty_init;
-        empty_init.kind = NodeKind::InitList;
-        empty_init.start_loc = n.start_loc;
-        empty_init.end_loc = n.end_loc;
         if (auto block = build_class_ctor_call_block(
-                n, v_ptr, empty_init)) {
+                n, v_ptr, synth_empty_node(NodeKind::InitList, n))) {
             register_with_frame(v_ptr);
             return block;
         }
@@ -7391,11 +7387,12 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             && (src->kind == DeclKind::Function
                 || src->kind == DeclKind::Variable
                 || src->kind == DeclKind::Enumerator)) {
-            Node args_holder;
-            args_holder.kind = NodeKind::ArgList;
-            args_holder.start_loc = n.start_loc;
-            args_holder.end_loc = n.end_loc;
-            args_holder.children.push_back(deep_copy(*n.children[2]));
+            auto holder = std::make_unique<Node>();
+            holder->kind = NodeKind::ArgList;
+            holder->start_loc = n.start_loc;
+            holder->end_loc = n.end_loc;
+            holder->children.push_back(deep_copy(*n.children[2]));
+            const Node& args_holder = own_synth_node(std::move(holder));
             // #1071 — COPY-initialisation (`T t = e;`): `explicit` ctors are
             // not candidates ([over.match.copy]/1) and the ctor-template
             // rescue runs on the filtered miss, exactly as the argument

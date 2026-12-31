@@ -246,14 +246,8 @@ void Lowerer::lower_bodies() {
             // prologue that must be spliced to the front of the TRY
             // BODY, not ahead of the try: [except.ctor]/1 puts the
             // initializers inside the handler's reach.
-            Node synth_empty_mil;
-            if (!mem_init_list) {
-                synth_empty_mil.kind = NodeKind::MemInitList;
-                synth_empty_mil.start_loc = fn_ast.start_loc;
-                synth_empty_mil.end_loc = fn_ast.end_loc;
-            }
             IrNodePtr prologue = build_ctor_mem_init_prologue(
-                mem_init_list ? *mem_init_list : synth_empty_mil,
+                mem_init_list ? *mem_init_list : synth_empty_node(NodeKind::MemInitList, fn_ast),
                 *job.fn);
             IrNode& try_body = *body->children[0];
             if (prologue) {
@@ -302,12 +296,8 @@ void Lowerer::lower_bodies() {
             // Synthesize an empty MemInitList anchored at the
             // ctor's source location for the prologue's source-
             // mapping needs.
-            Node synth_empty_mil;
-            synth_empty_mil.kind = NodeKind::MemInitList;
-            synth_empty_mil.start_loc = fn_ast.start_loc;
-            synth_empty_mil.end_loc = fn_ast.end_loc;
             IrNodePtr prologue =
-                build_ctor_mem_init_prologue(synth_empty_mil, *job.fn);
+                build_ctor_mem_init_prologue(synth_empty_node(NodeKind::MemInitList, fn_ast), *job.fn);
             if (prologue) {
                 std::vector<IrNodePtr> merged;
                 merged.reserve(prologue->children.size()
@@ -3005,15 +2995,9 @@ void Lowerer::substitute_constexpr_locals_impl(
         init = vd->children[2].get();
     }
     // `constexpr P id;` is made by its default constructor, as `P{}` is.
-    Node implied;
     if (!init && d->is_constexpr && vd->kind == NodeKind::VarDecl && !vd->children.empty() && vd->children[0]) {
         const TypePtr type = lower_type(*vd->children[0]);
-        if (type && type->kind == TypeKind::Struct) {
-            implied.kind = NodeKind::InitList;
-            implied.start_loc = cond.start_loc;
-            implied.end_loc = cond.end_loc;
-            init = &implied;
-        }
+        if (type && type->kind == TypeKind::Struct) init = &synth_empty_node(NodeKind::InitList, cond);
     }
     if (!init) return;
     // Accept `constexpr` variables outright. For non-`constexpr`

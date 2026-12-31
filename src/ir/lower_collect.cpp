@@ -5407,7 +5407,7 @@ void Lowerer::lower_global_initializers() {
                 && inner->kind == TypeKind::Struct && inner->class_def
                 && class_needs_ctor_call(inner->class_def, 0)) {
                 std::size_t none = 0;
-                gv->init = build_array_value(synth_empty_init_list(vd), none,
+                gv->init = build_array_value(synth_empty_node(NodeKind::InitList, vd), none,
                                              gv->type, vd);
             }
             if (judge_default_init

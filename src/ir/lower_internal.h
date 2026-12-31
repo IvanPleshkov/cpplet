@@ -2695,15 +2695,13 @@ private:
     // true when at least one ctor call was emitted (#629).
     bool emit_array_default_ctors(IrNode& block, const IrNode& base_lvalue, TypePtr arr_type, std::size_t first, const Node& src, std::size_t linear_base = 0, bool default_init = false);
 
-    // An empty `InitList` the lowerer synthesises rather than reads
-    // from the parse tree — the "value-initialise this slot" argument
-    // list for `emit_member_ctor_call`. IR nodes keep a back-pointer
-    // to their source `Node` and `clone_lvalue_ir` re-stamps it, so
-    // the node has to stay alive for the whole of lowering; the
-    // stack-local spelling the CB-116 path uses does not. (Owned by
-    // the Lowerer, i.e. released once lowering finishes — nothing
-    // dereferences `IrNode::ast_back` after that point.)
-    const Node& synth_empty_init_list(const Node& src);
+    // An empty list the lowerer synthesises rather than reads from the
+    // parse tree, at the place of `src`: the `InitList` of "value-initialise
+    // this slot", the `MemInitList` of a constructor that has none. IR nodes
+    // and Variables keep a back-pointer to their source `Node`, which is
+    // read after the function that made them has returned (#3551), so the
+    // node belongs to the module (`own_synth_node`) and never to the stack.
+    const Node& synth_empty_node(NodeKind kind, const Node& src);
 
     // Same contract, one level lower: hand ANY lowerer-built AST node
     // to the arena and get back a reference that stays valid for the
