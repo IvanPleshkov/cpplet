@@ -43,6 +43,7 @@
 #include <utility>
 
 namespace instantiate_internal {
+bool names_constant_of_an_instance(const Node& a);   // instantiate_values.cpp
 void append_decltype_contexts(const Node& n, std::string& out);   // instantiate_members.cpp
 }
 
@@ -758,11 +759,12 @@ bool nttp_arg_not_yet_a_value(
         if (semantics::fold_template_arg(*a, ti)) continue;
         // Only an argument a LATER fold of this pipeline will turn into
         // a value (a var-template reference, an intrinsic call) is
-        // "undecided". Anything else (a local constexpr name, a static
-        // member the fold does not inline) never becomes a literal
-        // here, and declining would only lose the answer the primary
-        // gave before — keep that behaviour for it.
-        if (!fold_pending(*a)) continue;
+        // "undecided", and so is a constant of an instance, whose value
+        // may be known a round later. Anything else (a local constexpr
+        // name) never becomes a literal here, and declining would only
+        // lose the answer the primary gave before — keep that behaviour
+        // for it.
+        if (!fold_pending(*a) && !instantiate_internal::names_constant_of_an_instance(*a)) continue;
         return true;
     }
     return false;
@@ -9548,8 +9550,12 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
             // with args substituted. The substituted form may itself
             // contain `Cls<args>::type` / `::value` shapes that
             // paths (2) / (2b) then collapse on the next loop pass.
+            // The `v` of a call `v<int>(1)` that nobody has pinned is a set of functions, and no alias `n::v`.
+            const bool functions = n.kind == NodeKind::CallExpr && i == 0 && child->kind == NodeKind::TemplateId
+                && !child->children.empty() && child->children[0] && child->children[0]->kind == NodeKind::NameRef
+                && !child->children[0]->resolved_decl;
             if (child->kind == NodeKind::TemplateId
-                && child->children.size() >= 2) {
+                && child->children.size() >= 2 && !functions) {
                 if (auto inlined = try_inline_alias_template(*child, maps)) {
                     if (maps.ti) semantics::fold_array_bounds(*inlined, *maps.ti);
                     if (!slot_inlined) type_as_written = std::move(n.children[i]);

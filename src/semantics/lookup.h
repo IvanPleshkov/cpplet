@@ -23,6 +23,10 @@ enum class LookupKind {
     ADL,              // argument-dependent lookup
 };
 
+// The instantiator made `instance` of the class template `primary` for the template-id `written`: a base written so is
+// that class, whether or not its arguments can be spelled without an evaluation.
+void remember_class_of_template_id(const Node& written, const Declaration* primary, const Declaration* instance);
+
 struct LookupRequest {
     SmallVec<std::string_view, 4> path;   // 1 entry = unqualified
     Scope* from_scope = nullptr;

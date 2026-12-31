@@ -613,6 +613,15 @@ void Lowerer::mark_lower_type_cache_eligible(const Node& n) {
     }
 }
 
+// A call that is evaluated: `A::template has<H>()`, not `decltype(f())` or `int(3)`.
+static bool asks_for_the_value_of_a_call(const Node& n) {
+    if (n.kind == NodeKind::DecltypeExpr || n.kind == NodeKind::SizeofExpr || n.kind == NodeKind::NoexceptExpr
+        || n.kind == NodeKind::RequiresExpr || n.kind == NodeKind::TypeidExpr) return false;
+    if (n.kind == NodeKind::CallExpr && !n.children.empty() && n.children[0]
+        && n.children[0]->kind != NodeKind::BuiltinType) return true;
+    return std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return c && asks_for_the_value_of_a_call(*c); });
+}
+
 // #1283 gap 4a — see the declaration in lower_internal.h.
 TypePtr Lowerer::member_alias_through_bases(const Node& spec_class_decl,
                                             const SubstitutionMap& mapping,
@@ -644,6 +653,10 @@ TypePtr Lowerer::member_alias_through_bases(const Node& spec_class_decl,
         if (b->children.empty() || !b->children[0]) continue;
         SubstitutionResult sr = substitute(*b->children[0], mapping, packs, module_->target.info);
         if (!sr.ok || !sr.tree) continue;
+        // #3500 — `F<Rest, std::conditional<A::template has<H>(), …>::type>` is no class before the call has its value; the
+        // instantiator makes the class then, and the lookup above finds the member in it. Written out, `A` is three times
+        // in the text, and each base of the chain would have three times that of the one before.
+        if (asks_for_the_value_of_a_call(*sr.tree)) continue;
         // The base must name a class TEMPLATE for the leaf to be
         // reachable through the same arm: a plain NameRef base has no
         // member-alias chase to run (the instance-scope path above

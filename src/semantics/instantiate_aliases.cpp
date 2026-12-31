@@ -527,7 +527,10 @@ NodePtr expand_member_alias_template(const Node& tid, SymbolTable& st) {
     const NodePtr copy = deep_copy(tid);
     DefaultFillScratch scratch{copy.get()};
     const Node& path = *copy->children[0];
+    const long guesses = undecided_alias_pick_count();
     const AliasOwner around = alias_owner(path, st);
+    // `rest::front<H>` with `using rest = typename F<L<T...>>::type;`, where a condition in `F` has no value yet.
+    if (undecided_alias_pick_count() != guesses) return nullptr;
     const NodePtr owner_copy = deep_copy(*around.id);
     DefaultFillScratch owner_scratch{owner_copy.get()};
     const Node& owner = *owner_copy;

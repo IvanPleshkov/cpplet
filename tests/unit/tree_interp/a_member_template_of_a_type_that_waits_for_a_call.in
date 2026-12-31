@@ -1,0 +1,42 @@
+// `rest::front<H>` in the arguments of the choice that makes the next `rest`: while the condition, a call of
+// `rest::has<H>()`, has no value, `rest` is no type yet. It was read as the first of the two types, and the list kept
+// each element.
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <bool B, class X, class Y> struct Cond { using type = X; };
+template <class X, class Y> struct Cond<false, X, Y> { using type = Y; };
+template <bool B, class X, class Y> using Cond_t = typename Cond<B, X, Y>::type;
+template <class T> constexpr bool integral = !__is_class(T);
+
+struct Three { char c[3]; };
+
+template <class... T> struct L {
+    static constexpr int size = sizeof...(T);
+    template <class U> using front = L<U, T...>;
+    template <class U> using back = L<T..., U>;
+    template <class U> static constexpr bool has() { return (same<T, U> || ...); }
+};
+
+// The different integral types of a list.
+template <class X> struct F { using type = L<>; };
+template <class H, class... T> struct F<L<H, T...>> {
+    using rest = typename F<L<T...>>::type;
+    using type = typename Cond<(!rest::template has<H>() && integral<H>), typename rest::template front<H>, rest>::type;
+};
+
+// The same by an alias template, and the element comes last.
+template <class X> struct G { using type = L<>; };
+template <class H, class... T> struct G<L<H, T...>> {
+    using rest = typename G<L<T...>>::type;
+    using type = Cond_t<(!rest::template has<H>() && integral<H>), typename rest::template back<H>, rest>;
+};
+
+int main() {
+    if (F<L<long, int, Three>>::type::size != 2) return 50;
+    if (!same<F<L<long, int, Three>>::type, L<long, int>>) return 51;
+    if (!same<F<L<int, Three, int>>::type, L<int>>) return 52;
+    if (!same<G<L<long, int, Three>>::type, L<int, long>>) return 53;
+    if (!same<G<L<int, Three, int>>::type, L<int>>) return 54;
+    if (F<L<Three>>::type::size != 0 || G<L<Three, Three>>::type::size != 0) return 55;
+    return 42;
+}

@@ -330,6 +330,9 @@ const Node* pinned_class_template(const Node& tid, std::string_view nm);
 bool subtree_has_decltype(const Node& n);
 void fold_intrinsic_template_args(Node& n, SymbolTable& st);
 
+// See instantiate_values.cpp.
+bool names_constant_of_an_instance(const Node& a);
+
 // #3158 — the TemplateIds a class instance's body names only as the
 // pointee of a data member's pointer / reference type, that are
 // specialisations of the instance's OWN template, and whose argument

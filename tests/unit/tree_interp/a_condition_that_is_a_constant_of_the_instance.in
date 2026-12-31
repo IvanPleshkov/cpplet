@@ -1,0 +1,58 @@
+// A class over a type list computes whether it takes the first type and writes the condition as a constant of its own,
+// `static constexpr bool take = rest::count() < 2;`. The constant has its value when `rest`, the result for the rest of
+// the list, is known, and that may be a round later: `Cond<(take), …>` was the primary template until then, and the
+// result of the longer list was made of it. Each condition is written as `take`, `(take)` and in place.
+template <bool B, class X, class Y> struct Cond { using type = X; };
+template <class X, class Y> struct Cond<false, X, Y> { using type = Y; };
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+
+template <class... T> struct L {
+    static constexpr int size = sizeof...(T);
+    template <class U> using front = L<U, T...>;
+    template <class U> static constexpr bool has() { return (same<T, U> || ...); }
+    template <class U> static constexpr int times() { return ((same<T, U> ? 1 : 0) + ... + 0); }
+    static constexpr int count() { return sizeof...(T); }
+};
+
+// The last two types of the list.
+template <class X> struct Last { using type = L<>; };
+template <class H, class... T> struct Last<L<H, T...>> {
+    using rest = typename Last<L<T...>>::type;
+    static constexpr bool take = rest::count() < 2;
+    using type = typename Cond<(take), typename rest::template front<H>, rest>::type;
+};
+template <class X> struct LastNamed { using type = L<>; };
+template <class H, class... T> struct LastNamed<L<H, T...>> {
+    using rest = typename LastNamed<L<T...>>::type;
+    static constexpr bool take = rest::count() < 2;
+    using type = typename Cond<take, typename rest::template front<H>, rest>::type;
+};
+
+// Each type at most twice.
+template <class X> struct Twice { using type = L<>; };
+template <class H, class... T> struct Twice<L<H, T...>> {
+    using rest = typename Twice<L<T...>>::type;
+    static const bool take = rest::template times<H>() < 2;
+    using type = typename Cond<take, typename rest::template front<H>, rest>::type;
+};
+
+// Each type once; the constant is an enumerator.
+template <class X> struct Once { using type = L<>; };
+template <class H, class... T> struct Once<L<H, T...>> {
+    using rest = typename Once<L<T...>>::type;
+    enum { take = !rest::template has<H>() };
+    using type = typename Cond<take, typename rest::template front<H>, rest>::type;
+};
+
+int main() {
+    if (!same<Last<L<long, char, int>>::type, L<char, int>>) return 50;
+    if (Last<L<long, char, int>>::type::size != 2) return 51;
+    if (!same<LastNamed<L<long, char, int>>::type, L<char, int>>) return 52;
+    if (LastNamed<L<long, char, int>>::type::size != 2) return 53;
+    if (!same<Twice<L<char, char, char>>::type, L<char, char>>) return 54;
+    if (Twice<L<char, int, char>>::type::size != 3) return 55;
+    if (!same<Once<L<char, int, char>>::type, L<int, char>>) return 56;
+    if (Once<L<long, char, long>>::type::size != 2) return 57;
+    return 42;
+}

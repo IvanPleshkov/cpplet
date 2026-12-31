@@ -285,6 +285,23 @@ bool template_args_are_known(const Node& n, SymbolTable& st) {
 
 }  // namespace
 
+// Does `a` name a constant or an enumerator of a class that is an instance, `Cond<take, …>` with `static constexpr bool
+// take = !rest::template has<H>();`? Its `rest`, and with it the value, may be known in a later round only.
+bool names_constant_of_an_instance(const Node& a) {
+    const Node* name = &a;
+    while (name->kind == NodeKind::ParenExpr && name->children.size() == 1 && name->children[0]) name = name->children[0].get();
+    const Declaration* const d = name->kind == NodeKind::NameRef ? name->resolved_decl : nullptr;
+    const Scope* const in = d ? d->owning_scope : nullptr;
+    if (!in || in->kind != ScopeKind::Class || !in->owning_decl || !in->owning_decl->is_specialization || !d->ast_node) return false;
+    const Node& made = *d->ast_node;
+    if (d->kind == DeclKind::Enumerator) return made.kind == NodeKind::Enumerator && made.children.size() > 1;
+    if (d->kind != DeclKind::Variable || made.kind != NodeKind::VarDecl || made.children.size() < 3 || !made.children[0]) return false;
+    const Node& type = *made.children[0];
+    const Node* const core = ast_helpers::peel_cv(&type);
+    return (d->is_constexpr || (type.kind == NodeKind::QualifiedType && type.keyword_id == KeywordId::Const))
+        && core && core->kind == NodeKind::BuiltinType;
+}
+
 // One argument slot `a` that `nttp_arg_wants_evaluation` has already
 // accepted, folded to its VALUE: replaced only when the folds produce a
 // literal, so the slot is either its value or exactly what it was.

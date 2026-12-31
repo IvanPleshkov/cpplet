@@ -9643,6 +9643,7 @@ static bool asks_the_place_for_an_operator(const Node& query) {
 }
 
 static void fold_template_arg_constants_st(Node& n, SymbolTable& st, bool keep_deduced) {
+    const DecltypeAnswersKept one_question;
     convert_objects_to_constants(n, st);
     const SizeofQuery q = [&st](const Node& query) {
         return ast_sizeof_query(query, st, asks_the_place_for_an_operator(query)

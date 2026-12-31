@@ -717,19 +717,32 @@ static void base_specs_of(const Declaration* derived,
     }
 }
 
+// The class a template-id of a base names does not change once it is made, and every lookup in a derived class asks
+// for it. By the serial of the BaseSpec, or of the template-id in it that the instantiator made a class for.
+static std::unordered_map<std::uint64_t, std::pair<const Declaration*, Scope*>>& classes_of_bases() {
+    static std::unordered_map<std::uint64_t, std::pair<const Declaration*, Scope*>> made;
+    return made;
+}
+
 // The instance one BaseSpec names when it names one of `base`.
 static Scope* base_spec_instance_scope(const Node& bs,
                                        const Declaration* base) {
     if (bs.children.empty() || !bs.children[0]) return nullptr;
-    // The class a base names does not change once it is made, and every lookup in a derived class asks for it.
-    static std::unordered_map<std::uint64_t, std::pair<const Declaration*, Scope*>> made;
+    auto& made = classes_of_bases();
     if (const auto it = made.find(bs.serial); it != made.end() && it->second.first == base) return it->second.second;
     // #1283 gap 4i — the base may be written through an alias.
     NodePtr expanded;
     const Node* peeled = written_class(*bs.children[0], expanded);
     Scope* const s = written_template_id_instance_scope(peeled ? *peeled : *bs.children[0], base);
-    if (s) made[bs.serial] = {base, s};
-    return s;
+    if (s) {
+        made[bs.serial] = {base, s};
+        return s;
+    }
+    // Its arguments can need an evaluation that no spelling does: `F<Rest, std::conditional<has<H>(), A, B>::type>`.
+    const Node& named = bs.children[0]->kind == NodeKind::QualifiedName && !bs.children[0]->children.empty()
+                            && bs.children[0]->children.back() ? *bs.children[0]->children.back() : *bs.children[0];
+    const auto it = made.find(named.serial);
+    return it != made.end() && it->second.first == base ? it->second.second : nullptr;
 }
 
 // Resolve a class-TEMPLATE base to the scope of its INSTANTIATED
@@ -3034,6 +3047,11 @@ void collect_binding_holders(const Declaration* cls,
 }
 
 }  // namespace
+
+void remember_class_of_template_id(const Node& written, const Declaration* primary, const Declaration* instance) {
+    if (primary && instance && instance->kind == DeclKind::Type && scope_pred::is_class(instance->introduced_scope))
+        classes_of_bases()[written.serial] = {primary, instance->introduced_scope};
+}
 
 StructuredBindingMemberClass structured_binding_member_class(
     const Declaration* e) {

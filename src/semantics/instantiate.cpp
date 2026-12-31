@@ -66,6 +66,12 @@ const Node* requirement_of_local_constant(const Node& a) {
     return asks_a_requirement(*var->children[2]) ? var->children[2].get() : nullptr;
 }
 
+// Does the parameter take a value? A reference or a pointer names an object.
+bool takes_a_value(const Node& param) {
+    const Node* const type = param.children.empty() ? nullptr : ast_helpers::peel_cv(param.children[0].get());
+    return type && type->kind != NodeKind::ReferenceType && type->kind != NodeKind::PointerType;
+}
+
 // The value arguments of `tid` with their parameters.
 template<class F> void for_each_value_argument(const Node& template_decl, const Node& tid, F&& visit) {
     if (template_decl.children.empty() || !template_decl.children[0]
@@ -74,7 +80,8 @@ template<class F> void for_each_value_argument(const Node& template_decl, const 
     const auto& params = template_decl.children[0]->children;
     auto& args = const_cast<Node&>(*tid.children[1]).children;
     for (std::size_t i = 0; i < args.size() && i < params.size(); ++i)
-        if (args[i] && params[i] && !params[i]->is_pack && params[i]->kind == NodeKind::TemplateNonTypeParam) visit(args[i]);
+        if (args[i] && params[i] && !params[i]->is_pack && params[i]->kind == NodeKind::TemplateNonTypeParam)
+            visit(args[i], *params[i]);
 }
 
 // `S<u>` over such a constant, and `S<C<T> ? 1 : 2>`, become `S<true>` and `S<1>` when the requirement
@@ -82,10 +89,11 @@ template<class F> void for_each_value_argument(const Node& template_decl, const 
 bool fold_args_asking_requirements(const Node& template_decl, const Node& tid, SymbolTable& st,
                                    const Node* tu_root, std::vector<NodePtr>& replaced) {
     bool changed = false;
-    for_each_value_argument(template_decl, tid, [&](NodePtr& a) {
+    for_each_value_argument(template_decl, tid, [&](NodePtr& a, const Node& param) {
         if (!tu_root || template_arg_is_default_filled(*a)) return;
         const Node* const init = requirement_of_local_constant(*a);
-        NodePtr value = init ? deep_copy(*init) : asks_a_requirement(*a) ? deep_copy(*a) : nullptr;
+        const bool of_instance = takes_a_value(param) && names_constant_of_an_instance(*a);
+        NodePtr value = init ? deep_copy(*init) : of_instance || asks_a_requirement(*a) ? deep_copy(*a) : nullptr;
         if (!value || !fold_nttp_slot_to_value(value, st, tu_root)) return;
         a->live_ticket_.edited();
         std::swap(a, value);
@@ -100,8 +108,9 @@ bool fold_args_asking_requirements(const Node& template_decl, const Node& tid, S
 bool argument_has_no_verdict(const Node& template_decl, const Node& tid, InstanceRegistry& registry) {
     if (registry.arguments_are_final()) return false;
     bool waits = false;
-    for_each_value_argument(template_decl, tid, [&](NodePtr& a) {
-        waits = waits || asks_a_requirement(*a) || requirement_of_local_constant(*a);
+    for_each_value_argument(template_decl, tid, [&](NodePtr& a, const Node& param) {
+        waits = waits || asks_a_requirement(*a) || requirement_of_local_constant(*a)
+            || (takes_a_value(param) && names_constant_of_an_instance(*a));
     });
     if (waits) registry.note_argument_without_verdict();
     return waits;
@@ -725,6 +734,8 @@ int instantiate_all(SymbolTable& st,
         if (!inst) continue;
         ++created;
         if (inst->pruned) continue;
+        if (req.template_id && !req.owned_template_id)
+            remember_class_of_template_id(*req.template_id, st.primary_for_template_decl(req.template_decl), inst->decl);
 
         // Rescan the substituted subtree for nested explicit TemplateIds.
         // Implicit-deduction calls inside the body are handled by the

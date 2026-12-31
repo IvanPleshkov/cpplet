@@ -1,0 +1,49 @@
+// #3500 — a filter over a type list that goes on in its base class, `F<L<H, T...>, A> : F<L<T...>, If<…>>`, where a call decides
+// about each element. The first lowering, that computes the calls, wrote the text of `A` out through all the bases: four
+// times as long with each element, so ten elements had no end.
+#include <type_traits>
+struct S3 { char c[3]; };
+struct S9 { char c[9]; };
+struct S12 { char c[12]; };
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <class T> struct Id { using type = T; };
+template <class... T> struct L {
+    static constexpr int size = sizeof...(T);
+    template <class U> using front = L<U, T...>;
+    template <class U> static constexpr bool has() { return (same<T, U> || ...); }
+};
+
+// The next step is the base class, and an alias template names the result.
+template <class X, class A = L<>> struct F { using type = typename Id<A>::type; };
+template <class H, class... T, class A> struct F<L<H, T...>, A>
+    : F<L<T...>, typename std::conditional<(!A::template has<H>() && std::is_integral_v<H>), typename A::template front<H>, A>::type> {};
+template <class X, class A = L<>> using F_t = typename F<X, A>::type;
+
+// In a namespace, the base named by its path, with a static member and no name for the result.
+namespace n {
+    template <class X, class A = L<>> struct Unique : A { static constexpr int steps = 0; };
+    template <class H, class... T, class A> struct Unique<L<H, T...>, A>
+        : n::Unique<L<T...>, std::conditional_t<(A::template has<H>()), A, typename A::template front<H>>> {};
+}
+
+// The base of a class that is a partial specialization itself, by a call without a list.
+constexpr int half(int n) { return n / 2; }
+template <int N> struct Num { static constexpr int value = N; using type = Num; };
+template <class T> struct Of : Num<1> {};
+template <class T> struct Of<T*> : Num<half(sizeof(T))> {};
+template <class T> struct Of<T[]> : Of<T*>::type {};
+
+int main() {
+    if (F_t<L<long, int, S3, S3, long, short, S3, S12, S9, short>>::size != 3) return 50;    // long, int, short
+    // Without a variable of such a type: one had the values of the calls computed before.
+    if (F<L<long, int, S3, S3, long, short, S3, S12, S9, short>, L<int>>::type::size != 3) return 51;
+    if (!F_t<L<S3, short, S9, short>>::has<short>() || F_t<L<S3, short, S9, short>>::has<S3>()) return 52;
+    if (F_t<L<S3, S9>>::size != 0) return 53;
+    using Once = n::Unique<L<long, int, S3, S3, long, short, S3, S12, S9, short>>;
+    if (Once::size != 6 || Once::steps != 0) return 54;
+    if (!Once::has<S12>() || Once::has<char>()) return 55;
+    if (Of<S12*>::value != 6 || Of<S12*>::type::value != 6) return 56;
+    if (Of<S12[]>::value != 6 || Of<S12[]>::type::value != 6 || Of<S12>::type::value != 1) return 57;
+    return 42;
+}
