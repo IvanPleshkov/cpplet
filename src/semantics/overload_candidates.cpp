@@ -2790,12 +2790,18 @@ void drop_declarations_after(std::vector<const Declaration*>& functions,
     if (none_visible == NoneVisible::KeepAll && functions.size() < 2) {
         return;
     }
-    auto position_of = [exempt](const Declaration* d) -> std::uint32_t {
+    const std::uint32_t unit = call_site.tu_index;
+    auto position_of = [exempt, unit](const Declaration* d) -> std::uint32_t {
         if (!d->ast_node || d->is_compiler_builtin) return 0;
         if (exempt && exempt->count(d->ast_node)) return 0;
         if (!d->owning_scope) return 0;
         const ScopeKind k = d->owning_scope->kind;
         if (k != ScopeKind::Global && k != ScopeKind::Namespace) return 0;
+        // `--program`: where the unit of the call declares it. (Never, if it was found all the same.)
+        if (d->units && unit && d->ast_node->tu_index != unit) {
+            const std::uint32_t here = d->units->order_in(unit);
+            return here ? here : std::numeric_limits<std::uint32_t>::max();
+        }
         return d->ast_node->tu_order;
     };
     std::vector<std::uint32_t> pos(functions.size());

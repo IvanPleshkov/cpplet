@@ -217,6 +217,7 @@ struct Entity {
     // `alias_decls_equivalent` about this node instead of comparing
     // the declaration's raw spelling.
     const Node* alias_node = nullptr;
+    bool declares_function = false;   // without a body
 };
 
 // Spell every direct child except the listed kinds — the definition's
@@ -419,6 +420,7 @@ Entity classify(const Node& top, const std::string& path,
             e.key += spell(top);
             const Node* name = child_at(*cur, cur->kind == NodeKind::FuncDecl ? 1 : 0);
             if (name) e.name = std::string(last_name_ref(*name));
+            e.declares_function = cur->kind == NodeKind::FuncDecl;
             break;
         }
         case NodeKind::EnumDecl:
@@ -595,7 +597,8 @@ void ProgramMerger::walk_scope(Node& scope, const std::string& path,
                 }
                 if (merging) {
                     auto it = opaque_.find(e.key);
-                    drop = it != opaque_.end() && it->second.tu < cur_tu_;
+                    drop = it != opaque_.end() && it->second.tu < cur_tu_ 
+                           && !(e.declares_function && used_before(e.name));
                     if (drop) note_drop(it->second.first_node, path, e.name);
                     break;
                 }
@@ -604,7 +607,10 @@ void ProgramMerger::walk_scope(Node& scope, const std::string& path,
                 break;
             }
         }
-        if (merging && !drop) kept.push_back(std::move(child));
+        if (merging && !drop) {
+            unread_.push_back(child.get());
+            kept.push_back(std::move(child));
+        }
     }
     if (merging) scope.children = std::move(kept);
 }
@@ -628,6 +634,20 @@ void mark_declaring_nodes(const Node* n, int depth, std::uint32_t group,
     }
 }
 }  // namespace
+
+// `int f(int); int g() { return f(1L); } int f(long);`: where the function is declared counts in this unit, and that is
+// lost with the declaration. (What was dropped in front of it needs no look: its names mean what they mean in the unit
+// that it is kept from.)
+bool ProgramMerger::used_before(std::string_view name) {
+    const auto read = [this](auto&& self, const Node& n) -> void {
+        if (n.kind == NodeKind::NameRef) used_names_.insert(n.text);
+        for (const auto& c : n.children)
+            if (c) self(self, *c);
+    };
+    for (const Node* n : unread_) read(read, *n);
+    unread_.clear();
+    return used_names_.count(name) != 0;
+}
 
 // #1779 / #1759 — TU `cur_tu_` defined this entity too; its copy is being
 // dropped in favour of `kept`, so the declarations `kept` registers are
@@ -773,6 +793,8 @@ void ProgramMerger::diagnose_conflicts() {
 
 void ProgramMerger::merge_into(Node& program_root, Node& tu_root) {
     cur_tu_ = next_merge_tu_++;
+    unread_.clear();
+    used_names_.clear();
     tu_type_names_.clear();
     tu_saw_using_directive_ = false;
     walk_scope(tu_root, "", Mode::Merge);

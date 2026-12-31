@@ -1,0 +1,15 @@
+// `Vec<Alias>` in two files whose `Alias` names their own class of an unnamed namespace is two classes (#1137); a
+// variable `inline int once(value);` of a header is one variable (#2969).
+#include "aux_aliases_of_two_unnamed_classes.h"
+namespace { struct Tok { int x = 40; static constexpr int kind = 1; int first() const { return x; } }; using Alias = Tok; }
+struct OuterA { using Alias = Tok; };
+int other(); int* other_once(); int other_outer();
+int main() {
+    Vec<Alias> v; Vec<OuterA::Alias> w;
+    if (v.first() != 40 || w.first() != 40 || v.kind() != 1) return 50;
+    if (other() != 5) return 51;
+    if (other_outer() != 7) return 52;
+    if (other_once() != &once || once != 7 || listed != 7) return 53;
+    if (Counted::made != 1 || object.n != 7) return 54;
+    return 42;
+}

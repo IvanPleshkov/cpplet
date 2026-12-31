@@ -1,0 +1,16 @@
+// `In& r = go.in;` at namespace scope, with an `Out` in the unnamed namespace of another file too: the member was
+// looked for in the class of that file, and the reference refused as one to an unrelated type.
+namespace {
+struct In { int a = 1; };
+struct Out { int first = 5; In in; };
+Out go;
+In& r = go.in;
+In* q = &go.in;
+}
+int other_file();
+int main() {
+    r.a = 40;
+    if (go.in.a + 2 != 42 || q->a != 40 || go.first != 5) return 50;
+    if (other_file() != 42) return 51;
+    return go.in.a == 40 ? 42 : 52;
+}

@@ -1,0 +1,26 @@
+// A class of an unnamed namespace, and a class of the same name in the unnamed namespace of another file: each has its
+// own members, also in a template that both files hold. (#1524)
+#include "aux_members_of_two_unnamed_classes.h"
+namespace {
+struct SA {
+    static int d;
+    static const int e = 3;
+    static int f() { return d; }
+    static int s(int x) { return x + 2; }
+    virtual int v(int x) { return x + 2; }
+    virtual ~SA() {}
+    int g(int x) { return x + 2; }
+    int g(double) { return -1; }
+};
+int SA::d = 2;
+using L = SA;
+}
+int there();
+
+int main() {
+    if (get<SA>() != 23 || SA::f() != 2 || SA::d != 2) return 50;
+    Box<L> b;
+    if (b.run(10) != 36) return 51;
+    if (int r = there()) return r;
+    return 42;
+}

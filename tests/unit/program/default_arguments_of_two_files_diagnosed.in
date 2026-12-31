@@ -1,0 +1,6 @@
+// Each file may give a function its own default arguments ([dcl.fct.default]/4). Two different ones are not supported.
+int f(int, int = 5);   // error
+int same(int, int = 5);
+static int own(int x = 3) { return x; }
+int there();
+int main() { return f(1) + same(1) + own() + there(); }

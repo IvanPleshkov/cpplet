@@ -1,0 +1,4 @@
+--program
+tests/unit/program/aux_overloads_of_another_file.cpp
+-I
+tests/unit/program

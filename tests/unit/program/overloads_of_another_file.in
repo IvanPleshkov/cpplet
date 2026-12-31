@@ -1,0 +1,37 @@
+// A call finds the functions that its own file declares in front of it ([basic.link]/9). (#3362)
+int f(long);
+namespace n { int g(long) { return 2; } }
+struct A { int v; };
+int h(A a) { return a.v + 2; }
+int k(A) { return 1; }
+int k(int) { return 2; }
+template <class T> int t(T) { return 1; }
+int operator+(A a, int b) { return a.v + b; }
+int later(long) { return 2; }
+
+template <class T> struct V { T a, b; };
+int w(const V<int>&);
+int p(int*);
+int q(int (*)(int));
+int one(int x) { return x; }
+constexpr int N = 3;
+namespace { int own(int x) { return x; } }
+int same(int x = N, const char* s = nullptr, double d = 1.0, int m = -(2));
+
+int f_there(), g_there(), h_there(), k_there(), t_there(), plus_there(), later_there(), both_there(), own_there();
+
+int main() {
+    if (f(1L) != 2 || n::g(1L) != 2 || h(A{38}) != 40 || k(A{1}) != 1 || t(1) != 1 || A{3} + 4 != 7 || later(1L) != 2) return 50;
+    int two[2] = {7, 8};
+    if (w({1, 2}) != 3 || p(two) != 7 || q(one) != 5 || same() != 2) return 59;
+    if (f_there() != 1) return 51;
+    if (g_there() != 1) return 52;
+    if (h_there() != 2) return 53;
+    if (k_there() != 41) return 54;
+    if (t_there() != 3) return 55;
+    if (plus_there() != 5) return 56;
+    if (later_there() != 1) return 57;
+    if (both_there() != 12) return 58;
+    if (own(5) != 5 || own_there() != 7) return 60;
+    return 42;
+}

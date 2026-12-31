@@ -1,0 +1,4 @@
+--program
+tests/unit/program/aux_class_of_one_name_as_a_template_argument.cpp
+-I
+tests/unit/program

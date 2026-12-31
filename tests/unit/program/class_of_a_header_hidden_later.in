@@ -1,0 +1,4 @@
+#include "aux_class_hidden_later.h"
+int W = 4;   // hides the class from here on
+int there();
+int main() { Q q{{1}}; struct W s{5}; return q.get(s).k + W + 30 + there(); }

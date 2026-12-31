@@ -1,0 +1,12 @@
+// Another file writes to a `std::ostream&` that this file gives it (#1499).
+#include <iostream>
+#include <ostream>
+#include <sstream>
+#include <string>
+void say(std::ostream& o, int n);
+struct Log { std::ostream& o; void line(const char* s) { o << s << '\n'; } };
+int main() {
+    std::ostringstream s; say(s, 4); std::ostream& r = s; r << "hi\n" << 1.5 << std::string("x"); Log{s}.line("end");
+    say(std::cout, 1);
+    return s.str() == "n=4 hi\nhi\n1.5xend\n" ? 42 : 50;
+}

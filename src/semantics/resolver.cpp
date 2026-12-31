@@ -2115,6 +2115,7 @@ LookupResult lookup_before_enumerator(const SymbolTable& st,
         return res;
     }
     LookupRequest up = req;
+    if (up.tu == 0 && up.from_scope) up.tu = up.from_scope->tu_index;
     LookupResult cur = res;
     // Each hop strictly climbs one scope; 64 is a nesting backstop.
     for (int hop = 0; hop < 64; ++hop) {
@@ -2637,10 +2638,11 @@ void report_object_as_a_type(const Node& name, const std::vector<const Declarati
     if (name.is_elaborated_type || name.keyword_id != KeywordId::Invalid || found.empty()) return;
     const auto is_object = [](const Declaration* d) {
         return d && (d->kind == DeclKind::Variable || d->kind == DeclKind::Enumerator) && !d->is_dependent && d->ast_node; };
-    // (`W W;`, and `W W, other;`: the type is written once, in front of both.)
+    // (`W W;`. In `W W, other;` the type of `other` is a copy of the one in front of both: the line and the column tell,
+    // which say nothing about two files, so the order counts first.)
     const auto is_later = [&](const Declaration* d) {
         const Node& own = d->ast_node->children.size() > 1 && d->ast_node->children[1] ? *d->ast_node->children[1] : *d->ast_node;
-        return own.start_loc.line > name.start_loc.line
+        return !own.tu_order || !name.tu_order || own.tu_order > name.tu_order || own.start_loc.line > name.start_loc.line
             || (own.start_loc.line == name.start_loc.line && own.start_loc.column >= name.start_loc.column);
     };
     if (std::any_of(found.begin(), found.end(), [&](const Declaration* d) { return is_object(d) && is_later(d); })) return;
@@ -3293,6 +3295,7 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                     req.path.erase(req.path.begin(), req.path.begin() + static_cast<std::ptrdiff_t>(first->children.size() - 1));
                 req.from_scope = cls->owning_scope;
                 req.global_qualified = false;
+                if (cls->tu_local_index) req.tu = cls->tu_local_index;   // the unit that wrote it, not the template
             }
             // So with the head of a template-id: `X_t<int>` inlined to
             // `X<int>::type` names the `X` the alias's own namespace

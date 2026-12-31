@@ -9,7 +9,7 @@ structures, landmines, debug recipe, hotspots with file:line.
 |---|---|---|
 | lexer-preprocessor.md | src/lexer/, src/preprocessor/ | lex phases 1–7 |
 | parser.md | src/parser/ (fixpoint rule engine) | parse |
-| scope-lookup.md | scope_builder.cpp, lookup.cpp, adl.cpp | scopes/lookup |
+| scope-lookup.md | scope_builder.cpp, lookup.cpp, adl.cpp, declaration_identity.cpp, validate_redeclarations.cpp, declared_units.cpp | scopes/lookup |
 | resolve.md | overload*/deduce*/instantiate*/constraint/ctad | resolve |
 | coroutines-lambdas.md | lower_coroutines/lambdas, bind_capture_types | desugar |
 | lowerer.md | src/ir/ (Lowerer, 9 files) | AST → Tree IR |

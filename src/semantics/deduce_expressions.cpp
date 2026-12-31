@@ -4354,6 +4354,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
             auto try_lookup = [&](std::vector<std::string_view> path)
                                   -> LookupResult {
                 LookupRequest r;
+                r.tu = base->tu_index;
                 r.path = path;
                 r.from_scope = const_cast<Scope*>(scope);
                 r.kind = LookupKind::Ordinary;
@@ -4361,6 +4362,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 if (head_pin_scope
                     && (!out.found_any() || out.is_ambiguous)) {
                     LookupRequest r2;
+                    r2.tu = base->tu_index;
                     r2.path = std::move(path);
                     r2.from_scope = const_cast<Scope*>(head_pin_scope);
                     r2.kind = LookupKind::Ordinary;

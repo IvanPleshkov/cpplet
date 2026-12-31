@@ -1,0 +1,4 @@
+--program
+tests/unit/program/aux_enumeration_and_class_of_one_name.cpp
+-I
+tests/unit/program

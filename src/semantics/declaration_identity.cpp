@@ -522,6 +522,22 @@ bool is_plain_type(const Node& type, const std::vector<std::string_view>& parame
             return d && !type.resolved_decl->is_template
                 && (d->kind == NodeKind::ClassDecl || d->kind == NodeKind::EnumDecl);
         }
+        case NodeKind::ArrayType:
+            return !type.children.empty() && type.children[0] && is_plain_type(*type.children[0], parameters)
+                && type.children.size() == 2 && type.children[1] && type.children[1]->kind == NodeKind::IntegerLit;
+        case NodeKind::FunctionType:   // (as `drop_names_in_function_types` leaves it)
+            return type.children.size() == 2 && type.children[0] && is_plain_type(*type.children[0], parameters)
+                && type.children[1] && type.children[1]->kind == NodeKind::ParamList
+                && std::all_of(type.children[1]->children.begin(), type.children[1]->children.end(), [&](const NodePtr& p) {
+                       return p && p->kind == NodeKind::ParamDecl && !p->is_pack && p->children.size() == 1 && p->children[0]
+                           && is_plain_type(*p->children[0], parameters); });
+        case NodeKind::TemplateId: {
+            const Declaration* const d = type.children.size() == 2 && type.children[0] && type.children[1]
+                ? type.children[0]->resolved_decl : nullptr;
+            return d && d->is_template && d->ast_node && d->ast_node->kind == NodeKind::ClassDecl
+                && std::all_of(type.children[1]->children.begin(), type.children[1]->children.end(),
+                               [&](const NodePtr& a) { return a && !a->is_pack && is_plain_type(*a, parameters); });
+        }
         default: return false;
     }
 }
@@ -543,6 +559,19 @@ bool plain_types_differ(const Node& a, const Node& b, const std::vector<std::str
     }
     if (x->kind == NodeKind::BuiltinType) return !spec_trees_equivalent(x, y, {}, {});
     if (x->kind == NodeKind::ReferenceType && x->punct_id != y->punct_id) return true;
+    if (x->kind == NodeKind::ArrayType && x->children[1]->int_value != y->children[1]->int_value) return true;
+    if (x->kind == NodeKind::FunctionType || x->kind == NodeKind::TemplateId) {
+        const bool function = x->kind == NodeKind::FunctionType;
+        if (function ? plain_types_differ(*x->children[0], *y->children[0], a_names, b_names)
+                     : x->children[0]->resolved_decl != y->children[0]->resolved_decl) return true;
+        const auto& s = x->children[1]->children;
+        const auto& t = y->children[1]->children;
+        if (s.size() != t.size()) return function;   // (an argument may be the default one)
+        for (std::size_t i = 0; i < s.size(); ++i)
+            if (plain_types_differ(function ? *s[i]->children[0] : *s[i], function ? *t[i]->children[0] : *t[i],
+                                   a_names, b_names)) return true;
+        return false;
+    }
     return plain_types_differ(*x->children[0], *y->children[0], a_names, b_names);
 }
 
@@ -618,8 +647,10 @@ bool parameters_certainly_differ(const WrittenDeclaration& a, const WrittenDecla
         NodePtr s = deep_copy(*x[i]->children[0]), t = deep_copy(*y[i]->children[0]);
         read_type(s, scope_of(a, st), st);
         read_type(t, scope_of(b, st), st);
-        adjust_parameter_type(s);
-        adjust_parameter_type(t);
+        for (NodePtr* const type : {&s, &t}) {
+            adjust_parameter_type(*type);
+            if (*type) drop_names_in_function_types(**type);
+        }
         if (s && t && is_plain_type(*s, a_names) && is_plain_type(*t, b_names)
             && plain_types_differ(*s, *t, a_names, b_names)) return true;
     }

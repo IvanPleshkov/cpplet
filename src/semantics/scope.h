@@ -54,6 +54,33 @@ struct TuSet {
     }
 };
 
+// The units that declare a function which has overloads in other units, and the `tu_order` of the first declaration in
+// each (declared_units.h).
+struct FunctionUnits {
+    TuSet declaring;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> first;   // unit, order
+    std::uint32_t order_in(std::uint32_t unit) const {            // 0: not declared there
+        for (const auto& [u, order] : first)
+            if (u == unit) return order;
+        return 0;
+    }
+    void add(std::uint32_t unit, std::uint32_t order) {
+        declaring.add(unit);
+        for (auto& [u, known] : first)
+            if (u == unit) {
+                if (order < known) known = order;
+                return;
+            }
+        first.emplace_back(unit, order);
+    }
+    // `one`: it is the same function. Otherwise that is not known, and no more is said than that a unit may declare it.
+    void add(const FunctionUnits& other, bool one) {
+        for (const auto& [unit, order] : other.first)
+            if (one) add(unit, order);
+            else declaring.add(unit);
+    }
+};
+
 // #1779 / #1759 — the merged tree's nodes that stand for SEVERAL TUs'
 // copies of one entity: the ProgramMerger kept one TU's node and
 // dropped the identical copies the LATER TUs brought (a header included

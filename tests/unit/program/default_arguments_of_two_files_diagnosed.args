@@ -1,0 +1,4 @@
+--program
+tests/unit/program/aux_default_arguments_of_two_files.cpp
+-I
+tests/unit/program

@@ -33,6 +33,7 @@
 #include "semantics/constraint.h"
 #include "semantics/argument_values.h"
 #include "semantics/constraint_values.h"
+#include "semantics/declared_units.h"
 #include "semantics/deduce.h"
 #include "semantics/value_category.h"
 #include "semantics/desugar_range_for.h"
@@ -1407,6 +1408,7 @@ std::optional<int> Compiler::run_once(Stage stop) {
                                   std::move(merger.dropped_names));
     }
     STEP("build_scopes", build_scopes(st, *root));
+    if (linking) STEP("separate_functions_by_unit", separate_functions_by_unit(st, diagnostics_));
     st.end_tu_name_tracking();
     STEP("rewrite_array_range_fors", rewrite_array_range_fors(st, *root));
     STEP("bind_capture_types", bind_capture_types(st, *root));

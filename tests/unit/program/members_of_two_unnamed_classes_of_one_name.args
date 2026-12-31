@@ -1,0 +1,4 @@
+--program
+tests/unit/program/aux_members_of_two_unnamed_classes.cpp
+-I
+tests/unit/program

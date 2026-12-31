@@ -196,6 +196,12 @@ public:
         tu_shared_nodes_ = std::move(shared);
         tu_dropped_names_ = std::move(dropped);
     }
+    // The units whose copy of `n` the merge dropped, or null.
+    const std::vector<std::uint32_t>* units_sharing(const Node* n) const { return tu_shared_nodes_.find(n); }
+    FunctionUnits* new_function_units() {
+        function_units_.push_back(std::make_unique<FunctionUnits>());
+        return function_units_.back().get();
+    }
     void end_tu_name_tracking() {
         track_tu_names_ = false;
         tu_shared_nodes_.clear();
@@ -640,6 +646,7 @@ private:
         tu_dropped_names_;
     std::unordered_map<const Scope*, std::unordered_map<std::string, TuSet>>
         ns_name_tus_;
+    std::vector<std::unique_ptr<FunctionUnits>> function_units_;
     // Each interned string lives in its own heap allocation so the
     // string_view returned from `intern` stays valid even as the pool
     // grows. The set keys reference the same storage.

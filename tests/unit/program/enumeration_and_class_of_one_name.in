@@ -1,0 +1,14 @@
+// A class of an unnamed namespace is seen by its own file only: `template <E e>` took the class `E` of the other file for the
+// type of its parameter, and the enumerator was no constant expression.
+int run_1();
+namespace {
+enum class E { a, b, c };
+template <E e> struct X { static constexpr int v = 1; };
+template <> struct X<E::b> { static constexpr int v = 42; };
+template <class T> struct O { static constexpr E value = sizeof(T) == 1 ? E::b : E::c; };
+}
+int main() {
+    if (run_1() != 42) return 50;
+    if (X<O<char>::value>::v != 42 || X<O<int>::value>::v != 1) return 51;
+    return X<E::b>::v;
+}

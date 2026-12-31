@@ -4,6 +4,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "parser/ast.h"
@@ -102,6 +103,10 @@ private:
     // (which hides an outer alias of the name). Reset per TU.
     unsigned alias_cv_at(const std::string& path, std::string_view name) const;
     std::unordered_map<std::string, unsigned> tu_type_names_;
+    // Is `name` written in what the running merge has kept of this unit? `unread_` was not looked through yet.
+    bool used_before(std::string_view name);
+    std::vector<const Node*> unread_;
+    std::unordered_set<std::string_view> used_names_;
     bool tu_saw_using_directive_ = false;
 
     // One observation of a keyed definition: which TU held it, which of

@@ -3661,6 +3661,7 @@ void register_var_decl(SymbolTable& st, const Node& vd, Scope* parent,
         LookupRequest req;
         req.path = std::move(path);
         req.from_scope = parent;
+        req.tu = vd.tu_index;
         req.kind = LookupKind::Ordinary;
         apply_global_qualifier(st, name_slot, req);   // #1253
         LookupResult res = lookup(st, req);

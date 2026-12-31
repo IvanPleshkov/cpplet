@@ -43,6 +43,9 @@ struct NamedClass {
     std::vector<const Node*> constructors = {};        // an aggregate has none
     std::vector<std::string_view> params = {};         // of the template
     std::vector<std::string_view> declares = {};       // in the class
+    std::optional<std::uint32_t> file = {};            // the only one that sees a class of an unnamed namespace
+
+    bool is_seen_from(const Node& n) const { return !file || *file == n.tu_index; }
 };
 
 struct Enumeration {
@@ -197,6 +200,7 @@ private:
     bool in_class_ = false;
     std::vector<NodePtr> pending_;                               // objects to declare before the current declaration
     std::vector<std::string_view> outer_params_;                 // of the templates around the current one
+    std::optional<std::uint32_t> unnamed_of_;                    // the file of the unnamed namespace that is read
     std::vector<std::pair<std::string_view, Declared>> locals_;  // of the blocks, classes and templates around
     Path here_;
 
@@ -231,8 +235,11 @@ private:
     void collect(const Node& n, const Path& in, bool in_namespace = true) {
         if (n.kind == NodeKind::NamespaceDecl) {
             const Path inside = extended(in, n);
+            const bool unnamed = !n.is_linkage_spec && n.children.size() < 2;
+            const auto around = unnamed ? std::exchange(unnamed_of_, n.tu_index) : unnamed_of_;
             for (const auto& c : n.children)
                 if (c && c->kind == NodeKind::NamespaceBody) collect(*c, inside);
+            unnamed_of_ = around;
             return;
         }
         if (n.kind == NodeKind::TemplateDecl && !n.children.empty()) {
@@ -320,9 +327,13 @@ private:
             const std::string_view name = last_name_text(d.children[with_using ? 0 : 1].get());
             const std::string_view means = last_name_text(d.children[with_using ? 1 : 0].get());
             classes_[name].push_back(std::make_unique<NamedClass>(NamedClass{name, in, false, means.empty() ? "?" : means}));
+            classes_[name].back()->file = unnamed_of_;
         } else if (d.kind == NodeKind::UsingDecl && !d.children.empty()) {
             const std::string_view name = last_name_text(d.children[0].get());
-            if (!name.empty()) classes_[name].push_back(std::make_unique<NamedClass>(NamedClass{name, in, false, name}));
+            if (!name.empty()) {
+                classes_[name].push_back(std::make_unique<NamedClass>(NamedClass{name, in, false, name}));
+                classes_[name].back()->file = unnamed_of_;
+            }
         }
         if (d.kind != NodeKind::ClassDecl || d.children.empty() || !d.children[0]) return;
         if (d.children[0]->kind != NodeKind::NameRef) {   // a specialization has members of its own
@@ -332,8 +343,11 @@ private:
             return;
         }
         auto& known = classes_[d.children[0]->text];
-        auto at = std::find_if(known.begin(), known.end(), [&](const auto& k) { return k->in == in && k->means.empty(); });
-        if (at == known.end()) at = known.insert(at, std::make_unique<NamedClass>(NamedClass{d.children[0]->text, in}));
+        auto at = std::find_if(known.begin(), known.end(), [&](const auto& k) { return k->in == in && k->means.empty() && k->file == unnamed_of_; });
+        if (at == known.end()) {
+            at = known.insert(at, std::make_unique<NamedClass>(NamedClass{d.children[0]->text, in}));
+            (*at)->file = unnamed_of_;
+        }
         (*at)->lists = (*at)->lists || mentions(d, "initializer_list");
         std::vector<std::string_view> own;
         if (params) add_names(*params, own);
@@ -427,12 +441,12 @@ private:
             at.insert(at.end(), written.begin(), written.end());
             const NamedClass* named = nullptr;
             for (const auto& k : found->second)
-                if (k->in == at && (!named || k->means.empty())) named = k.get();
+                if (k->in == at && k->is_seen_from(type) && (!named || k->means.empty())) named = k.get();
             if (named && named->means.empty()) return named;
             if (named && named->means != named->name) return nullptr;
             if (named) break;
         }
-        const auto is_class = [](const auto& k) { return k->means.empty(); };   // by a using-directive or a using-declaration
+        const auto is_class = [&](const auto& k) { return k->means.empty() && k->is_seen_from(type); };   // by a using-directive or a using-declaration
         const auto only = std::find_if(found->second.begin(), found->second.end(), is_class);
         return std::count_if(found->second.begin(), found->second.end(), is_class) == 1 ? only->get() : nullptr;
     }
@@ -612,6 +626,16 @@ private:
         }
         q->children.push_back(std::move(leaf));
         return q;
+    }
+
+    // The name of `cls`. The `P` in the unnamed namespace of this file, where another one has a `P` there too: the nodes made
+    // here belong to no file, and every file sees them.
+    NodePtr class_name(const NamedClass& cls, const Node& at) const {
+        NodePtr name = global_name(cls.in, cls.name, at);
+        if (!cls.file) return name;
+        name->tu_index = *cls.file;
+        for (const auto& part : name->children) part->tu_index = *cls.file;
+        return name;
     }
 
     // What the name `n` declares, null when that is not certain.
@@ -1459,7 +1483,7 @@ private:
     // `FixedString`, `n::FixedString`, `FixedString<4>`, `auto`, as the constant of the namespace names it.
     NodePtr type_of_argument(const ClassParam& param, const Node& at) const {
         if (param.type->kind == NodeKind::BuiltinType) return deep_copy(*param.type);
-        NodePtr type = global_name(param.cls->in, param.cls->name, at);
+        NodePtr type = class_name(*param.cls, at);
         if (param.type->kind != NodeKind::TemplateId) return type;
         auto id = make_node(NodeKind::TemplateId, at);
         id->children.push_back(std::move(type));
@@ -1595,6 +1619,7 @@ private:
     static std::string path_text(const NamedClass& cls) {
         std::string text(cls.name);
         for (const std::string_view part : cls.in) text.append("::").append(part);
+        if (cls.file) text.append("@").append(std::to_string(*cls.file));
         return text;
     }
 
@@ -1693,8 +1718,9 @@ private:
         }
         std::string in;
         for (const std::string_view part : cls.in) in.append("::").append(part);
+        if (cls.file) in.append("@").append(std::to_string(*cls.file));
         const std::string_view name = st_.intern("__object_" + std::string(cls.name) + "_of" + (in.empty() ? in : "_" + std::to_string(fnv1a(in))));
-        declare_constant(name, global_name(cls.in, cls.name, at), std::move(list), at);
+        declare_constant(name, class_name(cls, at), std::move(list), at);
         auto family = make_node(NodeKind::TemplateDecl, at);
         family->children.push_back(std::move(params));
         family->children.push_back(std::move(pending_.back()));
@@ -1802,7 +1828,7 @@ private:
     }
 
     void declare_object(const Object& object, const NamedClass& cls, std::string_view name, const Node& at) {
-        NodePtr type = global_name(cls.in, cls.name, at);
+        NodePtr type = class_name(cls, at);
         if (object.type->kind == NodeKind::TemplateId) {
             auto id = make_node(NodeKind::TemplateId, at);
             id->children.push_back(std::move(type));

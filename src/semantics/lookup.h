@@ -9,15 +9,13 @@
 class SymbolTable;
 struct Scope;
 
-// Variants of name lookup. Step 6 implements `Ordinary` (and uses
-// `is_type_only()` / `is_value_only()` on the result to drive Ambiguous
-// resolution). The other entries are slots — naming them up front means
-// future code adds a `case` branch rather than reshaping the API.
+// What the asker wants. `lookup` does not read it: every request gets all the declarations of the name, and the asker
+// takes those it can use (`is_type_only()`, `is_value_only()`, `discard_hidden_tags`, `function_decls_of`). A request
+// with `TypeOnly` therefore finds a variable too.
 enum class LookupKind {
     Ordinary,         // value, type, namespace, all together
     TypeOnly,         // after `typename`, in elaborated-type-specifier
     NamespaceOnly,    // after `namespace foo = ...`
-    // Reserved.
     TagOnly,          // after `class`/`struct`/`enum` tag
     MemberAccess,     // after `.` / `->`; starts in a class scope
     ADL,              // argument-dependent lookup

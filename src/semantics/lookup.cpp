@@ -3732,6 +3732,8 @@ LookupResult lookup_visible_at(const SymbolTable& st,
     if (req.declared_before_order == 0) req.declared_before_order = at_order;
     LookupResult res = lookup_declared_before(st, req_in, at_order);
     LookupRequest up = req;
+    // The namespaces that the climb asks from are those of every unit.
+    if (up.tu == 0 && up.from_scope) up.tu = up.from_scope->tu_index;
     LookupResult cur = res;
     // Each hop strictly climbs one namespace; 64 is a nesting backstop.
     for (int hop = 0; hop < 64; ++hop) {

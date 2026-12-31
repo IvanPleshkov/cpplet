@@ -1,0 +1,23 @@
+// The constant that a template argument of a class type becomes had the type `P` of the FIRST file: a class of an unnamed
+// namespace is another class in every file, also where the other file needs no template at all.
+int run_1();
+int run_2();
+int run_3();
+namespace {
+struct P { int v; };
+struct Q { int v; };
+template <P p> int value() { return p.v; }
+template <P p> struct Box { static constexpr int v = p.v; };
+template <Q q> int of_q() { return q.v; }
+template <auto p> int of_auto() { return p.v; }
+}
+int main() {
+    if (run_1() != 42) return 50;
+    if (run_2() != 42) return 51;
+    if (run_3() != 42) return 52;
+    if (value<P{42}>() != 42) return 53;
+    if (Box<P{7}>::v != 7) return 54;
+    if (of_q<Q{8}>() != 8) return 55;
+    if (of_auto<P{9}>() != 9 || of_auto<Q{10}>() != 10) return 56;
+    return 42;
+}
