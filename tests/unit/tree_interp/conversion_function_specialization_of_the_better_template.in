@@ -1,0 +1,57 @@
+// `template <> S::operator int*() {…}` fits `operator T` and `operator T*`; it specialises
+// the more specialized one, whatever the order of the two is ([temp.deduct.decl]/2,
+// [temp.deduct.partial]/3.2). The one that a hash map had first was taken, silently: with
+// `operator T*` declared first, or in a cpplet built with another standard library (#3534).
+// g++ and clang++: 42.
+int x = 3;
+int* px = &x;
+struct A {
+    template <class T> operator T*() const { return nullptr; }
+    template <class T> operator T() const { return T(1); }
+};
+template <> A::operator int*() const { return &x; }
+
+struct B {
+    template <class T> operator T() const { return T(1); }
+    template <class T> operator T*() const { return nullptr; }
+};
+template <> B::operator int*() const { return &x; }
+
+struct C {
+    template <class T> operator T**() const { return nullptr; }
+    template <class T> operator T*() const { return nullptr; }
+    template <class T> operator T() const { return T(1); }
+};
+template <> C::operator int**() const { return &px; }
+template <> C::operator int*() const { return &x; }
+template <> C::operator int() const { return 9; }
+
+template <class U> struct D {
+    template <class T> operator const T*() const { return nullptr; }
+    template <class T> operator T*() const { return nullptr; }
+};
+template <> template <> D<int>::operator const int*() const { return &x; }
+
+int main() {
+    A a;
+    int* p = a;
+    char* q = a;
+    if (p != &x || q != nullptr || int(a) != 1) return 50;
+    B b;
+    p = b;
+    q = b;
+    if (p != &x || q != nullptr || int(b) != 1) return 51;
+    C c;
+    int** pp = c;
+    char** qq = c;
+    p = c;
+    q = c;
+    if (pp != &px || qq != nullptr || p != &x || q != nullptr || int(c) != 9 || long(c) != 1) return 52;
+    D<int> d;
+    D<char> e;
+    const int* r = d;
+    const int* s = e;
+    const char* t = d;
+    if (r != &x || s != nullptr || t != nullptr) return 53;
+    return 42;
+}

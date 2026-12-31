@@ -5018,6 +5018,10 @@ std::vector<Declaration*> declarations_specialised_as(const Scope& owner, const 
                 out.push_back(d);
         }
     }
+    // As declared: the order of a hash map is another one with each standard library.
+    std::sort(out.begin(), out.end(), [](const Declaration* x, const Declaration* y) {
+        return x->creation_order < y->creation_order;
+    });
     return out;
 }
 
@@ -5631,8 +5635,13 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                             || !function_specialization_matches(
                                 cand_td, inner_decl, spec_args, completed,
                                 st, cand->introduced_scope, parent)) continue;
-                        if (!primary || is_more_specialized(cand_td,
-                                *primary->template_decl_node, st.target_info())) {
+                        // Conversion functions have no parameters to compare, but a type ([temp.deduct.partial]/3.2).
+                        const auto more_specialized = [&](const Node& x, const Node& y) {
+                            return conv_target_of_operator_name(*spec_name)
+                                ? conversion_template_more_specialized(x, y, st.target_info())
+                                : is_more_specialized(x, y, st.target_info());
+                        };
+                        if (!primary || more_specialized(cand_td, *primary->template_decl_node)) {
                             primary = cand;
                             completed_function_args = std::move(completed);
                         }
