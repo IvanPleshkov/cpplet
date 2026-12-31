@@ -142,7 +142,8 @@ private:
                             || init_n->kind == NodeKind::Block
                             // Empty () value-initializes every element.
                             || (init_n->kind == NodeKind::ParenGroup
-                                && init_n->children.empty()));
+                                && init_n->children.empty())
+                            || is_parenthesized_initializer(init_n));
             auto& sub = p.children[index_alive_offset(p, i, base_offset)];
             auto arr = fresh(NodeKind::ArrayType, *sub, *sub);
             arr->children.push_back(std::move(sub->children[0]));
@@ -151,8 +152,9 @@ private:
                              has_init ? *init_n : *sub);
             rep->children.push_back(std::move(arr));
             if (has_init) {
-                rep->children.push_back(
-                    std::move(p.children[index_alive_offset(p, i, init_off)]));
+                NodePtr& init = p.children[index_alive_offset(p, i, init_off)];
+                rep->children.push_back(is_parenthesized_initializer(init.get())
+                                            ? list_from_parentheses(std::move(init)) : std::move(init));
             }
             return {index_alive_offset(p, i,
                                        has_init ? init_off : base_offset)
@@ -263,8 +265,10 @@ private:
             && ty->children[1] && ty->children[1]->kind == NodeKind::ParenExpr) {
             const std::size_t at = index_alive_offset(p, i, base_offset);
             auto rep = fresh(NodeKind::NewExpr, *k, *ty);
+            const bool elements = ty->children[0]->kind == NodeKind::ArrayType;   // `new (int[3])(4)`
+            NodePtr init = std::move(p.children[at]->children[1]);
             rep->children.push_back(std::move(p.children[at]->children[0]));
-            rep->children.push_back(std::move(p.children[at]->children[1]));
+            rep->children.push_back(elements ? list_from_parentheses(std::move(init)) : std::move(init));
             attach_placement(rep);
             return {at + 1 - i, std::move(rep)};
         }
@@ -300,6 +304,7 @@ private:
         const Node* const behind = third ? peek(p, i, next_off + 1) : nullptr;
         const bool bound_of_list = third && third->kind == NodeKind::BracketGroup && third->children.empty()
             && behind && (behind->kind == NodeKind::InitList || behind->kind == NodeKind::Block
+                          || is_parenthesized_initializer(behind)
                           || (behind->kind == NodeKind::BracketGroup && behind->children.size() == 1));
         if (third && third->kind == NodeKind::BracketGroup
             && (bound_of_list || (third->children.size() == 1
@@ -325,7 +330,10 @@ private:
                             || init_n->kind == NodeKind::Block
                             // Empty () value-initializes every element.
                             || (init_n->kind == NodeKind::ParenGroup
-                                && init_n->children.empty()));
+                                && init_n->children.empty())
+                            || is_parenthesized_initializer(init_n));
+            // `new int[2]({1, n})`: the list in parentheses is not read yet.
+            if (init_n && init_n->kind == NodeKind::ParenGroup && !has_init) return {};
             // The element type: the base wrapped by the constant
             // bounds from the rightmost inward (`int[n][2]` is an
             // array of n `int[2]`, as array-type nests it).
@@ -346,18 +354,21 @@ private:
             rep->children.push_back(std::move(arr));
             const std::size_t last_off = has_init ? init_off : dims_end;
             if (has_init) {
-                rep->children.push_back(
-                    std::move(p.children[index_alive_offset(p, i, init_off)]));
+                NodePtr& init = p.children[index_alive_offset(p, i, init_off)];
+                rep->children.push_back(is_parenthesized_initializer(init.get())
+                                            ? list_from_parentheses(std::move(init)) : std::move(init));
             }
             attach_placement(rep);
             return {index_alive_offset(p, i, last_off) + 1 - i,
                     std::move(rep)};
         }
-        // `new Type(args)` — direct-init via call form.
-        if (third && third->kind == NodeKind::ParenExpr) {
+        // `new Type(args)` — direct-init via call form; of `new (int[3])(1, 2)` the elements.
+        if (third && (third->kind == NodeKind::ParenExpr || (ty->kind == NodeKind::ArrayType && is_parenthesized_initializer(third)))) {
             auto rep = fresh(NodeKind::NewExpr, *k, *third);
+            const bool elements = ty->kind == NodeKind::ArrayType;
             rep->children.push_back(take_new_type());
-            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, next_off)]));
+            NodePtr& init = p.children[index_alive_offset(p, i, next_off)];
+            rep->children.push_back(elements ? list_from_parentheses(std::move(init)) : std::move(init));
             attach_placement(rep);
             return {index_alive_offset(p, i, next_off) + 1 - i,
                     std::move(rep)};

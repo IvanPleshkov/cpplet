@@ -1,0 +1,41 @@
+// `++Dim{1}` and `--Dim{1}`: the increment applies to the object that the
+// braces make (#3496). Both were rejected.
+struct Dim {
+    int n;
+    Dim operator++() const { return {n + 1}; }
+    Dim operator--() const { return {n - 1}; }
+    Dim operator--(int) const { return {n - 100}; }
+    Dim operator-() const { return {-n}; }
+    int operator*() const { return n; }
+    Dim& next() { ++n; return *this; }
+};
+template <class T> struct Box { T v; Box operator++() const { return {T(v + 1)}; } };
+namespace ns { using D = Dim; }
+template <class T> int both(T t) { return (++T{1}).n + (--T{t}).n; }
+int value(Dim d) { return d.n; }
+
+int main() {
+    const Dim a = --Dim{43};
+    const Dim b = ++Dim{1};
+    if (a.n != 42 || b.n != 2) return 50;
+    if ((--Dim{3}).n != 2 || value(++Dim{4}) != 5) return 51;
+    if ((++Box<int>{4}).v != 5) return 52;
+    if ((++ns::D{4}).n != 5 || (++::Dim{4}).n != 5) return 53;
+    if (both(Dim{7}) != 8) return 54;
+    if ((- --Dim{4}).n != -3 || (-++Dim{4}).n != -5) return 55;
+    if (*++Dim{4} != 5 || (++++Dim{4}).n != 6) return 56;
+    ++Dim{4};
+    --Dim{4}, ++Dim{2};
+    int x = 5;
+    if (Dim{4}--.n != -96 || x-- - 1 != 4) return 57;
+    if ((++Dim{1}.next()).n != 3) return 58;
+    Dim s[2] = {++Dim{1}, --Dim{1}};
+    if (s[0].n != 2 || s[1].n != 0) return 59;
+    auto l = [] { return ++Dim{9}; };
+    if (l().n != 10) return 60;
+    if ((x ? ++Dim{1} : --Dim{1}).n != 2) return 61;
+    // the operand of `sizeof` without parentheses
+    if (sizeof Dim{1} != sizeof(Dim) || sizeof Dim{1} + 1 != sizeof(Dim) + 1) return 62;
+    if (sizeof Box<char>{4}.v != 1 || sizeof ns::D{4} * 2 != 2 * sizeof(int) || sizeof Dim{1}.next() != sizeof(int)) return 63;
+    return 42;
+}

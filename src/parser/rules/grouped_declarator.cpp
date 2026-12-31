@@ -160,7 +160,39 @@ bool decode(const Nodes& ns, std::size_t& at, Declarator& out, int depth,
 
 NodePtr derive(const Node& base, const Declarator& d, bool type_id_only = false);
 
-NodePtr parameters(const Node& source, bool sole_param_declares) {
+// The element `[from, to)` of a clause in which nothing but parameters can stand. The composers leave `K* p`, `K[2]`,
+// `K (p)` and `K (T)` alone, which might be an expression elsewhere (#2925, #3081).
+NodePtr parameter_in_type(const Node& clause, std::size_t from, std::size_t to) {
+    if (to - from < 2 || !is_type_kind(clause.children[from]->kind)) return nullptr;
+    const Node& base = *clause.children[from];
+    Nodes ns;
+    for (std::size_t k = from + 1; k < to; ++k) ns.push_back(clause.children[k].get());
+    std::size_t at = 0;
+    Declarator d;
+    if (!decode(ns, at, d, 0, /*conditional_noexcept=*/false) || at != ns.size() || d.steps.empty()) return nullptr;
+    // No function returns an array, so `K (p)[2]` declares `p`.
+    for (std::size_t k = 1; k < d.steps.size(); ++k) {
+        const Step& fn = d.steps[k];
+        if (fn.kind != NodeKind::FunctionType || d.steps[k - 1].kind != NodeKind::ArrayType) continue;
+        if (d.name || k + 1 != d.steps.size() || fn.source->children.size() != 1 || !fn.source->children[0]
+            || fn.source->children[0]->kind != NodeKind::NameRef) return nullptr;
+        d.name = fn.source->children[0].get();
+        d.steps.pop_back();
+    }
+    NodePtr type = derive(base, d, /*type_id_only=*/true);
+    if (!type) return nullptr;
+    if (type->kind == NodeKind::FunctionType) {
+        auto pointer = fresh(NodeKind::PointerType, *type, *type);
+        pointer->children.push_back(std::move(type));
+        type = std::move(pointer);
+    }
+    auto parameter = fresh(NodeKind::ParamDecl, base, *ns[ns.size() - 1]);
+    parameter->children.push_back(std::move(type));
+    if (d.name) parameter->children.push_back(deep_copy(*d.name));
+    return parameter;
+}
+
+NodePtr parameters(const Node& source, bool only_types) {
     auto pg = deep_copy(source);
     pg->is_pack = true;
     // The enclosing declarator supplies the parameter context which
@@ -171,28 +203,19 @@ NodePtr parameters(const Node& source, bool sole_param_declares) {
     if (pg->children.empty()) return fresh(NodeKind::ParamList, *pg, *pg);
     if (pg->children.size() == 1 && pg->children[0]->kind == NodeKind::ParamList)
         return take_param_list_from(*pg);
-    // #2925 — a lone `Name& p` / `Name&& p` / `Name* p` parameter: the
-    // composers refuse it without a comma to its right (the #713
-    // vexing silhouette), as they do `Name[2]` and `Name(Name)`. In an
-    // alias-declaration's type-id it can only be that parameter. #3081 —
-    // so it can where `derive` proves the group a parameter clause
-    // (`sole_param_declares`).
-    if (sole_param_declares && pg->children.size() > 1
-        && is_type_kind(pg->children[0]->kind)) {
-        Nodes ns;
-        for (std::size_t k = 1; k < pg->children.size(); ++k) ns.push_back(pg->children[k].get());
-        std::size_t at = 0;
-        Declarator d;
-        if (decode(ns, at, d, 0, /*conditional_noexcept=*/false) && at == ns.size() && !d.steps.empty()) {
-            NodePtr type = derive(*pg->children[0], d, /*type_id_only=*/true);
-            if (!type) return nullptr;
-            auto pd = fresh(NodeKind::ParamDecl, *pg->children[0], *ns[at - 1]);
-            pd->children.push_back(std::move(type));
-            if (d.name) pd->children.push_back(deep_copy(*d.name));
-            auto pl = fresh(NodeKind::ParamList, *pd, *pd);
-            pl->children.push_back(std::move(pd));
-            return pl;
+    if (only_types) {
+        auto read = fresh(NodeKind::ParenGroup, *pg, *pg);
+        read->is_pack = true;
+        for (std::size_t k = 0; k < pg->children.size();) {
+            std::size_t end = k;
+            while (end < pg->children.size() && !is_punct(pg->children[end].get(), PunctuatorId::Comma)) ++end;
+            if (NodePtr one = parameter_in_type(*pg, k, end)) {
+                read->children.push_back(std::move(one));
+                k = end;
+            }
+            for (; k < pg->children.size() && k <= end; ++k) read->children.push_back(std::move(pg->children[k]));
         }
+        pg = std::move(read);
     }
     static const RulePtr rule = make_param_list_rule();
     auto result = rule->apply(*pg, 0);
@@ -336,6 +359,10 @@ bool only_parameters(const Node& p) {
     return true;
 }
 
+bool names_a_type_or_value(const Node& n) {
+    return n.kind == NodeKind::NameRef || n.kind == NodeKind::QualifiedName || n.kind == NodeKind::TemplateId;
+}
+
 // Is an element of the clause `p` certainly a parameter? `S x(a & (b), int(c));` may be a variable.
 bool has_certain_parameter(const Node& p) {
     if (p.int_value == 1) return true;   // the clause of a definition (`close_frame`)
@@ -351,16 +378,21 @@ bool has_certain_parameter(const Node& p) {
                 && n->children[0]->kind == NodeKind::FunctionType) n = n->children[0]->children[0].get();
             if (n && n->kind != NodeKind::BuiltinType) return is_type_kind(n->kind);
         } else if (at_begin && (n->kind == NodeKind::QualifiedType || n->kind == NodeKind::PointerType
-                                || n->kind == NodeKind::ReferenceType || is_kw(n, KeywordId::Const)
-                                || (n->kind == NodeKind::BuiltinType && next
-                                    && (next->kind == NodeKind::NameRef || ptr_op(next)))))
+                                || n->kind == NodeKind::ReferenceType || n->kind == NodeKind::FunctionType
+                                || is_kw(n, KeywordId::Const) || is_kw(n, KeywordId::Volatile)
+                                || (n->kind == NodeKind::BuiltinType
+                                    && (!next || next->kind == NodeKind::NameRef || ptr_op(next)
+                                        || is_punct(next, PunctuatorId::Comma)))
+                                || (names_a_type_or_value(*n) && next && next->kind == NodeKind::NameRef)
+                                || ((names_a_type_or_value(*n) || n->kind == NodeKind::BuiltinType) && next
+                                    && next->kind == NodeKind::ParenGroup && has_certain_parameter(*next))))
             return true;
         at_begin = is_punct(n, PunctuatorId::Comma);
     }
     return false;
 }
 
-// `int* (p)`, `const S& (p)`, `int (k) = 42` as an element of a parameter clause (#3391): the
+// `int* (p)`, `const S& (p)`, `int (k) = 42`, `int (x[3])` as an element of a parameter clause (#3391): the
 // parentheses are around the declarator-id, or around the parameter of a function type when the name is
 // a type's ([dcl.ambig.res]/3). `rescue_parenthesized_param_name` asks lookup which one it is.
 RuleResult parenthesized_name_parameter(const Node& p, std::size_t i) {
@@ -377,12 +409,16 @@ RuleResult parenthesized_name_parameter(const Node& p, std::size_t i) {
     }
     const bool type_only = base.kind == NodeKind::BuiltinType || base.kind == NodeKind::QualifiedType
         || base.kind == NodeKind::PointerType || base.kind == NodeKind::ReferenceType;
-    if (!type_only && (d.steps.empty() || !has_certain_parameter(p))) return {};
+    const bool certain = has_certain_parameter(p);
+    if (!type_only && !certain) return {};
     const Node* const group = peek(p, i, at);
     if (!group || (group->kind != NodeKind::ParenGroup && group->kind != NodeKind::ParenExpr)
-        || group->children.size() != 1 || !group->children[0]
-        || group->children[0]->kind != NodeKind::NameRef) return {};
+        || group->children.size() != 1 || !group->children[0]) return {};
     const Node& name = *group->children[0];
+    const Node* named = &name;
+    while (named->kind == NodeKind::SubscriptExpr && named->children.size() == 2) named = named->children[0].get();   // `int (x[3])`
+    if (named->kind != NodeKind::NameRef || (named != &name && peek(p, i, at + 1) && peek(p, i, at + 1)->kind == NodeKind::BracketGroup))
+        return {};
     const std::size_t operators = d.steps.size();
     for (; peek(p, i, at + 1) && peek(p, i, at + 1)->kind == NodeKind::BracketGroup; ++at)
         d.steps.insert(d.steps.begin() + static_cast<std::ptrdiff_t>(operators),
@@ -390,7 +426,8 @@ RuleResult parenthesized_name_parameter(const Node& p, std::size_t i) {
     const Node* const after = peek(p, i, at + 1);
     if (after && !is_punct(after, PunctuatorId::Comma) && !is_punct(after, PunctuatorId::Assign)) return {};
     // `S x(int(k), y);` may be initialized by two values. No value is assigned to `int(k)`.
-    if (base.kind == NodeKind::BuiltinType && d.steps.empty() && !is_punct(after, PunctuatorId::Assign)) return {};
+    if (base.kind == NodeKind::BuiltinType && d.steps.empty() && !is_punct(after, PunctuatorId::Assign) && !certain)
+        return {};
     NodePtr type = derive(base, d);
     if (!type) return {};
     RuleResult r;
@@ -403,6 +440,49 @@ RuleResult parenthesized_name_parameter(const Node& p, std::size_t i) {
     r.replacement = fresh(NodeKind::ParamDecl, base, *peek(p, i, at));
     r.replacement->children.push_back(std::move(type));
     r.replacement->children.push_back(deep_copy(name));
+    return r;
+}
+
+// Is the type at `i` the one of a `typedef`? A decl-specifier in front of it may have no part in it: `typedef typename`.
+bool follows_typedef(const Node& p, std::size_t i) {
+    long back = -1;
+    while (is_kw(peek(p, i, back), KeywordId::Typename)) --back;
+    return is_kw(peek(p, i, back), KeywordId::Typedef);
+}
+
+// `typedef int F(K), (*P)(K), *Q;` is `typedef int F(K); typedef int (*P)(K); typedef int *Q;`. Behind a comma the
+// expression rules read `F(K)` as a call, and as the initializer of a variable then. `i`: the type of a typedef.
+RuleResult split_typedef(Node& p, std::size_t i) {
+    std::size_t comma = 0;
+    bool has_group = false;
+    for (std::size_t k = i + 1;; ++k) {
+        if (k >= p.children.size()) return {};
+        const Node* const n = p.children[k].get();
+        if (is_punct(n, PunctuatorId::Semicolon)) break;
+        if (n && (n->kind == NodeKind::Block || is_punct(n, PunctuatorId::Less) || is_punct(n, PunctuatorId::Assign))) return {};
+        if (!comma && is_punct(n, PunctuatorId::Comma)) comma = k;
+        has_group = has_group || (n && n->kind == NodeKind::ParenGroup);
+    }
+    const Node* const first = peek(p, i, 1);
+    if (!comma || !has_group || !(first->kind == NodeKind::NameRef || first->kind == NodeKind::ParenGroup || ptr_op(first))) return {};
+    const Node& base = *peel_declarator_layers(p.children[i].get());
+    std::size_t before = i;
+    while (!is_kw(p.children[before].get(), KeywordId::Typedef)) --before;
+    NodePtr semicolon = fresh(NodeKind::TokenPunct, *p.children[comma], *p.children[comma]);
+    semicolon->punct_id = PunctuatorId::Semicolon;
+    semicolon->text = ";";
+    RuleResult r;
+    r.consumed = comma + 1 - i;
+    r.trailing_extra.push_back(std::move(semicolon));
+    r.trailing_extra.push_back(deep_copy(*p.children[before]));
+    r.trailing_extra.push_back(deep_copy(base));
+    std::vector<NodePtr> own;
+    for (std::size_t k = i + 1; k < comma; ++k)
+        if (p.children[k]) own.push_back(std::move(p.children[k]));
+    r.replacement = std::move(p.children[i]);
+    r.trailing = std::move(own.front());
+    r.trailing_extra.insert(r.trailing_extra.begin(), std::make_move_iterator(own.begin() + 1),
+                            std::make_move_iterator(own.end()));
     return r;
 }
 
@@ -432,6 +512,16 @@ public:
         if (!second) return {};
         if (p.kind == NodeKind::ParenGroup && p.is_pack)
             if (RuleResult slot = parenthesized_name_parameter(p, i); slot.replacement) return slot;
+        const bool of_typedef = p.kind != NodeKind::ParenGroup && follows_typedef(p, i);
+        if (of_typedef)
+            if (RuleResult split = split_typedef(p, i); split.replacement) return split;
+        // `typedef int (F)(K);`
+        if (of_typedef && second->kind == NodeKind::ParenGroup && second->children.size() == 1 && second->children[0]
+            && second->children[0]->kind == NodeKind::NameRef && peek(p, i, 2) && peek(p, i, 2)->kind == NodeKind::ParenGroup) {
+            const std::size_t at = index_alive_offset(p, i, 1);
+            NodePtr name = std::move(p.children[at]->children[0]);
+            return {at + 1 - i, std::move(p.children[i]), std::move(name), {}};
+        }
         int group_offset = 1;
         while (ptr_op(peek(p, i, group_offset))) ++group_offset;
         // `template <int V(int)>`: the parameter is a pointer to such a function ([temp.param]/10).
@@ -439,7 +529,10 @@ public:
         const bool function_parameter = named && named->kind == NodeKind::NameRef
             && peek(p, i, group_offset + 1) && peek(p, i, group_offset + 1)->kind == NodeKind::ParenGroup
             && angle::starts_template_parameter(p, i);
-        if (function_parameter) ++group_offset;
+        // `typedef int F(K (k), K);`: no typedef has an initializer.
+        const bool typedef_function = of_typedef && named && named->kind == NodeKind::NameRef
+            && peek(p, i, group_offset + 1) && peek(p, i, group_offset + 1)->kind == NodeKind::ParenGroup;
+        if (function_parameter || typedef_function) ++group_offset;
         else if (!ptr_op(second) && second->kind != NodeKind::ParenGroup) return {};
         const Node* group = peek(p, i, group_offset);
         if (!group || group->kind != NodeKind::ParenGroup) return {};
@@ -468,7 +561,7 @@ public:
         bool has_condition = false;
         for (const Step& step : d.steps)
             if (step.noexcept_cond) has_condition = true;
-        if (has_condition && (d.grouped || d.name)) {
+        if (has_condition && (d.grouped || (d.name && !typedef_function))) {
             d = Declarator{};
             count = 0;
             if (!decode(ns, count, d, 0, /*conditional_noexcept=*/false) || d.steps.empty())
@@ -508,7 +601,7 @@ public:
             // cannot be a value-initialisation. Left to the fixpoint,
             // `func-call` took `T(T)` as a call, the other spellings
             // stayed raw, and the alias was never declared.
-        } else if (!d.grouped && !function_parameter) {
+        } else if (!d.grouped && !function_parameter && !typedef_function) {
             // A bare function type is only claimed in a template type
             // argument, with parameter evidence beyond a call's names.
             if (d.name || (!is_punct(prev, PunctuatorId::Less)
@@ -548,8 +641,25 @@ public:
                 || fn.ref != PunctuatorId::Invalid
                 || (fn.trailing_return && base->kind == NodeKind::BuiltinType
                     && base->keyword_id == KeywordId::Auto);
+            // `int` is made of one value, so `int(K, L)` is a function type; and `int(int (p))` is one that takes `p`
+            // ([temp.arg]/2).
+            if (base->kind == NodeKind::BuiltinType && base->keyword_id != KeywordId::Auto) {
+                for (const Node* arg : args) only_a_type = only_a_type || is_punct(arg, PunctuatorId::Comma);
+                only_a_type = only_a_type
+                    || (args.size() == 2 && args[0]->kind == NodeKind::BuiltinType && args[0]->keyword_id != KeywordId::Auto
+                        && args[1]->kind == NodeKind::ParenGroup && args[1]->children.size() == 1 && args[1]->children[0]
+                        && args[1]->children[0]->kind == NodeKind::NameRef);
+            }
             bool type_evidence = only_a_type
                 || (args.empty() && (has_pointer || head_is_unambiguous_type));
+            // `K* && (L)` and `K* const (L)` are no operands of `*`, and no operand has a name behind it: `K*(L l)`.
+            for (std::size_t k = 1; k < d.steps.size(); ++k)
+                if (is_punct(d.steps[k].source, PunctuatorId::LogicalAnd))
+                    type_evidence = true;
+            for (const Step& step : d.steps)
+                if (step.kind != NodeKind::FunctionType && (step.is_const || step.is_volatile)) type_evidence = true;
+            for (std::size_t k = 0; k + 1 < args.size(); ++k)
+                if (names_a_type_or_value(*args[k]) && args[k + 1]->kind == NodeKind::NameRef) type_evidence = true;
             for (const Node* arg : args)
                 if ((is_type_kind(arg->kind) && !is_expr_kind(arg->kind))
                     || arg->kind == NodeKind::ParamList
@@ -602,7 +712,7 @@ public:
                 && base->kind != NodeKind::QualifiedType
                 && !(prev && prev->kind == NodeKind::TokenKw))
                 return {};
-            if (p.kind == NodeKind::Block && is_punct(term, PunctuatorId::Semicolon)
+            if (!of_typedef && p.kind == NodeKind::Block && is_punct(term, PunctuatorId::Semicolon)
                 && (base->kind == NodeKind::NameRef || base->kind == NodeKind::QualifiedName)) {
                 bool type_evidence = false;
                 for (const Step& step : d.steps) {
@@ -623,7 +733,7 @@ public:
                            || term->kind == NodeKind::AttributeList
                            || term->kind == NodeKind::TryStmt)) return {};
         }
-        auto type = derive(*base, d, only_a_type || function_parameter);
+        auto type = derive(*base, d, only_a_type || function_parameter || typedef_function);
         if (!type) return {};
         if (function_parameter && type->kind == NodeKind::FunctionType) {
             auto pointer = fresh(NodeKind::PointerType, *type, *type);
@@ -640,7 +750,7 @@ public:
             r.replacement = std::move(pack);
             return r;
         }
-        if (d.name && type->kind == NodeKind::FunctionType) {
+        if (d.name && !typedef_function && type->kind == NodeKind::FunctionType) {
             const bool body = term && (term->kind == NodeKind::Block || term->kind == NodeKind::TryStmt);
             if (!body && !is_punct(term, PunctuatorId::Semicolon)) return {};
             auto fn = fresh(body ? NodeKind::FuncDef : NodeKind::FuncDecl, *base, *term);

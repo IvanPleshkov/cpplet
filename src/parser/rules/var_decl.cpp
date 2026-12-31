@@ -132,6 +132,16 @@ public:
             }
             return {};
         }
+        // An array from a list in parentheses: `int a[3](1, 2);`.
+        if (t->kind == NodeKind::ArrayType && is_parenthesized_initializer(third)) {
+            const Node* s = peek(p, i, 3);
+            if (p.kind == NodeKind::ClassBody || !is_punct(s, PunctuatorId::Semicolon)) return {};
+            auto rep = fresh(NodeKind::VarDecl, *t, *s);
+            rep->children.push_back(std::move(p.children[i]));
+            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
+            rep->children.push_back(list_from_parentheses(std::move(p.children[index_alive_offset(p, i, 2)])));
+            return {index_alive_offset(p, i, 3) + 1 - i, std::move(rep)};
+        }
         // Direct-init form: `Type Name ( Expr ) ;` or
         // `Type Name ( a, b, … ) ;`. paren-expr lifts the single-Expr
         // case into a ParenExpr; arg-list folds the multi-arg case
@@ -159,7 +169,9 @@ public:
                 && (is_vexing_param_paren_expr(third)
                      || is_array_declarator_paren_expr(third)
                      || (p.kind == NodeKind::ClassBody
-                         && is_function_param_paren_expr(third)))) return {};
+                         && (is_function_param_paren_expr(third) || is_unnamed_array_paren_expr(third)))
+                     // Not marked yet (`func-param-rescue`).
+                     || (p.kind != NodeKind::ClassBody && !third->is_pack && is_unnamed_array_paren_expr(third)))) return {};
             const Node* s = peek(p, i, 3);
             if (!is_punct(s, PunctuatorId::Semicolon)) return {};
             auto rep = fresh(NodeKind::VarDecl, *t, *s);

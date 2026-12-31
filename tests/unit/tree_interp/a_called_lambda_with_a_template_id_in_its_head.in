@@ -1,0 +1,20 @@
+// The commas of a template head do not end a lambda that is not yet a whole
+// (#3496): with a template-id in the head, two arguments and an operator
+// behind the call the lambda was cut in two and the program was rejected.
+template <bool B, class T> struct EI {};
+template <class T> struct EI<true, T> { using type = T; };
+template <bool B, class T> using ET = typename EI<B, T>::type;
+template <class... T> struct List { static constexpr int size = sizeof...(T); };
+
+int main() {
+    if ([]<class T, ET<(sizeof(T) < 4), int> N = 0, class U>(T, U) { return 7; }(char(1), 1) * 6 != 42) return 50;
+    if ([]<class T, ET<(sizeof(T) < 4), int> N = 0>(T, int) { return 7; }(char(1), 1) + 1 != 8) return 51;
+    if (1 + []<class T, class U = List<T, T>>(T, int b) { return U::size + b; }(char(1), 1) * 6 != 19) return 52;
+    int k = 2;
+    if ([k]<class T, class U = List<T, int, T>>(T a, int b) { return U::size + a * b * k; }(3, 4) - 1 != 26) return 53;
+    if ([&]<class T, class U = List<T, int>>(T a, int b) mutable { k = b; return U::size + a; }(3, 4) == 5 && k != 4) return 54;
+    if ([]<class T, class U = List<T, int>>(T a, int b) -> int { return U::size + a + b; }(3, 4) > 9) return 55;
+    int r = ([]<class T, class U = List<T, int>>(T a, int b) { return U::size + a + b; }(3, 4), 5);
+    if (r != 5) return 56;
+    return 42;
+}

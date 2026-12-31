@@ -22,6 +22,7 @@
 #include "semantics/scope.h"
 #include "semantics/scope_predicates.h"
 #include "semantics/specialize.h"
+#include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
 #include "semantics/value_category.h"
 
@@ -1287,7 +1288,9 @@ NodePtr read_params(SymbolTable& st, Scope* current, Node& args) {
                 inner = inner->children[0].get();
             }
             const bool is_single = !inner || is_type_operand(st, inner, current);
-            if (is_single || list.children.size() != 1 || !is_declarator_shape(inner)) {
+            const Node* const of_array = inner ? subscripted(*inner) : nullptr;   // `T(U[3])`
+            if (is_single || list.children.size() != 1 || !is_declarator_shape(inner)
+                || (of_array && is_type_operand(st, of_array, current))) {
                 // `T()` / `T(U)` / `T(U, V)` — a function, adjusted to a pointer
                 // ([dcl.fct]/5).
                 auto fn = node_at(NodeKind::FunctionType, *a);
@@ -1301,6 +1304,7 @@ NodePtr read_params(SymbolTable& st, Scope* current, Node& args) {
                     own->children.push_back(std::move(one));
                 }
                 fn->children.push_back(std::move(own));
+                semantics::adjust_function_type_parameters(*fn);
                 auto ptr = node_at(NodeKind::PointerType, *a);
                 ptr->children.push_back(std::move(fn));
                 pd->children.push_back(std::move(ptr));
@@ -1467,8 +1471,8 @@ bool read_declarator(SymbolTable& st, Scope* current, NodePtr d, NodePtr type,
 // as a subscript of the cast `T(&a)`. `int h(int(a));` declares a parameter `a`. Not for
 // `S *h(T)`: the parser gives `S (*h)(T)` in a list the same tree.
 //
-// `S h(T(a), T(b));` at namespace scope comes as an initializer too, with the
-// group marked (`take_initializer_list` of the parser).
+// `S h(T(a), T(b));` and `S h(T[3]);` at namespace scope come as an initializer too, with
+// the group marked (`take_initializer_list`, `func-param-rescue` of the parser).
 void reread_cast_as_function_parameter(SymbolTable& st, const Node& parent,
                                        std::size_t idx, Scope* current) {
     if (!g_call_rereads) return;
@@ -1482,7 +1486,7 @@ void reread_cast_as_function_parameter(SymbolTable& st, const Node& parent,
         || !decl->children[0] || !decl->children[2]
         || decl->children[2]->children.size() != 1) return;
     Node* args = decl->children[2].get();
-    const bool either = args->kind == NodeKind::ParenGroup && args->is_pack
+    const bool either = (args->kind == NodeKind::ParenGroup || args->kind == NodeKind::ParenExpr) && args->is_pack
         && (parent.kind == NodeKind::Root || parent.kind == NodeKind::NamespaceBody);
     if (!heads.empty() && !either) return;
     if (args->kind == NodeKind::ParenGroup && args->children[0]
@@ -1509,9 +1513,13 @@ void reread_cast_as_function_parameter(SymbolTable& st, const Node& parent,
     for (const auto& a : args->children) {
         if (!a) return;
         const Node* conversion = subscripted(*a);
-        if (!conversion && is_call_node(a.get()) && a->children[0]->kind == NodeKind::BuiltinType) conversion = a.get();
+        if (!conversion && is_declaring_conversion(a.get())) conversion = a.get();
         if (bare && is_declaring_conversion(conversion)) {
             if (!is_type_operand(st, conversion->children[0].get(), current)) return;
+        } else if (bare && is_call_node(a.get()) && !a->children[1]->children.empty()
+                   && is_type_operand(st, a->children[0].get(), current)
+                   && classify_paren_list(st, *a->children[1], current) == ParenList::Params) {
+            // `int(T[3], int)`, `T(n::U)`
         } else if (is_call_node(a.get())
             && a->children[0]->kind == NodeKind::BuiltinType) {
             if ((in_class && a->children[0]->keyword_id != KeywordId::Void)
@@ -1519,7 +1527,7 @@ void reread_cast_as_function_parameter(SymbolTable& st, const Node& parent,
                 || !is_name_node(a->children[1]->children[0].get())
                 || !names_a_type_only(st, *a->children[1]->children[0],
                                       current)) return;
-        } else if (!bare || (!is_type_operand(st, a.get(), current)
+        } else if (!bare || (!is_type_operand(st, conversion ? conversion : a.get(), current)   // `T[3]`
                              && !is_ptr_operator_param(st, *a, current))) {
             return;
         }

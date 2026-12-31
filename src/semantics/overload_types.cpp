@@ -852,6 +852,26 @@ private:
         return nullptr;
     }
 
+    // Do two parameters give one type to their function ([dcl.fct]/5)? The top-level cv is no
+    // part of it, an array and a function are pointers: `int(I[3])`, `int(const I)`.
+    bool cmp_parameter(const Node& a, const Node& b, int depth) {
+        unsigned cva = 0;
+        unsigned cvb = 0;
+        const Node* const x = core(a, cva);
+        const Node* const y = core(b, cvb);
+        if (!x || !y) return false;
+        const auto pointee = [](const Node& n) -> const Node* {
+            if (n.kind == NodeKind::FunctionType) return &n;
+            return (n.kind == NodeKind::ArrayType || n.kind == NodeKind::PointerType) && !n.children.empty()
+                ? n.children[0].get() : nullptr;
+        };
+        const Node* const px = pointee(*x);
+        const Node* const py = pointee(*y);
+        if (!px && !py) return cmp(*x, 0, *y, 0, depth);
+        return px && py && cmp(*px, x->kind == NodeKind::ArrayType ? cva : 0,
+                               *py, y->kind == NodeKind::ArrayType ? cvb : 0, depth);
+    }
+
     // `a` with the cv `cva` applied from outside (an array's element
     // inherits the cv over the array, [dcl.array]/6) vs the same for b.
     bool cmp(const Node& a, unsigned cva, const Node& b, unsigned cvb,
@@ -950,8 +970,7 @@ private:
                         || px[i]->is_pack != py[i]->is_pack
                         || px[i]->children.empty() || py[i]->children.empty()
                         || !px[i]->children[0] || !py[i]->children[0]
-                        || !cmp(*px[i]->children[0], 0,
-                                *py[i]->children[0], 0, depth + 1)) {
+                        || !cmp_parameter(*px[i]->children[0], *py[i]->children[0], depth + 1)) {
                         return false;
                     }
                 }

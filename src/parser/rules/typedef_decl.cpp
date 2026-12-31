@@ -105,7 +105,8 @@ public:
             && std::all_of(v->children.begin(), v->children.end() - 1, [](const NodePtr& c) { return c && c->kind == NodeKind::AttributeList; });
         if (with_attributes) v = v->children.back().get();
         if (!v || v->kind != NodeKind::VarDecl) return {};
-        if (v->children.size() < 2) return {};
+        // A typedef has no initializer ([dcl.typedef]/1): `(K)` behind the name is a parameter clause that nobody has read.
+        if (v->children.size() != 2) return {};
 
         auto rep = fresh(NodeKind::TypedefDecl, *k, *v);
         const std::size_t v_idx = index_alive_offset(p, i, v_off);

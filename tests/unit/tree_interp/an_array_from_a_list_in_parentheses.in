@@ -1,0 +1,118 @@
+// [dcl.init.general]/16.5: `int a[3](1, 2);` gives each expression to one
+// element and value-initializes the rest, `char s[]("abc")` is `= "abc"`
+// (#3496). The declarations were left as tokens and rejected. So was the
+// list of `new (p) int[]{1, 2}`: `[]{…}` was read as a lambda.
+#include <new>
+struct P { int x, y; };
+struct Q { int v; Q(int n) : v(n) {} Q() : v(9) {} };
+struct Counted {
+    static inline int alive = 0;
+    int v;
+    Counted(int n) : v(n) { ++alive; }
+    Counted(const Counted& o) : v(o.v) { ++alive; }
+    ~Counted() { --alive; }
+};
+int five = 5;
+int first[3](1, 2);
+char text[]("abc");
+const int constant[](7, 8, 9);
+constexpr int folded[2](3, 4);
+static_assert(sizeof(constant) == 3 * sizeof(int) && folded[1] == 4);
+static int computed[2](five, five * 2), one[2](five), plain = 3;
+namespace ns { int a[2](3, 4); }
+struct Static { static int m[2]; };
+int Static::m[2](8, 9);
+template <class T> T variable[2](T(1), T(2));
+template <class T> T sum() {
+    T a[3](T(1), T(2));
+    T b[](T(3), T(4));
+    return a[0] + a[1] + a[2] + b[0] * b[1];
+}
+template <class... T> int pack(T... t) {
+    int a[sizeof...(T)](t...);
+    int r = 0;
+    for (int x : a) r = r * 10 + x;
+    return r;
+}
+struct Member {
+    int a[2], m[2][2];
+    char s[4];
+    P p[2];
+    Member() : a(5), m({1, 2}, {3}), s("abc"), p({3, 4}, {5}) {}
+    Member(int) : a(5, 6), m({1}, {3, 4}), s('a', 'b'), p({}, {5}) {}
+};
+using A3 = int[3];
+typedef int Open[];
+
+int main() {
+    if (first[0] != 1 || first[1] != 2 || first[2] != 0) return 50;
+    if (sizeof(text) != 4 || text[1] != 'b' || text[3] != 0) return 51;
+    if (computed[1] != 10 || one[0] != 5 || one[1] != 0 || plain != 3) return 52;
+    if (ns::a[1] != 4 || Static::m[1] != 9 || variable<int>[1] != 2) return 53;
+    if (sum<int>() != 15 || sum<double>() != 15 || pack(1, 2, 3) != 123) return 54;
+
+    int b[2](6, 7), c(3), d[](1, 2);
+    if (b[1] != 7 || c != 3 || d[1] != 2 || sizeof(d) != 2 * sizeof(int)) return 55;
+    int comma[2]((1, 2), 3), narrow[2](1.9, 2.9);
+    if (comma[0] != 2 || comma[1] != 3 || narrow[1] != 2) return 56;
+    int table[2][2]({1, 2}, {3}), row[2][2]({1, 2});
+    if (table[0][1] != 2 || table[1][0] != 3 || table[1][1] != 0 || row[0][1] != 2 || row[1][0] != 0) return 57;
+    char s[8]("abc"), t[2]('x');
+    if (s[2] != 'c' || s[7] != 0 || t[0] != 'x' || t[1] != 0) return 58;
+    const char* names[]("ab", "cd");
+    if (names[1][0] != 'c' || sizeof(names) != 2 * sizeof(names[0])) return 59;
+    P p[2](P{1, 2}, {3, 4});
+    Q q[3](1, 2);
+    if (p[0].y != 2 || p[1].x != 3 || q[1].v != 2 || q[2].v != 9) return 60;
+    int i = 0;
+    int order[3](i++, i++, i++);
+    if (order[0] != 0 || order[1] != 1 || order[2] != 2) return 61;
+    {
+        Counted x(4);
+        Counted a[2](x, Counted(5));
+        if (Counted::alive != 3 || a[0].v != 4 || a[1].v != 5) return 62;
+    }
+    if (Counted::alive != 0) return 63;
+    A3 alias(1, 2);
+    Open open(1, 2);
+    if (alias[1] != 2 || alias[2] != 0 || sizeof(open) != 2 * sizeof(int)) return 64;
+
+    int* n = new int[3](4, 5);
+    if (n[0] != 4 || n[1] != 5 || n[2] != 0) return 65;
+    delete[] n;
+    n = new int[](4, 5);
+    if (n[1] != 5) return 66;
+    delete[] n;
+    n = new int[five](4);
+    if (n[0] != 4 || n[4] != 0) return 67;
+    delete[] n;
+    char* u = new char[]("abc");
+    if (u[1] != 'b' || u[3] != 0) return 68;
+    delete[] u;
+    P* np = new P[2]({1, 2}, {3, 4});
+    if (np[1].x != 3) return 69;
+    delete[] np;
+    int store[4](9, 9, 9, 9);
+    n = new (store) int[]{1, 2};
+    if (n != store || store[0] != 1 || store[1] != 2 || store[2] != 9) return 70;
+    n = ::new (store) int[2](3, 4);
+    if (store[0] != 3 || store[1] != 4 || store[2] != 9) return 71;
+
+    Member m, k(1);
+    if (m.a[0] != 5 || m.a[1] != 0 || m.m[0][1] != 2 || m.m[1][1] != 0 || m.s[2] != 'c' || m.p[0].y != 4) return 72;
+    if (k.a[1] != 6 || k.m[1][1] != 4 || k.s[1] != 'b' || k.s[2] != 0 || k.p[1].x != 5 || k.p[1].y != 0) return 73;
+    {   // the type-id in parentheses, and a `delete[]` of a comma expression, which has no list
+        int* four = new (int[3])(1, 2, 4);
+        int* one_only = new (int[3])(5);
+        auto rows = new (int[2][2])({1, 2}, {3, 4});
+        char* text = new (char[4])("abc");
+        int n = 0;
+        if (four[2] != 4 || one_only[0] != 5 || one_only[2] != 0 || rows[1][1] != 4 || text[2] != 'c' || text[3]) return 90;
+        delete[](++n, four);
+        ::delete[](n++, ++n, one_only);
+        if (n) delete[] (n, rows); else delete[](rows);
+        delete[] text;
+        if (n != 3) return 91;
+    }
+    return 42;
+}

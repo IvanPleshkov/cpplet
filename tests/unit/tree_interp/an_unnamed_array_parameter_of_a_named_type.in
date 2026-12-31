@@ -1,0 +1,121 @@
+// `int f(K[3]);` with a class or a template parameter `K` declares a function: an unnamed parameter,
+// `K*` ([dcl.fct]/5). `int f(k[3]);` with an object `k` declares a variable.
+struct K { int v; };
+namespace n { struct K { int w; }; }
+template <class T> struct V { T t; };
+constexpr int k[4] = {1, 2, 3, 4};
+
+int defined(K[3]) { return 1; }
+int two(K[3], n::K[2]) { return 2; }
+int with_int(K[3], int i) { return i; }
+int with_named(K x, K[3]) { return x.v; }
+int with_default(K[3] = nullptr) { return 3; }
+int with_dots(K[3], ...) { return 4; }
+int of_arrays(K[2][3]) { return 5; }
+int of_template(V<int>[3]) { return 6; }
+int in_namespace(n::K[3]) noexcept { return 7; }
+auto trailing(K[3]) -> int { return 8; }
+inline K* pointer_to(K[3]) { return nullptr; }
+
+int declared(K[3]);
+int declared(K*) { return 9; }
+int declared_two(K[3], n::K[2]);
+int declared_two(K*, n::K*) { return 10; }
+int declared_of_arrays(K[2][3]);
+int declared_of_arrays(K (*)[3]) { return 11; }
+K* declared_pointer(K[3]);
+K* declared_pointer(K* p) { return p + 1; }
+
+template <class T> int generic(T[3]) { return 12; }
+template <class T> int generic_two(T[3], T[2]);
+template <class T> int generic_two(T*, T*) { return 13; }
+template <class T> int generic_declared(T[3]);
+template <class T> int generic_declared(T[3]) { return 14; }
+template <class T, int N> int with_bound(T[N]) { return N; }
+
+int variable(k[3]);
+int first(k[1]), second(k[2]);
+static int sum(k[1] + 1);
+struct Q { int v; constexpr Q(int x) : v(x) {} };
+Q object(k[3]);
+template <class T> int variable_template(k[3]);
+
+struct S {
+    int v;
+    S(K[3]) : v(20) {}
+    S(K[3], int);
+    explicit S(n::K[2]);
+    int inline_member(K[3]) const { return 21; }
+    int member(K[3]);
+    int with_default(K[3] = nullptr, int i = 22);
+    static int of_class(K[3]) { return 23; }
+    virtual int pure(K[3]) { return 24; }
+    int operator()(K[3]) { return 25; }
+};
+S::S(K[3], int i) { v = i; }
+S::S(n::K[2]) : v(26) {}
+int S::member(K[3]) { return 27; }
+int S::with_default(K*, int i) { return i; }
+
+struct Pure { virtual int f(K[3]) = 0; };
+struct Derived : Pure { int f(K[3]) override { return 28; } };
+
+template <class T> struct G {
+    int f(T[3]) { return 29; }
+    int g(T[3]);
+    template <class U> int h(U[3], T[2]) { return 30; }
+};
+template <class T> int G<T>::g(T[3]) { return 31; }
+
+int main() {
+    K a[3] = {{40}, {41}, {42}};
+    n::K b[2] = {{50}, {51}};
+    V<int> c[3] = {};
+    K aa[2][3] = {};
+    int i[3] = {};
+    if (defined(a) != 1) return 50;
+    if (two(a, b) != 2) return 51;
+    if (with_int(a, 60) != 60) return 52;
+    if (with_named(a[1], a) != 41) return 53;
+    if (with_default() != 3 || with_default(a) != 3) return 54;
+    if (with_dots(a, 1, 2) != 4) return 55;
+    if (of_arrays(aa) != 5) return 56;
+    if (of_template(c) != 6) return 57;
+    if (in_namespace(b) != 7) return 58;
+    if (trailing(a) != 8) return 59;
+    if (pointer_to(a) != nullptr) return 60;
+    if (declared(a) != 9) return 61;
+    if (declared_two(a, b) != 10) return 62;
+    if (declared_of_arrays(aa) != 11) return 63;
+    if (declared_pointer(a)->v != 41) return 64;
+    if (generic(i) != 12 || generic<K>(a) != 12) return 65;
+    if (generic_two(i, i) != 13) return 66;
+    if (generic_declared(a) != 14) return 67;
+    if (with_bound<int, 3>(i) != 3) return 68;
+    if (variable != 4 || first != 2 || second != 3 || sum != 3) return 69;
+    if (object.v != 4) return 70;
+    if (variable_template<int> != 4) return 71;
+    if (S(a).v != 20 || S(a, 61).v != 61 || S(b).v != 26) return 72;
+    S s(a);
+    if (s.inline_member(a) != 21 || s.member(a) != 27) return 73;
+    if (s.with_default() != 22 || S::of_class(a) != 23) return 74;
+    if (s.pure(a) != 24 || s(a) != 25) return 75;
+    Derived d;
+    Pure& p = d;
+    if (p.f(a) != 28) return 76;
+    G<int> g;
+    if (g.f(i) != 29 || g.g(i) != 31 || g.h(a, i) != 30) return 77;
+    int (*pf)(K[3]) = defined;
+    if (pf(a) != 1) return 78;
+    int in_block(K[3]);
+    if (in_block(a) != 32) return 79;
+    int in_block_variable(k[3]);
+    if (in_block_variable != 4) return 80;
+    auto l = [](K[3], Q, V<int>[2]) { return 33; };
+    if (l(a, object, c) != 33) return 81;
+    auto rest = [](Q x, K[3], auto... more) { return x.v + (int)sizeof...(more); };
+    if (rest(object, a, 1, 2, 3) != 7) return 82;
+    if ([](K[3], K[2] = nullptr) -> int { return 34; }(a) != 34) return 83;
+    return 42;
+}
+int in_block(K[3]) { return 32; }

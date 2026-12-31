@@ -1,0 +1,49 @@
+// `typedef int T(K);` in a block was the type `int` without a word: the
+// parentheses were an initializer (found with #3496). A typedef has none.
+// With several declarators each has its own.
+template <class T> struct B {};
+struct K {}; struct L {};
+namespace ns { struct E {}; }
+template <class A, class C> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+
+typedef int Outside(K (k), K), (*Pointer)(K), *Object, plain;
+struct M {
+    typedef int Inside(K, L), *Other;
+    static_assert(same<Inside, int(K, L)> && same<Other, int*>);
+};
+int twice(int n) { return 2 * n; }
+
+int main() {
+    { typedef int T(K); if (!same<T, int(K)>) return 50; }
+    { typedef int T(K (k), K); if (!same<T, int(K, K)>) return 51; }
+    { typedef int T(K(K), K); if (!same<T, int(K (*)(K), K)>) return 52; }
+    { typedef int T(K&); if (!same<T, int(K&)>) return 53; }
+    { typedef int T(int(k)); if (!same<T, int(int)>) return 54; }
+    { typedef int T(int(K)); if (!same<T, int(int (*)(K))>) return 55; }
+    { typedef int T(K[2]); if (!same<T, int(K*)>) return 56; }
+    { typedef int T(ns::E, B<K>); if (!same<T, int(ns::E, B<K>)>) return 57; }
+    { typedef K* T(K, ...); if (!same<T, K*(K, ...)>) return 58; }
+    { typedef int T(K) const; if (!same<T, int(K) const>) return 59; }
+    { typedef int T(K (k)) noexcept; if (!same<T, int(K) noexcept>) return 60; }
+    { typedef int (T)(K); if (!same<T, int(K)>) return 61; }
+    { typedef int (*T)(K (k)); if (!same<T, int (*)(K)>) return 62; }
+    { int typedef T(K); if (!same<T, int(K)>) return 63; }
+    { typedef auto T(K) -> int; if (!same<T, int(K)>) return 64; }
+    {
+        typedef int T(K), U(L), (*V)(K), *W, x;
+        if (!same<T, int(K)> || !same<U, int(L)>) return 65;
+        if (!same<V, int (*)(K)> || !same<W, int*> || !same<x, int>) return 66;
+    }
+    {
+        typedef int *W, T(K& k), V(L (l), L);
+        if (!same<T, int(K&)> || !same<W, int*> || !same<V, int(L, L)>) return 67;
+    }
+    if (!same<Outside, int(K, K)> || !same<Pointer, int (*)(K)>) return 68;
+    if (!same<Object, int*> || !same<plain, int>) return 69;
+    typedef int Call(int n);
+    Call* call = twice;
+    if (call(4) != 8) return 70;
+    M::Other other = nullptr;
+    return other == nullptr ? 42 : 71;
+}

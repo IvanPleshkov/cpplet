@@ -79,9 +79,7 @@ NodePtr decode_vexing_lambda_param(const Node& pg_node) {
                           ? NodeKind::PointerType
                           : NodeKind::ReferenceType,
                       lhs, lhs);
-    wrap->punct_id = (inner.punct_id == PunctuatorId::LogicalAnd)
-        ? PunctuatorId::LogicalAnd
-        : PunctuatorId::Amp;
+    if (wrap->kind == NodeKind::ReferenceType) wrap->punct_id = inner.punct_id;
     wrap->children.push_back(deep_copy(lhs));
     auto pd = fresh(NodeKind::ParamDecl, lhs, rhs);
     pd->children.push_back(std::move(wrap));
@@ -89,6 +87,25 @@ NodePtr decode_vexing_lambda_param(const Node& pg_node) {
     auto pl = fresh(NodeKind::ParamList, pg_node, pg_node);
     pl->children.push_back(std::move(pd));
     return pl;
+}
+
+// `[](K[3], E) {…}`, `[](K, K[2], auto... x) {…}`: `param-list` leaves a list with an unnamed
+// array of a named type alone, since such an entry reads as a subscript. Behind a
+// lambda-introducer it is a parameter. False: there is one, and the list does not fold.
+bool fold_list_with_unnamed_arrays(Node& group) {
+    bool found = false;
+    for (std::size_t k = 0; k < group.children.size(); ++k) {
+        if (!group.children[k] || !is_array_slot(group, k)) continue;
+        group.children[k] = take_unnamed_array_param(std::move(group.children[k]));
+        found = true;
+    }
+    if (!found) return true;
+    static const RulePtr param_list = make_param_list_rule();
+    NodePtr list = param_list->apply(group, 0).replacement;
+    if (!list) return false;
+    group.children.clear();
+    group.children.push_back(std::move(list));
+    return true;
 }
 
 // `[captures] (params) [-> R] body` → LambdaExpr. Captures live in
@@ -149,6 +166,10 @@ public:
                     --k;
                     while (is_cv(peek(p, i, k))) --k;
                     if (is_kw(peek(p, i, k), KeywordId::New)) return {};
+                    // `new (p) int[]{1, 2}`: a placement stands between.
+                    const Node* const place = peek(p, i, k);
+                    if (place && (place->kind == NodeKind::ParenGroup || place->kind == NodeKind::ParenExpr)
+                        && is_kw(peek(p, i, k - 1), KeywordId::New)) return {};
                 }
             }
         }
@@ -296,6 +317,7 @@ public:
         if (!body
             || (body->kind != NodeKind::Block
                 && body->kind != NodeKind::TryStmt)) return {};
+        if (!no_param_list && !fold_list_with_unnamed_arrays(*p.children[after_tparams])) return {};
 
         // Parse the BracketGroup as a capture-list.
         //

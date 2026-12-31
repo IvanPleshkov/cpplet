@@ -1,0 +1,8 @@
+<unknown>:6:12: error: too many initializers for array
+<unknown>:7:11: error: array element cannot be initialized from its initializer list
+<unknown>:8:15: error: array element cannot be initialized from its initializer list
+<unknown>:9:12: error: array element cannot be initialized from its initializer list
+<unknown>:10:15: error: array element cannot be initialized from its initializer list
+<unknown>:11:15: error: array element cannot be initialized from its initializer list
+<unknown>:12:18: error: the string literal is too long for the array, or its characters are of another type
+<unknown>:13:20: error: the string literal is too long for the array, or its characters are of another type

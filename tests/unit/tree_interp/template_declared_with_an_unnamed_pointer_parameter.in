@@ -1,0 +1,26 @@
+// The parameters of a declaration need no names, and those of the definition are the same ones.
+template <class T> int f(T*);
+template <class T> void g(T*);
+template <class T> int h(T*) noexcept;
+template <class T, class U> U k(T*);
+template <class T> struct S { template <class V> int m(V*); int n(T*); };
+int user() { int i = 0; g(&i); return f(&i) + h(&i) + i; }
+
+template <class T> int f(T* p) { return p ? 1 : 0; }
+template <class T> void g(T* p) { *p = 40; }
+template <class T> int h(T* p) noexcept { return p ? 1 : 0; }
+template <class T, class U> U k(T* p) { return *p + 2; }
+template <class T> template <class V> int S<T>::m(V* p) { return *p + 1; }
+template <class T> int S<T>::n(T* p) { return *p + 2; }
+
+int main() {
+    if (user() != 42) return 50;
+    int i = 5;
+    if (f(&i) != 1 || h(&i) != 1 || k<int, long>(&i) != 7) return 51;
+    S<int> s;
+    if (s.m(&i) != 6 || s.n(&i) != 7) return 52;
+    auto by_pointer = [](int* p) { return *p; };
+    int (*q)(int*) = f<int>;
+    if (by_pointer(&i) != 5 || q(&i) != 1) return 53;
+    return 42;
+}

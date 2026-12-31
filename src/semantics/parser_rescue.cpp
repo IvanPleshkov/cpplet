@@ -1265,7 +1265,7 @@ void mark_deduced_function_instantiations(Node& node) {
 // unnamed `int (*)(x)` parameter and `x` in the body was undeclared.
 // Undo it when nothing anywhere in the translation unit declares `x` a
 // type (`TypeNames`) — a template parameter `x` keeps the function
-// type. `void(x)` is left alone: it has no object reading.
+// type. `void(x)` is left alone: it has no object reading. `int(x[3])` likewise.
 void rescue_parenthesized_param_name(Node& pd, const ValueScopes& scopes, const TypeNames& types) {
     // With a default argument an empty name stands between: `int (k) = 42`.
     const bool has_default = pd.kind == NodeKind::ParamDecl && pd.children.size() == 3 && pd.children[1]
@@ -1287,12 +1287,22 @@ void rescue_parenthesized_param_name(Node& pd, const ValueScopes& scopes, const 
     const Node& inner = *list.children[0];
     if (inner.kind != NodeKind::ParamDecl || inner.children.size() != 1
         || !inner.children[0]) return;
-    const Node& name = *inner.children[0];
-    if (name.kind != NodeKind::NameRef || name.text.empty()
-        || name.keyword_id != KeywordId::Invalid
-        || is_declared_type(name.text, scopes, types)) return;
+    const Node* name = inner.children[0].get();
+    while (name->kind == NodeKind::ArrayType && name->children.size() == 2) name = name->children[0].get();   // `int (x[3])`
+    if (name->kind != NodeKind::NameRef || name->text.empty()
+        || name->keyword_id != KeywordId::Invalid
+        || is_declared_type(name->text, scopes, types)) return;
     NodePtr type = std::move(fn->children[0]);
     NodePtr id = std::move(list.children[0]->children[0]);
+    if (id->kind == NodeKind::ArrayType) {
+        Node* element = id.get();
+        while (element->children[0]->kind == NodeKind::ArrayType) element = element->children[0].get();
+        NodePtr x = std::move(element->children[0]);
+        element->children[0] = std::move(type);
+        element->children.refresh_kind(0);
+        type = std::move(id);
+        id = std::move(x);
+    }
     NodePtr value = has_default ? std::move(pd.children[2]) : nullptr;
     pd.children.clear();
     pd.children.push_back(std::move(type));

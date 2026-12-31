@@ -1425,7 +1425,9 @@ bool Lowerer::plan_brace_elision(const Node& list, std::size_t& pos,
             continue;
         }
         bool elide = false;
-        if (e && e->kind == TypeKind::Array) {
+        if (list.call_arguments) {
+            // In parentheses there are no braces to leave out.
+        } else if (e && e->kind == TypeKind::Array) {
             elide = clause_elides_into(*c, e);
         } else if (e && e->kind == TypeKind::Struct) {
             const ElideAnswer a = clause_elides_into_class(*c, e);

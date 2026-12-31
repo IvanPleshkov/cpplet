@@ -90,6 +90,7 @@ const Node* folded_vexing_ctor_param(const Node& n) {
     // `M::M(void (T)) {}` (#3221) reads as a call the same way, and so
     // does the unnamed parameter of `R<T>::In<U>::In(U) {}`.
     return is_vexing_param_binop(inner) || is_function_param_call(inner)
+            || reads_as_unnamed_array(inner)
             || (inner && (inner->kind == NodeKind::NameRef
                           || inner->kind == NodeKind::QualifiedName
                           || inner->kind == NodeKind::TemplateId))
@@ -212,11 +213,14 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
         // commits (#501). The parameter list is empty for `R::R()` and
         // the decoded single declarator for the #1007 vexing form.
         NodePtr call = std::move(p.children[i]);
-        NodePtr params = vexing_param
+        const bool array_param = reads_as_unnamed_array(vexing_param);
+        NodePtr params = vexing_param && !array_param
                 && vexing_param->kind == NodeKind::BinaryOp
             ? make_vexing_param_list(*vexing_param)
             : fresh(NodeKind::ParamList, *call, *call);
-        if (vexing_param && vexing_param->kind == NodeKind::CallExpr) {
+        if (array_param) {
+            params->children.push_back(take_unnamed_array_param(std::move(call->children[1]->children[0])));
+        } else if (vexing_param && vexing_param->kind == NodeKind::CallExpr) {
             params->children.push_back(make_function_param_decl(*vexing_param));
         } else if (vexing_param && vexing_param->kind != NodeKind::BinaryOp) {
             auto pd = fresh(NodeKind::ParamDecl, *vexing_param, *vexing_param);

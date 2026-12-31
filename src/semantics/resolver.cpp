@@ -461,21 +461,27 @@ NodePtr parameter_of_operand(NodePtr e, Scope* current, const SymbolTable& st) {
     return parameter;
 }
 
-// #2555 — `F<E&(E)>`, `F<E*(E)>`: the return type carries a ptr-operator,
-// so the slot folded as the bit-and / product of `E` and `(E)`.
+// #2555 — `F<E&(E)>`, `F<E*(E)>`, `F<E*&(E)>`: the return type carries ptr-operators,
+// so the slot folded as the bit-and / product of `E` and `(E)` or `&(E)`.
 bool try_ptr_functype_template_arg(Node& op, Scope* current,
                                    const SymbolTable& st) {
     if (op.kind != NodeKind::BinaryOp || op.children.size() != 2
         || !op.children[0] || !op.children[1]) return false;
     const PunctuatorId by = op.punct_id;
-    if (by != PunctuatorId::Star && by != PunctuatorId::Amp
-        && by != PunctuatorId::LogicalAnd) return false;
-    const Node& group = *op.children[1];
+    if (!is_ptr_operator(by)) return false;
+    NodePtr* list_slot = &op.children[1];
+    std::vector<PunctuatorId> more;   // behind the first
+    while ((*list_slot)->kind == NodeKind::UnaryOp && is_ptr_operator((*list_slot)->punct_id)
+           && (*list_slot)->children.size() == 1 && (*list_slot)->children[0]) {
+        more.push_back((*list_slot)->punct_id);
+        list_slot = &(*list_slot)->children[0];
+    }
+    Node& group = **list_slot;
     if (group.kind != NodeKind::ParenExpr || group.children.size() != 1
         || !group.children[0]) return false;
     // `(A, B)` arrives as one comma expression, the first name innermost.
     std::vector<NodePtr*> params;
-    for (NodePtr* e = &op.children[1]->children[0];;) {
+    for (NodePtr* e = &group.children[0];;) {
         if ((*e)->kind != NodeKind::CommaExpr || (*e)->children.size() != 2
             || !(*e)->children[0] || !(*e)->children[1]) {
             params.insert(params.begin(), e);
@@ -488,20 +494,10 @@ bool try_ptr_functype_template_arg(Node& op, Scope* current,
     for (const NodePtr* e : params) {
         if (!is_type_node(**e) && !names_type_only(**e, current, st) && !named_parameter(**e, current, st)) return false;
     }
-    auto at = [](NodeKind kind, const Node& from) {
-        auto n = std::make_unique<Node>();
-        n->kind = kind;
-        n->start_loc = from.start_loc;
-        n->end_loc = from.end_loc;
-        n->tu_index = from.tu_index;
-        return n;
-    };
-    auto ret = at(by == PunctuatorId::Star ? NodeKind::PointerType
-                                           : NodeKind::ReferenceType, op);
-    if (by != PunctuatorId::Star) ret->punct_id = by;
-    auto list = at(NodeKind::ParamList, group);
+    auto list = node_at(NodeKind::ParamList, group);
     for (NodePtr* e : params) list->children.push_back(parameter_of_operand(std::move(*e), current, st));
-    ret->children.push_back(std::move(op.children[0]));
+    NodePtr ret = type_around(std::move(op.children[0]), by, op);
+    for (const PunctuatorId outer : more) ret = type_around(std::move(ret), outer, op);
     op.kind = NodeKind::FunctionType;
     op.punct_id = PunctuatorId::Invalid;
     op.children[0] = std::move(ret);

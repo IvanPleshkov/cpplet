@@ -1,0 +1,94 @@
+// [dcl.ambig.res]: `int f(int (x[3]))` has an array `x`, `int f(int (K[3]))` with a type `K` a function
+// that takes `K*`; `int f(K (a))` has a parameter `a`, and so has `Q q(Q(one));`, which declares a
+// function with an object `one` around, too. Each was a variable, or refused.
+template <class, class> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+
+struct K { int v; };
+namespace n { struct K { int w; }; }
+struct Q { int v; Q(int x, int y = 0) : v(x + y) {} operator int() const { return v; } };
+int one = 1;
+int row[3] = {1, 2, 3};
+
+int f1(int (a[3]));
+int f2(int (K[3]));
+int f3(int (K[3], int));
+int f4(int (K, K), int (b[2]));
+int f5(int (n::K[3]));
+int f6(K (n::K));
+int f7(K (K[3]));
+int f8(K (a));
+int f9(K (a[3]), K (b));
+Q f10(Q(one));
+Q f11(Q(row[2]));
+int f12(int x, int (a[2][3]));
+int (*p1)(int (a[3]));
+using F = int(int (a[3]));
+using G = int(int (K[3]));
+static_assert(same<decltype(f12), int(int, int (*)[3])>);
+static_assert(same<decltype(p1), int (*)(int*)>);
+static_assert(same<F, int(int*)> && same<G, int(int (*)(K*))>);
+
+// A type of function beside a parameter that is certainly one.
+int h1(int (K, int), K&&, K[3]);
+int h2(int (K, int), K x);
+int h3(K x, int (K[3], int));
+int h4(K x, int (y), int (z[2]));
+int h5(K x, K (n::K), n::K (K, K*));
+int h6(int (K, int), ...);
+template <class T> int h7(T x, int (T, int), T (*)(T)) { return x.v; }
+struct H { int m1(int (K, int), K x); static int m2(K, int (K[3]), int); };
+int H::m1(int (K, int), K x) { return x.v; }
+auto h8 = [](int (K, int), K x) { return x.v; };
+static_assert(same<decltype(h1), int(int (*)(K, int), K&&, K*)> && same<decltype(h2), int(int (*)(K, int), K)>);
+static_assert(same<decltype(h3), int(K, int (*)(K*, int))> && same<decltype(h4), int(K, int, int*)>);
+static_assert(same<decltype(h5), int(K, K (*)(n::K), n::K (*)(K, K*))> && same<decltype(h6), int(int (*)(K, int), ...)>);
+static_assert(same<decltype(h7<K>), int(K, int (*)(K, int), K (*)(K))> && same<decltype(+h8), int (*)(int (*)(K, int), K)>);
+static_assert(same<decltype(&H::m1), int (H::*)(int (*)(K, int), K)> && same<decltype(&H::m2), int (*)(K, int (*)(K*), int)>);
+static_assert(same<decltype(f1), int(int*)>);
+static_assert(same<decltype(f2), int(int (*)(K*))>);
+static_assert(same<decltype(f3), int(int (*)(K*, int))>);
+static_assert(same<decltype(f4), int(int (*)(K, K), int*)>);
+static_assert(same<decltype(f5), int(int (*)(n::K*))>);
+static_assert(same<decltype(f6), int(K (*)(n::K))>);
+static_assert(same<decltype(f7), int(K (*)(K*))>);
+static_assert(same<decltype(f8), int(K)>);
+static_assert(same<decltype(f9), int(K*, K)>);
+static_assert(same<decltype(f10), Q(Q)>);
+static_assert(same<decltype(f11), Q(Q*)>);
+
+int g1(int (a[3])) { return a[2]; }
+int g2(int (K[3])) { return 5; }
+int g3(int (a[2][3]), int (b[2])) { return a[1][2] + b[1]; }
+int g4(int (K[3]), int i) { return i; }
+struct S {
+    int m1(int (a[3])) { return a[1]; }
+    int m2(int (K[3])) { return 6; }
+    int m3(K (a));
+    int v;
+    S(int (a[2])) : v(a[1]) {}
+};
+int S::m3(K (a)) { return a.v; }
+int takes(K*) { return 0; }
+
+int q(int x) { return x + 1; }
+Q v1(Q(one, 2)), v2(Q(7)), v3((Q(one)));
+int v4(q(one)), v5(Q(row[1], row[2])), v6(q(row[2]));
+int f8(K a) { return a.v + 1; }
+
+int main() {
+    int a[3] = {7, 8, 9};
+    int aa[2][3] = {{}, {1, 2, 3}};
+    if (g1(a) != 9 || g2(takes) != 5) return 50;
+    if (g3(aa, a) != 11 || g4(takes, 4) != 4) return 51;
+    S s(a);
+    if (s.v != 8 || s.m1(a) != 8 || s.m2(takes) != 6 || s.m3(K{3}) != 3) return 52;
+    if (v1.v != 3 || v2.v != 7 || v3.v != 1) return 53;
+    if (v4 != 2 || v5 != 5 || v6 != 4) return 54;
+    if (f8(K{20}) != 21) return 55;
+    Q local(Q(one)), object(q(one));
+    if (!same<decltype(local), Q(Q)> || object.v != 2) return 56;
+    if (h7<K>(K{4}, nullptr, nullptr) != 4 || h8(nullptr, K{5}) != 5 || H().m1(nullptr, K{6}) != 6) return 57;
+    return 42;
+}
+Q local(Q x) { return x; }

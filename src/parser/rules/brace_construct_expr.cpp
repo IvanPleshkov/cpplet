@@ -204,6 +204,7 @@ public:
                 // that can build the operand. #568 stage C.
                 || is_kw(prev, KeywordId::Throw)
                 || is_kw(prev, KeywordId::Case)
+                || is_kw(prev, KeywordId::Sizeof)   // of an expression: a type has parentheses
                 // `co_await T{}`, `co_yield T{v}`, `co_return T{v};`
                 // — each keyword is followed by an expression (a
                 // unary-expression, an assignment-expression and an
@@ -342,6 +343,8 @@ public:
                     // trailing `{}` / `(...)` chunks stranded.
                     case PunctuatorId::LogicalNot:
                     case PunctuatorId::Tilde:
+                    case PunctuatorId::PlusPlus:
+                    case PunctuatorId::MinusMinus:
                         ok_prev = true;
                         break;
                     default:

@@ -1,0 +1,15 @@
+// [dcl.init.general]/16.5: in parentheses each expression initializes one
+// element: there are no braces to leave out, and there may not be more
+// expressions than elements. [dcl.init.string]/2: nor may a string literal be
+// longer than the array, in parentheses, in braces or behind `=`.
+struct P { int x, y; };
+int many[2](1, 2, 3);
+P parts[2](1, 2);
+int rows[2][2](1, 2);
+int list[2]({1, 2});
+char direct[3]("abc");
+char braced[3]{"abc"};
+char copied[3] = "abc";
+wchar_t other[4] = "abc";
+char fits[4]("abc");
+int main() { return 42; }

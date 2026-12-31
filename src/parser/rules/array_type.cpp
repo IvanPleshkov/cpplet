@@ -73,15 +73,16 @@ public:
     bool accepts_second_kind(NodeKind k) const override {
         // Named form: `Type Name [N]`. Anonymous form (param list):
         // `Type [N]` where the bracket follows the type directly.
-        // `Type Name<args> [N]`: a specialisation (below).
+        // `Type Name<args> [N]`: a specialisation, `Type Cls::name [N]`:
+        // a static data member (below).
         return k == NodeKind::NameRef || k == NodeKind::BracketGroup
-            || k == NodeKind::TemplateId;
+            || k == NodeKind::TemplateId || k == NodeKind::QualifiedName;
     }
     // No third-kind narrow: in the named form the 3rd slot is the
     // first BracketGroup, but in the anonymous form the brackets sit
     // at slot 2 and slot 3 is whatever follows (`,`, `)`, end-of-
     // ParenGroup, …). Apply() does the actual shape check.
-    std::size_t lookforward() const override { return 4; }
+    std::size_t lookforward() const override { return 5; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* t = peek(p, i);
         const Node* nm = peek(p, i, 1);
@@ -203,7 +204,7 @@ public:
             const Node* after = peek(p, i, 2);
             if (alias_type_id
                 || (p.kind == NodeKind::ParenGroup && (!before || is_punct(before, PunctuatorId::Comma))
-                    && (!after || is_punct(after, PunctuatorId::Comma)))) {
+                    && (!after || is_punct(after, PunctuatorId::Comma) || is_punct(after, PunctuatorId::Assign)))) {
                 empty_bound_type_id = true;
             } else {
                 const angle::Enclosing enc = angle::find_enclosing_angle(
@@ -370,12 +371,20 @@ public:
             && !anon) {
             term_ok = true;
         }
+        // `int a[3](1, 2);`: a list in parentheses, which `var-decl` and
+        // `multi-decl` make a list of elements. There is no function that
+        // returns an array, nor an array of functions.
+        const bool list_in_parentheses = !anon && is_parenthesized_initializer(term)
+            && (p.kind == NodeKind::Root || p.kind == NodeKind::NamespaceBody || p.kind == NodeKind::Block)
+            && (is_punct(peek(p, term_pos, 1), PunctuatorId::Semicolon)
+                || is_punct(peek(p, term_pos, 1), PunctuatorId::Comma));
+        if (list_in_parentheses) term_ok = true;
         if (!term_ok) return {};
         // A definition ends in `;`, `=` or a brace initializer — not
         // in the `,` / `)` / `>` a parameter or template argument
         // allows.
         if (qualified_declarator
-            && !(term->kind == NodeKind::Block
+            && !(term->kind == NodeKind::Block || list_in_parentheses
                  || term->kind == NodeKind::InitList
                  || is_punct(term, PunctuatorId::Semicolon)
                  || is_punct(term, PunctuatorId::Assign))) {

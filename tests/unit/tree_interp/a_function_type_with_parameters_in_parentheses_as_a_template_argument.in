@@ -1,0 +1,52 @@
+// A function type as a template argument (#3496). `K(int)` in its parameter
+// list is a function type, `K (p)` is a parameter with the name `p`, for a
+// class `K` as for `int`, and beside other parameters; `D*&(B<int>)` is a
+// function that returns a reference.
+template <class T> struct B {};
+struct D {}; struct K {}; struct L {};
+namespace ns { struct E {}; template <class T> struct V {}; }
+template <class A, class C> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <class> struct S { static constexpr int v = 1; };
+template <class R, class... A> struct S<R(A...)> { static constexpr int v = 2 + sizeof...(A); };
+template <class R, class... A> struct S<R(A...) const> { static constexpr int v = 20 + sizeof...(A); };
+template <int N> struct Value { static constexpr int v = 50 + N; };
+constexpr int f(int a, int b) { return a + b; }
+constexpr int k = 3;
+
+int main() {
+    // a parameter of function type
+    if (!same<S<int(K(int), K)>, S<int(K (*)(int), K)>>) return 50;
+    if (!same<S<int(K(K), K)>, S<int(K (*)(K), K)>>) return 51;
+    if (!same<S<int(K(), K)>, S<int(K (*)(), K)>>) return 52;
+    if (!same<S<int(K, K(int, L))>, S<int(K, K (*)(int, L))>>) return 53;
+    if (!same<S<D(K(K))>, S<D(K (*)(K))>>) return 54;
+    if (!same<S<int(int(K), K)>, S<int(int (*)(K), K)>>) return 55;
+    if (!same<S<int(B<K>(L), K)>, S<int(B<K> (*)(L), K)>>) return 56;
+    if (!same<S<int(ns::V<K>(K), K)>, S<int(ns::V<K> (*)(K), K)>>) return 57;
+    if (!same<S<int(K*(K), K)>, S<int(K* (*)(K), K)>>) return 58;
+    if (!same<S<K(K(K(int)), K)>, S<K(K (*)(K (*)(int)), K)>>) return 59;
+    if (!same<S<K(K(int), K) const>, S<K(K (*)(int), K) const>>) return 60;
+    // a name in parentheses
+    if (!same<S<int(int x, K (p))>, S<int(int, K)>>) return 61;
+    if (!same<S<int(K (p), int)>, S<int(K, int)>>) return 62;
+    if (!same<S<int(K&& (p), int)>, S<int(K&&, int)>>) return 63;
+    if (!same<S<int(int (x), int (y))>, S<int(int, int)>>) return 64;
+    if (!same<S<int(ns::E (p), K)>, S<int(ns::E, K)>>) return 65;
+    if (!same<S<K(const K (p), K)>, S<K(K, K)>>) return 66;
+    if (!same<S<int(K (a)[2], int)>, S<int(K*, int)>>) return 67;
+    // the return type
+    if (S<D*&(B<int>)>::v != 3 || S<D*(B<int>)>::v != 3 || S<D&(int)>::v != 3) return 68;
+    if (S<D*&(B<int>, K)>::v != 4 || S<D**(B<int>)>::v != 3 || S<D*&&(B<int>)>::v != 3) return 69;
+    if (S<B<int>*&(B<int>)>::v != 3 || S<ns::E*&(ns::V<int>)>::v != 3) return 70;
+    if (S<D* const&(B<int>)>::v != 3 || S<D*&(B<int>) const>::v != 21) return 71;
+    if (same<S<D*&(B<int>)>, S<D*& (*)(B<int>)>>) return 72;
+    // these are values
+    if (Value<f(int(3), 4)>::v != 57 || Value<f(int(k), k)>::v != 56) return 73;
+    if (Value<int(k)>::v != 53 || Value<f(k, int())>::v != 53) return 74;
+    if (Value<int(f(int(k), k))>::v != 56 || Value<f(char(3), long(4))>::v != 57) return 75;
+    using T = int(int x, K (p));
+    using U = int(K(int), K);
+    if (!same<T, int(int, K)> || !same<U, int(K (*)(int), K)>) return 76;
+    return 42;
+}

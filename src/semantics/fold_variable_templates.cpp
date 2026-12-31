@@ -6857,6 +6857,8 @@ bool has_unresolved_decltype_argument(const Node& n, SymbolTable* st,
                 return true;
             }
             const bool named_by_parts = t.kind == NodeKind::QualifiedName || t.kind == NodeKind::TemplateId;
+            if (t.kind == NodeKind::ParamDecl)   // `int (*)(int a)`: `a` names no type
+                return !t.children.empty() && t.children[0] && holds_open_type(*t.children[0]);
             return std::any_of(t.children.begin(), t.children.end(), [&](const NodePtr& c) {
                 return c && !(named_by_parts && c->kind == NodeKind::NameRef) && holds_open_type(*c);
             });

@@ -1756,6 +1756,7 @@ public:
 // `int (x)` it may be a parenthesised declarator name instead
 // ([dcl.ambig.res]/3 needs lookup to decide), so that caller declines.
 bool is_function_type_param_clause(const Node* pg, bool allow_bare_name) {
+    if (allow_bare_name && is_unnamed_array_paren_expr(pg)) return true;   // `int g(T[3])`
     if (!pg || pg->kind != NodeKind::ParenGroup) return false;
     if (pg->children.empty()) return true;
     if (pg->children.size() != 1 || !pg->children[0]) return false;
@@ -1769,7 +1770,7 @@ bool is_function_type_param_clause(const Node* pg, bool allow_bare_name) {
     if (is_type_kind(only->kind)) return true;
     if (only->kind == NodeKind::ArgList && !only->children.empty()) {
         for (const auto& a : only->children) {
-            if (!a || !is_type_kind(a->kind)) return false;
+            if (!a || !(is_type_kind(a->kind) || reads_as_unnamed_array(a.get()))) return false;
         }
         return allow_bare_name;
     }
@@ -1908,9 +1909,8 @@ public:
             const bool type_only = t->kind == NodeKind::PointerType || t->kind == NodeKind::ReferenceType
                 || t->kind == NodeKind::QualifiedType;
             const bool params = declarator->children.empty() ? type_only
-                : only && (only->kind == NodeKind::ParamList
-                           || (type_only && (only->kind == NodeKind::BuiltinType
-                                             || (is_type_kind(only->kind) && !is_expr_kind(only->kind)))));
+                : only && (only->kind == NodeKind::ParamList || only->kind == NodeKind::BuiltinType
+                           || (is_type_kind(only->kind) && !is_expr_kind(only->kind)));
             if (params && (!before || is_punct(before, PunctuatorId::Comma))
                 && (!after || is_punct(after, PunctuatorId::Comma))) {
                 auto fn = build_function_type(std::move(p.children[i]), *p.children[index_alive_offset(p, i, 1)]);

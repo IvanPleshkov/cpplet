@@ -2151,8 +2151,18 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         // and a string literal, with or without braces, all of them.
         const Node* const literal = !field_type || args_n.children.size() != 1 ? nullptr
             : string_lit_for_array_init(*args_n.children[0], field_type);
+        // One argument is the first element too, `: a(1)`, unless it is an array.
+        const auto gives_element = [&](const Node& arg) {
+            if (arg.kind == NodeKind::InitList) return true;
+            FullExprFrame probe(*this, FrameKind::Speculative);
+            const IrNodePtr value = lower_expr(arg);
+            TypePtr t = value ? value->type : nullptr;
+            while (t && t->kind == TypeKind::Reference) t = t->pointee;
+            return t && t->kind != TypeKind::Array;
+        };
         if (field_type && field_type->kind == TypeKind::Array
-            && (args_n.kind == NodeKind::InitList || literal || args_n.children.size() != 1)) {
+            && (args_n.kind == NodeKind::InitList || literal || args_n.children.size() != 1
+                || (args_n.children[0] && gives_element(*args_n.children[0])))) {
             auto build_field_lvalue = [&]() -> IrNodePtr {
                 auto this_ref = make_node(IrKind::VarRef, *c);
                 this_ref->var_ref = this_param;

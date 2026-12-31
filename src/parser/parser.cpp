@@ -814,34 +814,56 @@ void drop_header_specifiers(std::vector<NodePtr>& cs) {
     cs.resize(out);
 }
 
+// Is there an `=` or a word before the first `k` of `sibs` that puts an expression behind it, `r = `, `return`? What
+// `->` puts there is a return type; an `=` in `<…>` or behind `operator` is none.
+bool stands_in_expression(const std::vector<NodePtr>& sibs, std::size_t k, bool otherwise) {
+    int depth = 0;
+    for (const Node* t = prefold_live_before(sibs, k); t && t->kind != NodeKind::Block; t = prefold_live_before(sibs, k)) {
+        if (rules::is_punct(t, PunctuatorId::Semicolon)) break;
+        if (rules::is_punct(t, PunctuatorId::Greater)) ++depth;
+        else if (rules::is_punct(t, PunctuatorId::RightShift)) depth += 2;
+        else if (rules::is_punct(t, PunctuatorId::Less) && depth > 0) --depth;
+        else if (depth > 0) continue;
+        else if (rules::is_punct(t, PunctuatorId::Arrow)) return false;
+        else if (rules::is_kw(t, KeywordId::Requires) || rules::is_kw(t, KeywordId::Return)
+                 || rules::is_kw(t, KeywordId::CoReturn)) return true;
+        else if (rules::is_punct(t, PunctuatorId::Assign)) {
+            std::size_t before = k;
+            if (!rules::is_kw(prefold_live_before(sibs, before), KeywordId::Operator)) return true;
+        }
+    }
+    return otherwise;
+}
+
 // Does the `{` after `sibs` open the body of a requires-expression, `requires {` or
-// `requires (T a) {`? The body of `void f() requires (C) {` is a function's.
-bool opens_requirement_body(const std::vector<NodePtr>& sibs) {
+// `requires (T a) {`? The body of `void f() requires (C) {` is a function's, and such a function is defined where
+// declarations stand alone (`among_declarations`).
+bool opens_requirement_body(const std::vector<NodePtr>& sibs, bool among_declarations) {
     std::size_t k = sibs.size();
     const Node* t = prefold_live_before(sibs, k);
     if (rules::is_kw(t, KeywordId::Requires)) return true;
     if (!t || t->kind != NodeKind::ParenGroup || !rules::is_kw(prefold_live_before(sibs, k), KeywordId::Requires))
         return false;
     t = prefold_live_before(sibs, k);
-    if (!t || rules::is_kw(t, KeywordId::Requires) || rules::is_kw(t, KeywordId::Return)) return true;
+    if (!t || rules::is_kw(t, KeywordId::Requires) || rules::is_kw(t, KeywordId::Return)
+        || rules::is_kw(t, KeywordId::CoReturn) || rules::is_kw(t, KeywordId::Case)) return true;
     if (t->kind != NodeKind::TokenPunct) return false;
     switch (t->punct_id) {
-        case PunctuatorId::Assign: case PunctuatorId::LogicalNot: case PunctuatorId::LogicalOr:
-        case PunctuatorId::Question: case PunctuatorId::Colon: case PunctuatorId::Comma:
-            return true;
-        case PunctuatorId::LogicalAnd: {
-            // `f() && requires (C) {` and `f() -> T&& requires (C) {` are functions.
-            const Node* left = prefold_live_before(sibs, k);
-            if (!left || left->kind == NodeKind::ParenGroup || rules::is_kw(left, KeywordId::Const)
-                || rules::is_kw(left, KeywordId::Volatile)) return false;
-            for (; left && !rules::is_punct(left, PunctuatorId::Semicolon) && left->kind != NodeKind::Block;
-                 left = k == 0 ? nullptr : prefold_live_before(sibs, k)) {
-                if (rules::is_punct(left, PunctuatorId::Assign) || rules::is_kw(left, KeywordId::Requires)) return true;
-                if (rules::is_punct(left, PunctuatorId::Arrow)) return false;
-            }
-            return true;
+        // What a declarator may have before its clause: `f() &&`, `f() &`, `-> T*`, `-> V<T>`, `f(T...)...`.
+        case PunctuatorId::Semicolon: case PunctuatorId::Ellipsis:
+            return false;
+        case PunctuatorId::Star: case PunctuatorId::Greater: case PunctuatorId::RightShift:
+            return stands_in_expression(sibs, k, !rules::is_punct(t, PunctuatorId::Greater)
+                                                     && !rules::is_punct(t, PunctuatorId::RightShift));
+        case PunctuatorId::Amp: case PunctuatorId::LogicalAnd: {
+            const std::size_t at = k;
+            const Node* const left = prefold_live_before(sibs, k);
+            const bool behind_function = among_declarations
+                && (!left || left->kind == NodeKind::ParenGroup || rules::is_kw(left, KeywordId::Const)
+                    || rules::is_kw(left, KeywordId::Volatile));
+            return stands_in_expression(sibs, at, !behind_function);
         }
-        default: return false;
+        default: return true;   // every other operator has an operand behind it
     }
 }
 
@@ -1276,14 +1298,19 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
     stack.pop_back();
     NodeKind kind = top.close_kind;
     KeywordId class_kw = KeywordId::Invalid;
+    std::string_view class_name;
     if (kind == NodeKind::Block) {
-        if (detect_class_head_raw(stack.back().children, class_kw)) {
+        if (detect_class_head_raw(stack.back().children, class_kw, &class_name)) {
             kind = NodeKind::ClassBody;
         }
     }
     auto group = rules::fresh(kind, *top.opener, closer);
-    if (kind == NodeKind::ClassBody) group->keyword_id = class_kw;
-    if (kind == NodeKind::Block) group->paren_decl_ambiguous = opens_requirement_body(stack.back().children);
+    if (kind == NodeKind::ClassBody) {
+        group->keyword_id = class_kw;
+        group->text = class_name;   // what a constructor is called
+    }
+    if (kind == NodeKind::Block) group->paren_decl_ambiguous = opens_requirement_body(
+        stack.back().children, stack.back().opener == nullptr || stack.back().is_decl_body);
     if (kind == NodeKind::ParenGroup) {
         group->keyword_id = opens_statement_head(stack.back().children);
         if (group->keyword_id != KeywordId::Invalid) drop_header_specifiers(top.children);
@@ -1648,10 +1675,6 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
                                     || n->keyword_id
                                            == KeywordId::Volatile));
                     };
-                    while (h && is_hop(h)) {
-                        widened = true;
-                        h = live_before(k, k2); k = k2;
-                    }
                     auto is_close_angle = [](const Node* n) {
                         return n && n->kind == NodeKind::TokenPunct
                             && (n->punct_id == PunctuatorId::Greater
@@ -1662,6 +1685,24 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
                         return n && (n->kind == NodeKind::TokenId
                                      || n->kind == NodeKind::NameRef);
                     };
+                    while (h && is_hop(h)) {
+                        const bool star = rules::is_punct(h, PunctuatorId::Star);
+                        widened = true;
+                        h = live_before(k, k2); k = k2;
+                        // `int P::* m(T)`: the class before `::*` is no part of the type.
+                        while (star && rules::is_punct(h, PunctuatorId::ScopeResolution)) {
+                            const Node* part = live_before(k, k2);
+                            std::size_t at = k2;
+                            if (is_close_angle(part)) {
+                                at = angle::skip_angle_span_back(sibs, k2);
+                                if (at == static_cast<std::size_t>(-1)) return false;
+                                part = live_before(at, k2);
+                                at = k2;
+                            }
+                            if (!is_name(part)) return false;
+                            h = live_before(at, k2); k = k2;
+                        }
+                    }
                     if (is_close_angle(h)) {
                         const std::size_t lt =
                             angle::skip_angle_span_back(sibs, k);

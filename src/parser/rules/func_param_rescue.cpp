@@ -51,6 +51,56 @@ bool proves_function_declarator(const Node& p, std::size_t i,
         || (after && after->kind == NodeKind::MemInitList);
 }
 
+// `int f(K[3]) {…}`, `S(K[3], int);` — the same question for an array of a named
+// type. What follows an initializer in parentheses is a `;` or a `,`, a class member
+// has none, and only a constructor is named like its class.
+bool stands_for_parameters(const Node& p, std::size_t i, bool ctor_shape) {
+    const Node* const after = peek(p, i, 1);
+    const bool ends = !after || is_punct(after, PunctuatorId::Semicolon) || is_punct(after, PunctuatorId::Comma);
+    if (p.kind != NodeKind::ClassBody) return !ends;
+    if (!ctor_shape) return true;
+    const std::size_t name = index_alive_offset(p, i, -1);
+    if (name == static_cast<std::size_t>(-1) || p.children[name]->kind != NodeKind::NameRef
+        || p.children[name]->text != p.text || !at_member_decl_start(p, name)) return false;
+    const Node* const before = peek(p, name, -1);
+    return !before || before->kind != NodeKind::TokenPunct || before->punct_id == PunctuatorId::Semicolon;
+}
+
+// Does an entry stand in the list that is a parameter and no expression: `K x`, behind a
+// declarator `int` and `...`, too? `va_arg(list[0], int)` is a call, `(p[i], ...)` a fold.
+bool holds_a_plain_parameter(const Node& group) {
+    bool at_begin = true;
+    for (std::size_t k = 0; k < group.children.size(); ++k) {
+        const Node* const n = group.children[k].get();
+        if (!n) continue;
+        if (at_begin) {
+            if (n->kind == NodeKind::ParamDecl || (group.is_pack && is_punct(n, PunctuatorId::Ellipsis))) return true;
+            const Node* const next = peek(group, k, 1);
+            if (is_type_kind(n->kind) && next && next->kind == NodeKind::NameRef) return true;
+            if (group.is_pack && is_type_kind(n->kind) && !is_expr_kind(n->kind)
+                && (!next || is_punct(next, PunctuatorId::Comma) || is_punct(next, PunctuatorId::Assign))) return true;
+        }
+        at_begin = is_punct(n, PunctuatorId::Comma);
+    }
+    return false;
+}
+
+// `int f(K[3], K[2]) {…}`: the arrays of named types in a list of parameters.
+RuleResult rescue_array_slots(Node& p, std::size_t i, bool ctor_shape) {
+    const Node& group = *peek(p, i);
+    bool found = false;
+    for (std::size_t k = 0; k < group.children.size() && !found; ++k) found = group.children[k] && is_array_slot(group, k);
+    if (!found || !stands_for_parameters(p, i, ctor_shape)) return {};
+    auto out = fresh(NodeKind::ParenGroup, group, group);
+    out->is_pack = group.is_pack;
+    for (std::size_t k = 0; k < group.children.size(); ++k) {
+        if (!group.children[k]) continue;
+        NodePtr entry = deep_copy(*group.children[k]);
+        out->children.push_back(is_array_slot(group, k) ? take_unnamed_array_param(std::move(entry)) : std::move(entry));
+    }
+    return {1, std::move(out)};
+}
+
 // The same parameter as one slot of a list, `int g(int (x), void (T)) {…}`
 // (#3221): with a comma the group stays a ParenGroup, where the cast is no
 // type-shaped slot and `param-list` declines the list.
@@ -308,11 +358,27 @@ public:
         }
         if (pe->kind == NodeKind::ParenGroup) {
             RuleResult slots = rescue_function_param_slots(p, i, ctor_shape, guide_shape);
+            if (!slots.replacement) slots = rescue_array_slots(p, i, ctor_shape);
             return slots.replacement || !type ? std::move(slots) : take_initializer_list(p, i);
         }
         if (pe->kind != NodeKind::ParenExpr) return {};
         if (pe->children.size() != 1) return {};
         const Node& inner = *pe->children[0];
+        if (reads_as_unnamed_array(&inner)) {
+            // At namespace scope before a `;` it is an initializer until the scope
+            // builder, which can look the name up, reads the mark.
+            if (!stands_for_parameters(p, i, ctor_shape)) {
+                if (pe->is_pack || ctor_shape || p.kind == NodeKind::ClassBody) return {};
+                NodePtr marked = deep_copy(*pe);
+                marked->is_pack = true;
+                return {1, std::move(marked)};
+            }
+            auto pl = fresh(NodeKind::ParamList, inner, inner);
+            pl->children.push_back(take_unnamed_array_param(deep_copy(inner)));
+            auto pg = fresh(NodeKind::ParenGroup, *pe, *pe);
+            pg->children.push_back(std::move(pl));
+            return {1, std::move(pg)};
+        }
         // Unnamed-Type-param shape: `Cls(Tag)` (Tag is a single
         // NameRef of a type) inside a ClassBody ctor preamble.
         // Rewrite into `ParenGroup{ParamList{ParamDecl{NameRef}}}`
@@ -548,6 +614,19 @@ public:
     }
     std::size_t lookforward() const override { return 3; }
     RuleResult apply(Node& p, std::size_t i) const override {
+        // `(K[3], int n)`: an unnamed array of a named type (`reads_as_unnamed_array`).
+        if (peek(p, i) && p.kind == NodeKind::ParenGroup && p.keyword_id == KeywordId::Invalid && !is_statement_header(p)
+            && is_array_slot(p, i) && holds_a_plain_parameter(p)) return {1, take_unnamed_array_param(deep_copy(*peek(p, i)))};
+        // `(int (K, int), K x)`: an unnamed parameter of function type reads as a functional cast.
+        if (peek(p, i) && p.kind == NodeKind::ParenGroup && p.keyword_id == KeywordId::Invalid && !is_statement_header(p)
+            && is_function_type_slot(p, i) && holds_a_plain_parameter(p)) {
+            const Node& call = *peek(p, i);
+            auto ptr = fresh(NodeKind::PointerType, call, call);
+            ptr->children.push_back(take_type_id(deep_copy(call)));
+            auto pd = fresh(NodeKind::ParamDecl, call, call);
+            pd->children.push_back(std::move(ptr));
+            return {1, std::move(pd)};
+        }
         // `is_pack` marks a ParenGroup whose left context is an
         // unambiguous function declarator (`Type Name (`). Without it
         // shape A below is indistinguishable from the expression
@@ -669,7 +748,7 @@ bool pure_specifier_defers_to_param_rescue(const Node& p, std::size_t i) {
     const Node* pe = peek(p, i);
     // #3221 — `virtual void d(void (T)) = 0;` folds the same way.
     const bool function_param = p.kind == NodeKind::ClassBody
-        && is_function_param_paren_expr(pe);
+        && (is_function_param_paren_expr(pe) || is_unnamed_array_paren_expr(pe));
     if (!function_param && !is_vexing_param_paren_expr(pe)) return false;
     // The pure-specifier's `0`. A different RHS is a real assignment.
     const Node* rhs = peek(p, i, 2);

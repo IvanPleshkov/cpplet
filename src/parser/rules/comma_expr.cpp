@@ -88,6 +88,14 @@ public:
         if (i > 0) {
             const Node* left = peek(p, i, -1);
             if (left && is_expr_kind(left->kind)) return {};
+            // `int a[3](1, 2);`, `new int[3](1, 2)`: the initializer of an array; `delete[](++n, p);` has none.
+            if (left && left->kind == NodeKind::BracketGroup && !is_kw(peek(p, i, -2), KeywordId::Delete)) return {};
+            // `new (int[3])(1, 2)`, too.
+            if (left && (left->kind == NodeKind::ParenGroup || left->kind == NodeKind::ParenExpr) && left->children.size() == 1
+                && left->children[0] && left->children[0]->kind == NodeKind::ArrayType && is_kw(peek(p, i, -2), KeywordId::New)) return {};
+            // `[]<class T, class U>(T, U) { … }(a, b) * 6`: the arguments of a lambda that is not folded yet.
+            if (left && left->kind == NodeKind::Block && is_body_of_unfolded_lambda(p, index_alive_offset(p, i, -1)))
+                return {};
         }
         // A comma expression's operands are all expressions. A type in
         // any slot means this `(...)` is a parameter/type list that

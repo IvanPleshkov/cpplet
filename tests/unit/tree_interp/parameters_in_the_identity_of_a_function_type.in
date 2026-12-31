@@ -1,0 +1,72 @@
+// [dcl.fct]/5: the cv of a parameter is no part of the function's type, an array and a function are
+// pointers, behind the name of a type too: `int f(I a[3])` and `int f(const I)` with `typedef int I;`
+// were no `int(int*)` and no `int(int)`. The name of a parameter is no part of it either: a template
+// with specializations was refused for `decltype(p)` with `int (*p)(int a)`.
+template <class, class> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <class> constexpr int form = 1;
+template <class A> constexpr int form<A*> = 2;
+template <class R, class A> constexpr int form<R (*)(A, int)> = 3;
+template <class R, class... A> constexpr int form<R(A...)> = 10 + sizeof...(A);
+
+struct K { int v; };
+typedef int I;
+using KA = K[3];
+using F = int(I);
+
+int f1(I[3]);
+int f2(I a[3], const I);
+int f3(KA[2]);
+int f4(const I a[2], volatile I b);
+int f5(const KA a);
+int f6(F, F* const);
+int f7(I* const, const I*);
+static_assert(same<decltype(f1), int(int*)>);
+static_assert(same<int(int*, int), decltype(f2)>);
+static_assert(same<decltype(f3), int(K (*)[3])>);
+static_assert(same<decltype(&f4), int (*)(const int*, int)>);
+static_assert(same<decltype(f5), int(const K*)>);
+static_assert(same<decltype(f6), int(int (*)(int), int (*)(int))>);
+static_assert(same<decltype(f7), int(int*, const int*)>);
+// What is not the same stays so.
+static_assert(!same<decltype(f1), int(const int*)>);
+static_assert(!same<decltype(f3), int(K (*)[2])>);
+static_assert(!same<decltype(f4), int(int*, int)>);
+static_assert(!same<decltype(f5), int(K*)>);
+static_assert(!same<decltype(f6), int(int (*)(int), int (*)(long))>);
+static_assert(!same<decltype(f7), int(int*, int*)>);
+
+int (*p1)(int a);
+int (*p2)(int a[3], I b);
+int (*p3)(const int a, int g(int x));
+void take(int cb(int a[3]));
+static_assert(same<decltype(p1), int (*)(int)>);
+static_assert(same<decltype(p2), int (*)(int*, int)>);
+static_assert(same<decltype(p3), int (*)(int, int (*)(int))>);
+static_assert(same<decltype(take), void(int (*)(int*))>);
+static_assert(!same<decltype(p1), int (*)(long)>);
+static_assert(form<decltype(p1)> == 2);
+static_assert(form<decltype(p2)> == 3);
+static_assert(form<decltype(take)> == 11);
+
+struct S {
+    int m(const I a, I b[2]) { return a + b[0]; }
+    static int s(I a[], int cb(int n)) { return cb(a[1]); }
+};
+static_assert(same<decltype(&S::m), int (S::*)(int, int*)>);
+static_assert(same<decltype(&S::s), int (*)(int*, int (*)(int))>);
+
+template <class T> int called(T cb) { return form<T> == 2 && same<T, int (*)(int)> ? cb(20) : 0; }
+int twice(const I n) { return 2 * n; }
+
+int main() {
+    int (*local)(int count) = twice;
+    if (!same<decltype(local), int (*)(int)>) return 50;
+    if (form<decltype(local)> != 2) return 51;
+    if (called(local) != 40) return 52;
+    if (called(twice) != 40) return 53;
+    int a[2] = {3, 21};
+    if (S{}.m(1, a) != 4) return 54;
+    if (S::s(a, local) != 42) return 55;
+    return 42;
+}

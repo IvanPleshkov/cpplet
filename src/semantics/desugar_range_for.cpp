@@ -3,6 +3,7 @@
 
 #include "parser/ast.h"
 #include "parser/literal_value.h"
+#include "parser/rule_helpers.h"
 #include "semantics/aggregate.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/builtin_kinds.h"
@@ -746,10 +747,10 @@ void array_walk(SymbolTable& st, Node& n, const Scope* scope) {
 // #2599 — the bound an array of unknown bound takes from its
 // initializer ([dcl.array]/3, [dcl.init.string]/1), written into the
 // declaration's own ArrayType. Null when the bound is not provable here:
-// no initializer, a non-braced non-string one (`int a[](1, 2)`), an
-// empty list, a list with a pack expansion (a template pattern's — each
-// instance's expanded list answers for itself), or a list brace elision
-// may regroup (`clauses_may_elide`).
+// no initializer, a non-braced non-string one, an empty list, a list with
+// a pack expansion (a template pattern's — each instance's expanded list
+// answers for itself), or a list brace elision may regroup
+// (`clauses_may_elide`).
 NodePtr initializer_bound(const Node& elem, const Node& init, SymbolTable& st,
                           const Scope* scope) {
     // `char a[] = "abc"` and its braced spelling `{"abc"}`
@@ -777,6 +778,8 @@ NodePtr initializer_bound(const Node& elem, const Node& init, SymbolTable& st,
     for (const auto& c : init.children) {
         if (!c || c->kind == NodeKind::PackExpansion) return nullptr;
     }
+    // `T a[](x, y);`: each expression makes one element ([dcl.init.general]/16.5).
+    if (init.call_arguments) return make_int_lit(static_cast<std::int64_t>(init.children.size()), init);
     // `decltype(a) v[] = {a, 3};`: whether braces are elided is the question of the type of `a`.
     const Node* spelled = ast_helpers::peel_cv(&elem);
     if (const Node* u = peel_type_alias_chain(spelled, st, scope, nullptr)) spelled = ast_helpers::peel_cv(u);
@@ -837,6 +840,16 @@ Node* write_out_unbounded_alias(SymbolTable& st, NodePtr& type, const Scope* sco
     return array;
 }
 
+// `A a(1, 2);` with `using A = int[3];`: the parentheses hold the elements of
+// an array, which the parser sees only where the brackets are written.
+void read_parenthesized_elements(SymbolTable& st, const Node& type, NodePtr& init, const Scope* scope) {
+    if (!rules::is_parenthesized_initializer(init.get()) || type.kind == NodeKind::BuiltinType) return;
+    const Node* of = ast_helpers::peel_cv(&type);
+    if (const Node* const meant = peel_type_alias_chain(of, st, scope, st.instance_registry()))
+        of = ast_helpers::peel_cv(meant);
+    if (of && of->kind == NodeKind::ArrayType) init = rules::list_from_parentheses(std::move(init));
+}
+
 // `member` marks a NON-STATIC data member: its type must be complete
 // ([class.mem]/2 — `int m[] = {1, 2};` in a class is ill-formed), so it
 // is never completed. `ancestors` is the path from the root (the root
@@ -857,6 +870,7 @@ void bounds_walk(SymbolTable& st, Node& n, bool member,
                 scope = st.scope_for(*it);
             }
         }
+        if (variable) read_parenthesized_elements(st, *n.children[0], n.children[2], scope);
         const Node& init = *n.children[variable ? 2 : 1];
         Node* const array = init.kind == NodeKind::InitList || init.kind == NodeKind::StringLit
             ? write_out_unbounded_alias(st, n.children[0], scope) : nullptr;
@@ -870,6 +884,11 @@ void bounds_walk(SymbolTable& st, Node& n, bool member,
     // `new int[]{7, 8, 9}`, whose list may be a block of tokens still.
     const std::size_t type_at = n.is_pack ? 1 : 0;   // behind the arguments of a placement
     Node* const made = n.kind == NodeKind::NewExpr && n.children.size() > type_at ? n.children[type_at].get() : nullptr;
+    if (made && made->kind != NodeKind::ArrayType && n.children.size() > type_at + 1 && n.children[type_at + 1]) {
+        const Scope* scope = nullptr;
+        for (std::size_t i = ancestors ? ancestors->size() : 0; !scope && i-- > 0;) scope = st.scope_for((*ancestors)[i]);
+        read_parenthesized_elements(st, *made, n.children[type_at + 1], scope);
+    }
     const Node* const from = made ? ast_helpers::child_at(n, type_at + 1) : nullptr;
     if (from && made->kind == NodeKind::ArrayType && made->children.size() == 1
         && (from->kind == NodeKind::InitList || from->kind == NodeKind::Block)) {

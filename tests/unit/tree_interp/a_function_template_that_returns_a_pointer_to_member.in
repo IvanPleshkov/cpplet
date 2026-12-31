@@ -1,0 +1,41 @@
+// `template <class T> int P::* mem(T);` declares a function (#3496). It was
+// read as a variable `mem` with the initializer `T`.
+struct P { int x, y; int f(int n) { return n + 1; } };
+struct K { };
+template <class T> int P::* first(T) { return &P::x; }
+template <class T> int P::* second(T, int) { return &P::y; }
+template <class T> int P::* named(T t) { return t ? &P::x : &P::y; }
+template <class T> int P::* pointer(T*) { return &P::y; }
+template <class T> int P::* of_a_class(K, T) { return &P::x; }
+template <class T> int T::* member_of(T) { return &T::y; }
+template <class T> const int P::* constant(T) { return &P::y; }
+template <class T> inline int P::* inlined(T) { return &P::y; }
+template <class T> int P::* undefined(T);
+template <class T> int (P::* method(T))(int) { return &P::f; }
+int P::* ordinary(K) { return &P::x; }
+int P::* without();
+int P::* without() { return &P::y; }
+struct M {
+    template <class T> int P::* of(T) { return &P::y; }
+    static int P::* fixed(K) { return &P::x; }
+};
+// These are variables.
+int P::* direct(&P::y);
+int P::* null(nullptr);
+template <class T> concept Called = requires(T t) { undefined(t); };
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+
+int main() {
+    P p{3, 5};
+    if (p.*first(1) != 3 || p.*second('a', 1) != 5) return 50;
+    if (p.*named(true) != 3 || p.*named(0) != 5) return 51;
+    if (p.*pointer(&p) != 5 || p.*of_a_class(K(), 1) != 3) return 52;
+    if (p.*member_of(p) != 5 || p.*constant(1) != 5 || p.*inlined(1) != 5) return 53;
+    if (!Called<int> || !same<decltype(undefined(1)), int P::*>) return 54;
+    if ((p.*method(1))(6) != 7) return 55;
+    if (p.*ordinary(K()) != 3 || p.*without() != 5) return 56;
+    if (p.*M().of(1) != 5 || p.*M::fixed(K()) != 3) return 57;
+    if (p.*direct != 5 || null != nullptr) return 58;
+    return 42;
+}

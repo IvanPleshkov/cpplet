@@ -1372,6 +1372,8 @@ struct NodePayload {
     bool paren_decl_ambiguous = false;
     // Parser-only marker on a `ParenGroup`: what stands before the callee proves that these are the
     // arguments of a call (`return f(a * b, c * d);`), no parameters.
+    // On an `InitList`: the elements of an array that stood in parentheses, `int a[3](1, 2);`
+    // (`list_from_parentheses`): each is copy-initialized, may narrow and elides no braces.
     bool call_arguments = false;
     // S12 marker: set on `FuncDecl` / `FuncDef` when the source spelled
     // a trailing `= default` (or for ctors/dtors, the `= default` after

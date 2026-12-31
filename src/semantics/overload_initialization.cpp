@@ -1788,6 +1788,7 @@ bool list_exceeds_elements(const Node& list, const Node& body, SymbolTable& st, 
 
 // The constructor of a class that arguments of these types select ([over.match.ctor]), the implicit
 // copy and move constructors among the candidates. `Unknown`: the ranker does not model them all.
+constexpr const char* kNarrowsInBraces = "narrowing conversion in a braced argument";
 constexpr const char* kDeletedElementCopy = "the constructor that copies a braced argument is deleted";
 
 // [dcl.init.string]: an array of characters from a literal of their kind, which is not longer. A literal without a prefix
@@ -1878,7 +1879,7 @@ ListConversion list_conversion(const Node& list, const Node& target,
                     result.rank = rank;
                     if (list_element_narrows(*list.children[0], *source, *t, st,
                             scope, target_scope, registry))
-                        result.error = "narrowing conversion in a braced argument";
+                        result.error = kNarrowsInBraces;
                     return result;
                 }
                 // [dcl.init.list]/3.9 — an element of a reference-related type
@@ -2027,7 +2028,7 @@ ListConversion list_conversion(const Node& list, const Node& target,
             return copy_class_conversion(arg, *p, st, scope, ps, registry);
         if (result.rank != kRankIncompat
             && list_element_narrows(arg, *a, *p, st, scope, ps, registry))
-            result.error = "narrowing conversion in a braced argument";
+            result.error = kNarrowsInBraces;
         const Declaration* const from = class_of(*a, scope);
         const Declaration* const made = class_of(*p, ps);
         const bool reference = declared && declared->kind == NodeKind::ReferenceType;
@@ -2064,7 +2065,7 @@ ListConversion list_conversion(const Node& list, const Node& target,
                 return ListConversion{};
             else if (gives && !probe_ref_shape(*p).is_ref   // clang++ binds a reference to the number made
                      && list_element_narrows(arg, *gives, *p, st, scope, ps, registry, /*never_constant=*/true))
-                result.error = "narrowing conversion in a braced argument";
+                result.error = kNarrowsInBraces;
         }
         return result;
     };
@@ -2208,6 +2209,47 @@ ListConversion list_conversion(const Node& list, const Node& target,
         return result;
     };
     parts_of = [&](const Declaration& of, std::size_t& pos) { return parts(parts, of, pos); };
+    // `char s[4]{"abc"}`, `char s[]("abc")`: the literal gives all characters, and it must fit ([dcl.init.string]/2).
+    if (t->kind == NodeKind::ArrayType && list.children.size() == 1) {
+        const Node* const only = literal_or_self(list.children[0].get());
+        const Node* const of = only && only->kind == NodeKind::StringLit && !t->children.empty() && t->children[0]
+            ? list_type_core(t->children[0].get(), st, target_scope, registry) : nullptr;
+        const auto unit = of ? semantics::int_kind_of(*of) : std::nullopt;
+        using target::IntKind;
+        if (unit == IntKind::Char || unit == IntKind::SChar || unit == IntKind::UChar || unit == IntKind::WChar
+            || unit == IntKind::Char8 || unit == IntKind::Char16 || unit == IntKind::Char32)
+            if (const ListConversion whole = string_initializes(*only, *t, st, target_scope, registry); whole.known) return whole;
+    }
+    // `T a[3](x, y);`: each element is copy-initialized from one expression, which may narrow and never stands for the
+    // parts of an element, and the rest is value-initialized ([dcl.init.general]/16.5).
+    if (t->kind == NodeKind::ArrayType && list.call_arguments) {
+        if (t->children.empty() || !t->children[0]) return unknown;
+        std::optional<std::int64_t> extent;
+        if (t->children.size() > 1 && t->children[1]) {
+            extent = semantics::nttp_value(*t->children[1], st.target_info());
+            if (!extent || *extent < 0) return unknown;
+        }
+        const Node* const elem = list_type_core(t->children[0].get(), st, target_scope, registry);
+        ListConversion result;
+        result.rank = kRankExact;
+        for (const NodePtr& c : list.children) {
+            const Node* const arg = literal_or_self(c.get());
+            if (!elem || !arg || arg->kind == NodeKind::PackExpansion) return unknown;
+            if (arg->kind == NodeKind::StringLit && elem->kind != NodeKind::ArrayType
+                && elem->kind != NodeKind::PointerType) return unknown;   // `char s[]("abc")`
+            if (elem->kind == NodeKind::ArrayType && arg->kind != NodeKind::InitList && arg->kind != NodeKind::StringLit)
+                return ListConversion{};
+            const ListConversion next = element(*arg, *t->children[0], target_scope);
+            if (!next.known || next.rank == kRankIncompat) return next;
+            if (next.error && (next.error != kNarrowsInBraces || arg->kind == NodeKind::InitList)) return next;
+            result.rank = std::max(result.rank, next.rank);
+        }
+        if (extent && list.children.size() > static_cast<std::size_t>(*extent)) {
+            result.rank = kRankIncompat;
+            result.error = "too many initializers for array";
+        }
+        return result;
+    }
     if (t->kind == NodeKind::ArrayType) {
         std::size_t consumed = 0;
         ListConversion result = consume(consume, *t, target_scope, list, consumed);
@@ -3405,8 +3447,14 @@ const char* braced_argument_initialization_error(
 const char* array_initialization_error(const Node& argument, const Node& target,
     SymbolTable& st, const Scope* scope) {
     const Node* core = list_type_core(&target, st, scope, st.instance_registry());
-    if (!core || core->kind != NodeKind::ArrayType || argument.kind != NodeKind::InitList)
-        return nullptr;
+    if (!core || core->kind != NodeKind::ArrayType) return nullptr;
+    if (const Node* const text = ast_helpers::peel_parens(&argument); text && text->kind == NodeKind::StringLit) {
+        if (ast_helpers::peel_cv(&target)->kind == NodeKind::ReferenceType) return nullptr;   // bound, not initialized
+        const ListConversion whole = string_initializes(*text, *core, st, scope, st.instance_registry());
+        return whole.known && whole.rank == kRankIncompat
+            ? "the string literal is too long for the array, or its characters are of another type" : nullptr;
+    }
+    if (argument.kind != NodeKind::InitList) return nullptr;
     const ListConversion seq = list_conversion(argument, target, st, scope, scope, st.instance_registry());
     if (!seq.known) return nullptr;
     // The copies of an array's elements are judged one by one, each at its own place.

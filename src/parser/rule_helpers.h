@@ -1736,6 +1736,31 @@ inline NodePtr fresh(NodeKind k, const Node& start, const Node& end) {
     return n;
 }
 
+// The initializer of an array in parentheses, `int a[3](1, 2);` and
+// `new int[3](1, 2)` ([dcl.init.general]/16.5), as the expression rules leave
+// it: `ParenExpr` around one element (`ParenGroup` around a braced one),
+// `ParenGroup{ArgList}` around more.
+inline bool is_parenthesized_initializer(const Node* n) {
+    return n && n->children.size() == 1 && n->children[0]
+        && (n->kind == NodeKind::ParenExpr
+            || (n->kind == NodeKind::ParenGroup && (n->children[0]->kind == NodeKind::ArgList
+                                                    || n->children[0]->kind == NodeKind::InitList)));
+}
+
+// The same as a list. An element of it initializes one element of the array,
+// may narrow and has no braces to leave out: `call_arguments` on an `InitList`
+// says so.
+inline NodePtr list_from_parentheses(NodePtr from) {
+    NodePtr list = fresh(NodeKind::InitList, *from, *from);
+    list->call_arguments = true;
+    if (from->children[0]->kind == NodeKind::ArgList) {
+        list->children = std::move(from->children[0]->children);
+    } else {
+        list->children = std::move(from->children);
+    }
+    return list;
+}
+
 inline NodePtr take_substatement(NodePtr body) {
     // [stmt.pre]: an unbraced declaration has its own block scope and
     // lifetime, just as if it were enclosed in braces (#2248).
@@ -2518,9 +2543,7 @@ inline NodePtr make_vexing_param_list(const Node& binop) {
         ? NodeKind::PointerType
         : NodeKind::ReferenceType;
     auto wrap = fresh(wrap_kind, lhs, lhs);
-    wrap->punct_id = (binop.punct_id == PunctuatorId::LogicalAnd)
-        ? PunctuatorId::LogicalAnd
-        : PunctuatorId::Amp;
+    if (wrap_kind == NodeKind::ReferenceType) wrap->punct_id = binop.punct_id;   // `&` or `&&`; a pointer has none
     wrap->children.push_back(deep_copy(lhs));
 
     auto pd = fresh(NodeKind::ParamDecl, lhs, rhs);
@@ -2631,6 +2654,7 @@ inline bool is_function_param_call(const Node* call) {
         || call->children[1]->kind != NodeKind::ArgList
         || call->children[1]->children.size() != 1) return false;
     const Node* t = call->children[1]->children[0].get();
+    while (t && t->kind == NodeKind::SubscriptExpr && t->children.size() == 2) t = t->children[0].get();   // `int(T[3])`
     return t && (t->kind == NodeKind::NameRef
                  || t->kind == NodeKind::QualifiedName
                  || t->kind == NodeKind::TemplateId);
@@ -2645,10 +2669,11 @@ inline bool is_function_param_paren_expr(const Node* pe) {
 // `int(x)` with `x` not a type is a parenthesised parameter NAME
 // ([dcl.ambig.res]/3); only lookup knows, so `parser_rescue`
 // (`rescue_parenthesized_param_name`) turns that one back.
+inline NodePtr take_type_id(NodePtr e);
 inline NodePtr make_function_param_decl(const Node& result, const Node& of) {
     auto own = fresh(NodeKind::ParamList, of, of);
     auto one = fresh(NodeKind::ParamDecl, of, of);
-    one->children.push_back(deep_copy(of));
+    one->children.push_back(take_type_id(deep_copy(of)));
     own->children.push_back(std::move(one));
     auto fn = fresh(NodeKind::FunctionType, result, of);
     fn->children.push_back(deep_copy(result));
@@ -2752,6 +2777,60 @@ inline NodePtr take_type_id(NodePtr e) {
     }
     fn->children.push_back(std::move(pl));
     return fn;
+}
+
+// `K[3]`, `n::K[2][3]`, `V<int>[3] = nullptr`: an unnamed parameter, an array of a named type,
+// reads as a subscript. The caller has to prove from the place that it is one, otherwise
+// the scope builder asks lookup about the name (`reread_cast_as_function_parameter`).
+inline bool reads_as_unnamed_array(const Node* e) {
+    if (e && e->kind == NodeKind::BinaryOp && e->punct_id == PunctuatorId::Assign && e->children.size() == 2)
+        e = e->children[0].get();
+    if (!e || e->kind != NodeKind::SubscriptExpr || !reads_as_type_id(e)) return false;
+    while (e->kind == NodeKind::SubscriptExpr) e = e->children[0].get();
+    return e->kind == NodeKind::NameRef || e->kind == NodeKind::QualifiedName || e->kind == NodeKind::TemplateId;
+}
+
+inline bool is_unnamed_array_paren_expr(const Node* pe) {
+    return pe && pe->kind == NodeKind::ParenExpr && pe->children.size() == 1
+        && reads_as_unnamed_array(pe->children[0].get());
+}
+
+// Is the `k`-th child an array of a named type and a whole entry of the list?
+inline bool is_array_slot(const Node& group, std::size_t k) {
+    const Node* const before = k == 0 ? nullptr : peek(group, k, -1);
+    const Node* const after = peek(group, k, 1);
+    return reads_as_unnamed_array(group.children[k].get()) && (!before || is_punct(before, PunctuatorId::Comma))
+        && (!after || is_punct(after, PunctuatorId::Comma));
+}
+
+// `int (K, int)`, a whole entry of the list, too? `int (x)` may be a parameter `x`: `make_function_param_decl`.
+inline bool is_function_type_slot(const Node& group, std::size_t k) {
+    const Node* const before = k == 0 ? nullptr : peek(group, k, -1);
+    const Node* const after = peek(group, k, 1);
+    const Node* const call = group.children[k].get();
+    return call && call->kind == NodeKind::CallExpr && reads_as_type_id(call) && (!before || is_punct(before, PunctuatorId::Comma))
+        && (!after || is_punct(after, PunctuatorId::Comma));
+}
+
+inline NodePtr take_unnamed_array_param(NodePtr e) {
+    auto pd = fresh(NodeKind::ParamDecl, *e, *e);
+    NodePtr init;
+    if (e->kind == NodeKind::BinaryOp) {
+        init = std::move(e->children[1]);
+        NodePtr type = std::move(e->children[0]);
+        e = std::move(type);
+    }
+    pd->children.push_back(take_type_id(std::move(e)));
+    if (init) {
+        // The place of the name stays, as `param-list` keeps it.
+        auto stub = std::make_unique<Node>();
+        stub->kind = NodeKind::NameRef;
+        stub->start_loc = pd->start_loc;
+        stub->end_loc = pd->end_loc;
+        pd->children.push_back(std::move(stub));
+        pd->children.push_back(std::move(init));
+    }
+    return pd;
 }
 
 // `int`, `const char*`: the `...` behind such a parameter is a C ellipsis ([dcl.fct]/4).
@@ -3336,7 +3415,7 @@ inline void rebuild_declarator(const Node& base, NodePtr decl,
                                    ? NodeKind::PointerType
                                    : NodeKind::ReferenceType;
             auto wrap = fresh(k, *type, *layer);
-            wrap->punct_id = layer->punct_id;
+            if (k == NodeKind::ReferenceType) wrap->punct_id = layer->punct_id;
             wrap->children.push_back(std::move(type));
             type = std::move(wrap);
         } else {

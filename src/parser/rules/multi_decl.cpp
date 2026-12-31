@@ -462,6 +462,9 @@ public:
         vd->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
         if (init_idx != SIZE_MAX) {
             NodePtr init = std::move(p.children[init_idx]);
+            // `int a[2](1, 2), b;`: an array from a list in parentheses.
+            if (!copy_init && vd->children[0]->kind == NodeKind::ArrayType && is_parenthesized_initializer(init.get()))
+                init = list_from_parentheses(std::move(init));
             if (copy_init) init = take_copy_initializer(*vd->children[0], std::move(init));
             vd->children.push_back(std::move(init));
         }
