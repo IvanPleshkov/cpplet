@@ -1,8 +1,6 @@
 #pragma once
 
-// C-compatibility header. Per [depr.c.headers], <inttypes.h> imports the
-// declarations of <cinttypes> into the global namespace. Macros from
-// <cinttypes> are already global.
+// C-compatibility header ([support.c.headers]): the names of <cinttypes> in the global namespace, and no other name of
+// `std`. std/cinttypes and std/cstdint put them there themselves.
 
 #include "cinttypes"
-using namespace std;

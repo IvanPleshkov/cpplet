@@ -1,0 +1,68 @@
+// What the headers of C declare can be used without `std::`: types, functions, the forms with `f` and `l`, and the
+// overloads of <math.h> ([support.c.headers], #1761).
+#include <ctype.h>
+#include <fenv.h>
+#include <inttypes.h>
+#include <locale.h>
+#include <math.h>
+#include <setjmp.h>
+#include <signal.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <uchar.h>
+#include <wchar.h>
+#include <wctype.h>
+
+template<class T, class U>
+constexpr bool same = false;
+template<class T>
+constexpr bool same<T, T> = true;
+
+static_assert(same<decltype(sqrt(2.0f)), float>);
+static_assert(same<decltype(sqrt(2.0)), double>);
+static_assert(same<decltype(sqrt(2.0L)), long double>);
+static_assert(same<decltype(sqrt(2)), double>);
+static_assert(same<decltype(abs(-2.5f)), float>);
+static_assert(same<decltype(abs(-2L)), long>);
+static_assert(same<decltype(atan2f(1, 2)), float>);
+static_assert(same<decltype(fmal(1, 2, 3)), long double>);
+static_assert(same<decltype(lroundf(1.5f)), long>);
+static_assert(same<decltype(llroundl(1.5L)), long long>);
+static_assert(same<decltype(div(7L, 2L)), ldiv_t>);
+static_assert(sizeof(int_least64_t) == 8 && sizeof(uint_fast8_t) == 1);
+static_assert(sizeof(intptr_t) == sizeof(void*) && sizeof(ptrdiff_t) == sizeof(size_t));
+static_assert(alignof(max_align_t) >= alignof(double));
+static_assert(same<decltype(fegetround()), int> && same<decltype(signal(SIGTERM, SIG_DFL)), void (*)(int)>);
+static_assert(sizeof(fenv_t) != 0 && sizeof(jmp_buf) != 0);
+
+int main() {
+    if (roundf(2.5f) != 3 || truncl(-2.5L) != -2 || fmodf(7.5f, 2) != 1.5f || hypotl(3, 4) != 5) return 50;
+    if (acosf(1.0f) != 0 || cbrtl(8.0L) != 2 || log2f(8.0f) != 3 || log10l(1.0L) != 0 || exp2f(3.0f) != 8) return 51;
+    int e = 0;
+    if (frexpf(8.0f, &e) != 0.5f || e != 4 || ldexpl(0.5L, 4) != 8 || scalbnf(1.0f, 3) != 8 || ilogbf(8.0f) != 3) return 52;
+    float whole = 0;
+    if (modff(3.25f, &whole) != 0.25f || whole != 3) return 53;
+    int quotient = 0;
+    if (remquol(7.0L, 2.0L, &quotient) != -1 || (quotient & 7) != 4) return 54;
+    if (copysignf(2.0f, -1.0f) != -2 || fmaxl(1, 2) != 2 || fminf(1, 2) != 1 || fdimf(5, 3) != 2) return 55;
+    if (!isnan(nanf("")) || !isfinite(1.0f) || !signbit(-1.0) || !isgreater(2.0, 1.0)) return 56;
+    if (nextafterf(1.0f, 2.0f) <= 1.0f || erff(0.0f) != 0 || tgammaf(5.0f) != 24 || lgammal(1.0L) != 0) return 57;
+
+    if (imaxabs(-5) != 5 || strtoimax("77", nullptr, 8) != 63) return 61;
+    if (setlocale(LC_ALL, "C") == nullptr || *localeconv()->decimal_point != '.') return 62;
+    sig_atomic_t flag = 1;
+    if (flag != 1) return 64;
+    if (!isdigit('7') || toupper('a') != 'A' || !iswalpha(L'x') || towupper(L'x') != L'X') return 65;
+    if (strlen("four") != 4 || memcmp("ab", "ac", 2) >= 0 || wcslen(L"four") != 4 || wcscmp(L"a", L"b") >= 0) return 66;
+    mbstate_t state{};
+    char32_t c = 0;
+    if (mbrtoc32(&c, "A", 1, &state) != 1 || c != U'A') return 67;
+    tm t{};
+    t.tm_year = 70, t.tm_mday = 2, t.tm_isdst = 0;
+    time_t when = mktime(&t);
+    if (when < 0 || difftime(when, when) != 0) return 68;
+    return 42;
+}

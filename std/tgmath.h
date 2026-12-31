@@ -1,8 +1,7 @@
 #pragma once
 
-// C-compatibility header. Per [depr.c.headers], <tgmath.h> imports the
-// declarations of <ctgmath> into the global namespace. Macros from
-// <ctgmath> are already global.
+// [tgmath.h.syn]: behaves as if it included <cmath> and <complex>. The functions of C are in the global namespace through
+// std/cmath, their overloads as well, as for a program that calls `sqrt(2.0f)`.
 
 #include "ctgmath"
-using namespace std;
+#include "math.h"

@@ -491,6 +491,22 @@ using atomic_int32_t       = atomic<int32_t>;
 using atomic_uint32_t      = atomic<uint32_t>;
 using atomic_int64_t       = atomic<int64_t>;
 using atomic_uint64_t      = atomic<uint64_t>;
+using atomic_int_least8_t  = atomic<int_least8_t>;
+using atomic_uint_least8_t = atomic<uint_least8_t>;
+using atomic_int_least16_t = atomic<int_least16_t>;
+using atomic_uint_least16_t = atomic<uint_least16_t>;
+using atomic_int_least32_t = atomic<int_least32_t>;
+using atomic_uint_least32_t = atomic<uint_least32_t>;
+using atomic_int_least64_t = atomic<int_least64_t>;
+using atomic_uint_least64_t = atomic<uint_least64_t>;
+using atomic_int_fast8_t   = atomic<int_fast8_t>;
+using atomic_uint_fast8_t  = atomic<uint_fast8_t>;
+using atomic_int_fast16_t  = atomic<int_fast16_t>;
+using atomic_uint_fast16_t = atomic<uint_fast16_t>;
+using atomic_int_fast32_t  = atomic<int_fast32_t>;
+using atomic_uint_fast32_t = atomic<uint_fast32_t>;
+using atomic_int_fast64_t  = atomic<int_fast64_t>;
+using atomic_uint_fast64_t = atomic<uint_fast64_t>;
 using atomic_size_t        = atomic<size_t>;
 using atomic_ptrdiff_t     = atomic<ptrdiff_t>;
 using atomic_intmax_t      = atomic<intmax_t>;
@@ -501,23 +517,25 @@ using atomic_signed_lock_free = atomic<int>;
 using atomic_unsigned_lock_free = atomic<unsigned int>;
 
 
-template<class T> void atomic_store(atomic<T>* obj, T desired) noexcept { obj->store(desired); }
-template<class T> void atomic_store_explicit(atomic<T>* obj, T desired, memory_order order) noexcept { obj->store(desired, order); }
+template<class T> bool atomic_is_lock_free(const atomic<T>* obj) noexcept { return obj->is_lock_free(); }
+template<class T> void atomic_store(atomic<T>* obj, typename atomic<T>::value_type desired) noexcept { obj->store(desired); }
+template<class T> void atomic_store_explicit(atomic<T>* obj, typename atomic<T>::value_type desired, memory_order order) noexcept { obj->store(desired, order); }
 template<class T> T atomic_load(const atomic<T>* obj) noexcept { return obj->load(); }
 template<class T> T atomic_load_explicit(const atomic<T>* obj, memory_order order) noexcept { return obj->load(order); }
-template<class T> T atomic_exchange(atomic<T>* obj, T desired) noexcept { return obj->exchange(desired); }
-template<class T> bool atomic_compare_exchange_weak(atomic<T>* obj, T* expected, T desired) noexcept { return obj->compare_exchange_weak(*expected, desired); }
-template<class T> bool atomic_compare_exchange_strong(atomic<T>* obj, T* expected, T desired) noexcept { return obj->compare_exchange_strong(*expected, desired); }
-template<class T> T atomic_fetch_add(atomic<T>* obj, T arg) noexcept { return obj->fetch_add(arg); }
-template<class T> T atomic_fetch_sub(atomic<T>* obj, T arg) noexcept { return obj->fetch_sub(arg); }
-template<class T> T atomic_fetch_and(atomic<T>* obj, T arg) noexcept { return obj->fetch_and(arg); }
-template<class T> T atomic_fetch_or(atomic<T>* obj, T arg) noexcept { return obj->fetch_or(arg); }
-template<class T> T atomic_fetch_xor(atomic<T>* obj, T arg) noexcept { return obj->fetch_xor(arg); }
+template<class T> T atomic_exchange(atomic<T>* obj, typename atomic<T>::value_type desired) noexcept { return obj->exchange(desired); }
+template<class T> T atomic_exchange_explicit(atomic<T>* obj, typename atomic<T>::value_type desired, memory_order order) noexcept { return obj->exchange(desired, order); }
+template<class T> bool atomic_compare_exchange_weak(atomic<T>* obj, typename atomic<T>::value_type* expected, typename atomic<T>::value_type desired) noexcept { return obj->compare_exchange_weak(*expected, desired); }
+template<class T> bool atomic_compare_exchange_strong(atomic<T>* obj, typename atomic<T>::value_type* expected, typename atomic<T>::value_type desired) noexcept { return obj->compare_exchange_strong(*expected, desired); }
+template<class T> T atomic_fetch_add(atomic<T>* obj, typename atomic<T>::difference_type arg) noexcept { return obj->fetch_add(arg); }
+template<class T> T atomic_fetch_sub(atomic<T>* obj, typename atomic<T>::difference_type arg) noexcept { return obj->fetch_sub(arg); }
+template<class T> T atomic_fetch_and(atomic<T>* obj, typename atomic<T>::value_type arg) noexcept { return obj->fetch_and(arg); }
+template<class T> T atomic_fetch_or(atomic<T>* obj, typename atomic<T>::value_type arg) noexcept { return obj->fetch_or(arg); }
+template<class T> T atomic_fetch_xor(atomic<T>* obj, typename atomic<T>::value_type arg) noexcept { return obj->fetch_xor(arg); }
 #ifdef CPPLET26
-template<class T> T atomic_fetch_max(atomic<T>* obj, T arg) noexcept { return obj->fetch_max(arg); }
-template<class T> T atomic_fetch_min(atomic<T>* obj, T arg) noexcept { return obj->fetch_min(arg); }
-template<class T> T atomic_fetch_max_explicit(atomic<T>* obj, T arg, memory_order o) noexcept { return obj->fetch_max(arg, o); }
-template<class T> T atomic_fetch_min_explicit(atomic<T>* obj, T arg, memory_order o) noexcept { return obj->fetch_min(arg, o); }
+template<class T> T atomic_fetch_max(atomic<T>* obj, typename atomic<T>::value_type arg) noexcept { return obj->fetch_max(arg); }
+template<class T> T atomic_fetch_min(atomic<T>* obj, typename atomic<T>::value_type arg) noexcept { return obj->fetch_min(arg); }
+template<class T> T atomic_fetch_max_explicit(atomic<T>* obj, typename atomic<T>::value_type arg, memory_order o) noexcept { return obj->fetch_max(arg, o); }
+template<class T> T atomic_fetch_min_explicit(atomic<T>* obj, typename atomic<T>::value_type arg, memory_order o) noexcept { return obj->fetch_min(arg, o); }
 #endif
 
 inline bool atomic_flag_test(const atomic_flag* obj) noexcept { return obj->test(); }
@@ -531,22 +549,22 @@ inline void atomic_flag_wait_explicit(const atomic_flag* obj, bool old, memory_o
 inline void atomic_flag_notify_one(atomic_flag* obj) noexcept { obj->notify_one(); }
 inline void atomic_flag_notify_all(atomic_flag* obj) noexcept { obj->notify_all(); }
 
-template<class T> void atomic_init(atomic<T>* obj, T desired) noexcept { obj->store(desired); }
+template<class T> void atomic_init(atomic<T>* obj, typename atomic<T>::value_type desired) noexcept { obj->store(desired); }
 
 // https://en.cppreference.com/w/cpp/atomic/atomic_compare_exchange_strong
-template<class T> bool atomic_compare_exchange_weak_explicit(atomic<T>* obj, T* expected, T desired, memory_order s, memory_order f) noexcept {
+template<class T> bool atomic_compare_exchange_weak_explicit(atomic<T>* obj, typename atomic<T>::value_type* expected, typename atomic<T>::value_type desired, memory_order s, memory_order f) noexcept {
     return obj->compare_exchange_weak(*expected, desired, s, f);
 }
-template<class T> bool atomic_compare_exchange_strong_explicit(atomic<T>* obj, T* expected, T desired, memory_order s, memory_order f) noexcept {
+template<class T> bool atomic_compare_exchange_strong_explicit(atomic<T>* obj, typename atomic<T>::value_type* expected, typename atomic<T>::value_type desired, memory_order s, memory_order f) noexcept {
     return obj->compare_exchange_strong(*expected, desired, s, f);
 }
-template<class T> T atomic_fetch_add_explicit(atomic<T>* obj, T arg, memory_order o) noexcept { return obj->fetch_add(arg, o); }
-template<class T> T atomic_fetch_sub_explicit(atomic<T>* obj, T arg, memory_order o) noexcept { return obj->fetch_sub(arg, o); }
-template<class T> T atomic_fetch_and_explicit(atomic<T>* obj, T arg, memory_order o) noexcept { return obj->fetch_and(arg, o); }
-template<class T> T atomic_fetch_or_explicit(atomic<T>* obj, T arg, memory_order o) noexcept { return obj->fetch_or(arg, o); }
-template<class T> T atomic_fetch_xor_explicit(atomic<T>* obj, T arg, memory_order o) noexcept { return obj->fetch_xor(arg, o); }
-template<class T> void atomic_wait(const atomic<T>* obj, T old) noexcept { obj->wait(old); }
-template<class T> void atomic_wait_explicit(const atomic<T>* obj, T old, memory_order o) noexcept { obj->wait(old, o); }
+template<class T> T atomic_fetch_add_explicit(atomic<T>* obj, typename atomic<T>::difference_type arg, memory_order o) noexcept { return obj->fetch_add(arg, o); }
+template<class T> T atomic_fetch_sub_explicit(atomic<T>* obj, typename atomic<T>::difference_type arg, memory_order o) noexcept { return obj->fetch_sub(arg, o); }
+template<class T> T atomic_fetch_and_explicit(atomic<T>* obj, typename atomic<T>::value_type arg, memory_order o) noexcept { return obj->fetch_and(arg, o); }
+template<class T> T atomic_fetch_or_explicit(atomic<T>* obj, typename atomic<T>::value_type arg, memory_order o) noexcept { return obj->fetch_or(arg, o); }
+template<class T> T atomic_fetch_xor_explicit(atomic<T>* obj, typename atomic<T>::value_type arg, memory_order o) noexcept { return obj->fetch_xor(arg, o); }
+template<class T> void atomic_wait(const atomic<T>* obj, typename atomic<T>::value_type old) noexcept { obj->wait(old); }
+template<class T> void atomic_wait_explicit(const atomic<T>* obj, typename atomic<T>::value_type old, memory_order o) noexcept { obj->wait(old, o); }
 template<class T> void atomic_notify_one(atomic<T>* obj) noexcept { obj->notify_one(); }
 template<class T> void atomic_notify_all(atomic<T>* obj) noexcept { obj->notify_all(); }
 

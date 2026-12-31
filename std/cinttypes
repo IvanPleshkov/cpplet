@@ -336,3 +336,7 @@ uintmax_t wcstoumax(const wchar_t* nptr, wchar_t** endptr, int base) { throw 0; 
 #define SCNoPTR      __UINTPTR_FMTo__
 #define SCNuPTR      __UINTPTR_FMTu__
 #define SCNxPTR      __UINTPTR_FMTx__
+
+// The same names in the global namespace, as libstdc++ and libc++ do ([headers]/4 leaves it open).
+using std::imaxdiv_t; using std::imaxabs; using std::imaxdiv; using std::strtoimax; using std::strtoumax;
+using std::wcstoimax; using std::wcstoumax;

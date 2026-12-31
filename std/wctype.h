@@ -1,8 +1,6 @@
 #pragma once
 
-// C-compatibility header. Per [depr.c.headers], <wctype.h> imports the
-// declarations of <cwctype> into the global namespace. Macros from
-// <cwctype> are already global.
+// C-compatibility header ([support.c.headers]): the names of <cwctype> in the global namespace, and no other name of
+// `std`. std/cwctype puts them there itself.
 
 #include "cwctype"
-using namespace std;

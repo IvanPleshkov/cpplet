@@ -1,8 +1,6 @@
 #pragma once
 
-// C-compatibility header. Per [depr.c.headers], <stdint.h> imports the
-// declarations of <cstdint> into the global namespace. Macros from
-// <cstdint> are already global.
+// C-compatibility header ([support.c.headers]): the names of <cstdint> in the global namespace, and no other name of
+// `std`. std/cstdint puts them there itself.
 
 #include "cstdint"
-using namespace std;

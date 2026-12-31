@@ -1,8 +1,6 @@
 #pragma once
 
-// C-compatibility header. Per [depr.c.headers], <ctype.h> imports the
-// declarations of <cctype> into the global namespace. Macros from
-// <cctype> are already global.
+// C-compatibility header ([support.c.headers]): the names of <cctype> in the global namespace, and no other name of
+// `std`. std/cctype puts them there itself.
 
 #include "cctype"
-using namespace std;

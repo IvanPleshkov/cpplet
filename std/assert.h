@@ -1,8 +1,5 @@
 #pragma once
 
-// C-compatibility header. Per [depr.c.headers], <assert.h> imports the
-// declarations of <cassert> into the global namespace. Macros from
-// <cassert> are already global.
+// C-compatibility header ([support.c.headers]). <cassert> has macros only: nothing is declared here.
 
 #include "cassert"
-using namespace std;

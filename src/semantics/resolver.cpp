@@ -2595,19 +2595,12 @@ bool are_two_entities(const Declaration& a, const Declaration& b, SymbolTable& s
     const auto is_class = [&](const Declaration& d) { return d.kind == DeclKind::Type && of(d, NodeKind::ClassDecl, NodeKind::EnumDecl); };
     const auto is_type = [](const Declaration& d) { return d.kind == DeclKind::Type || d.kind == DeclKind::TypeAlias; };
     if (a.kind == DeclKind::Function && b.kind == DeclKind::Function) return false;
+    // (`lookup` prefers the name of the program.)
+    if (is_of_std(a.owning_scope) != is_of_std(b.owning_scope)) return false;
     if (a.kind == DeclKind::Namespace && b.kind == DeclKind::Namespace)
         return a.introduced_scope && b.introduced_scope && a.introduced_scope != b.introduced_scope;
     if (is_type(a) != is_type(b)) return !is_type(a) && !a.has_c_language_linkage && !b.has_c_language_linkage;
     if (!is_type(a)) return !a.has_c_language_linkage && !b.has_c_language_linkage;
-    // The headers of `std` declare more than those of another library: `#include <vector>` shows `std::plus` here, and a
-    // program with a `plus` of its own is valid there.
-    const auto of_std = [&](const Scope* s) {
-        while (s && s->parent && s->parent->kind != ScopeKind::Global) s = s->parent;
-        const auto* const named = st.root().find_direct("std");
-        return named && std::any_of(named->begin(), named->end(), [&](const Declaration* d) {
-            return d && d->kind == DeclKind::Namespace && d->introduced_scope == s; });
-    };
-    if (of_std(a.owning_scope) != of_std(b.owning_scope)) return false;
     if (is_class(a) && is_class(b)) return true;
     if (a.is_template || b.is_template) return a.is_template != b.is_template;
     const auto denoted = [&](const Declaration& d) {

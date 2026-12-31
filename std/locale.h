@@ -1,8 +1,6 @@
 #pragma once
 
-// C-compatibility header. Per [depr.c.headers], <locale.h> imports the
-// declarations of <clocale> into the global namespace. Macros from
-// <clocale> are already global.
+// C-compatibility header ([support.c.headers]): the names of <clocale> in the global namespace, and no other name of
+// `std`. std/clocale puts them there itself.
 
 #include "clocale"
-using namespace std;

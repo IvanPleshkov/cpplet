@@ -33,3 +33,6 @@ int raise(int signum) { throw 0; }
 #define SIGINT  2
 #define SIGSEGV 11
 #define SIGTERM 15
+
+// The same names in the global namespace, as libstdc++ and libc++ do ([headers]/4 leaves it open).
+using std::sig_atomic_t; using std::raise; using std::signal;

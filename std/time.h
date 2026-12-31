@@ -1,8 +1,6 @@
 #pragma once
 
-// C-compatibility header. Per [depr.c.headers], <time.h> imports the
-// declarations of <ctime> into the global namespace. Macros from
-// <ctime> are already global.
+// C-compatibility header ([support.c.headers]): the names of <ctime> in the global namespace, and no other name of
+// `std`. std/ctime puts them there itself.
 
 #include "ctime"
-using namespace std;

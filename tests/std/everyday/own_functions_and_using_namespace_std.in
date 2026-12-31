@@ -1,0 +1,23 @@
+// `using namespace std;` beside functions of the program that a header here declares, too: the program means its own.
+#include <vector>
+#include <algorithm>
+#include <cstddef>
+#include <cstring>
+using namespace std;
+int terminate() { return 1; }
+int distance(int a, int b) { return a - b; }
+void swap(int& a, int& b) { int t = a; a = b + 1; b = t; }
+extern "C" size_t strlen(const char*);
+int main() {
+    nullptr_t p = nullptr;
+    ::nullptr_t q = p;
+    if (q != nullptr || terminate() != 1 || distance(7, 3) != 4) return 50;
+    int a = 1, b = 2;
+    swap(a, b);
+    if (a != 3 || b != 1) return 51;
+    vector<int> v{3, 1};
+    std::swap(v[0], v[1]);
+    if (v[0] != 1 || v[1] != 3 || std::distance(v.begin(), v.end()) != 2) return 52;
+    if (strlen("abc") != 3 || max(1, 2) != 2) return 53;
+    return 42;
+}

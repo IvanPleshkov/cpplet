@@ -100,10 +100,11 @@ constexpr IntType to_integer(byte b) noexcept {
 // ::size_t;` when it closes); a
 // typedef-name introduced by an alias-declaration denotes the very same
 // type, so the two forms are indistinguishable to every consumer here.
-// `nullptr_t` and `byte` stay `std`-only, exactly as in C.
+// `byte` stays `std`-only.
 using size_t = std::size_t;
 using ptrdiff_t = std::ptrdiff_t;
 using max_align_t = std::max_align_t;
+using nullptr_t = std::nullptr_t;
 
 // https://en.cppreference.com/w/cpp/types/NULL
 #define NULL nullptr

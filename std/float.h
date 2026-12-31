@@ -1,8 +1,5 @@
 #pragma once
 
-// C-compatibility header. Per [depr.c.headers], <float.h> imports the
-// declarations of <cfloat> into the global namespace. Macros from
-// <cfloat> are already global.
+// C-compatibility header ([support.c.headers]). <cfloat> has macros only: nothing is declared here.
 
 #include "cfloat"
-using namespace std;

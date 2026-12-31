@@ -1,8 +1,5 @@
 #pragma once
 
-// C-compatibility header. Per [depr.c.headers], <errno.h> imports the
-// declarations of <cerrno> into the global namespace. Macros from
-// <cerrno> are already global.
+// C-compatibility header ([support.c.headers]). <cerrno> has macros only: nothing is declared here.
 
 #include "cerrno"
-using namespace std;

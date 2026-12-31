@@ -3203,13 +3203,34 @@ bool LookupResult::is_namespace_only() const {
 // on an `auto`-deduced lvalue of type `X` failed at IR time because
 // the type's NameRef was left without a `resolved_decl` and the
 // lowerer couldn't pick which X to use.
-void prefer_body_bearing_types(std::vector<const Declaration*>& cands) {
+//
+// `using m = n::m;` beside `using n::m;`: two declarations of one class ([basic.lookup.general]/4). The class itself is kept.
+static void drop_aliases_of_a_candidate(const SymbolTable& st, std::vector<const Declaration*>& cands) {
+    static thread_local bool inside = false;   // (`typedef m m;` asks for `m`.)
+    if (inside) return;
+    const auto is_alias = [](const Declaration* d) {
+        const Node* const target = !d->is_template && d->ast_node ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
+        return target && (target->kind == NodeKind::NameRef || target->kind == NodeKind::QualifiedName);
+    };
+    if (std::none_of(cands.begin(), cands.end(), is_alias)) return;
+    if (std::none_of(cands.begin(), cands.end(), [](const Declaration* d) { return d->introduced_scope; })) return;
+    inside = true;
+    const std::vector<const Declaration*> all = cands;
+    cands.erase(std::remove_if(cands.begin(), cands.end(), [&](const Declaration* d) {
+        const Scope* const named = is_alias(d) ? alias_target_scope(const_cast<SymbolTable&>(st), d) : nullptr;
+        return named && std::any_of(all.begin(), all.end(), [&](const Declaration* o) { return o->introduced_scope == named; });
+    }), cands.end());
+    inside = false;
+}
+
+void prefer_body_bearing_types(const SymbolTable& st, std::vector<const Declaration*>& cands) {
     if (cands.size() < 2) return;
     bool all_types = true;
     for (const Declaration* d : cands) {
         if (!d || !is_type_decl(*d)) { all_types = false; break; }
     }
     if (!all_types) return;
+    drop_aliases_of_a_candidate(st, cands);
     // For each pair (i, j) where i has empty introduced_scope and j
     // has the same name + non-empty introduced_scope, drop i.
     std::vector<const Declaration*> kept;
@@ -3296,6 +3317,36 @@ static bool writes_qualifier(const Node& n, std::string_view name) {
     });
 }
 
+bool is_of_std(const Scope* s) {
+    while (s && s->parent && s->parent->kind != ScopeKind::Global) s = s->parent;
+    const auto* const named = s && s->parent ? s->parent->find_direct("std") : nullptr;
+    return named && std::any_of(named->begin(), named->end(), [&](const Declaration* d) {
+        return d && d->kind == DeclKind::Namespace && d->introduced_scope == s; });
+}
+
+// `using namespace std;` beside `int size = 42;`: whether a header of `std` declares `size` depends on the library, and
+// those here show more names than others do. The program means its own, where it is declared before `at_order`. (Functions
+// of both are for overload resolution.)
+static bool drop_names_of_std(std::vector<const Declaration*>& found, std::uint32_t at_order) {
+    if (found.size() < 2 || !at_order) return false;
+    if (std::all_of(found.begin(), found.end(), [&](const Declaration* d) { return !d || d->owning_scope == found[0]->owning_scope; }))
+        return false;
+    const auto of_std = [&](const Declaration* d) { return d && is_of_std(d->owning_scope); };
+    bool only_functions = true, any_own = false;
+    for (const Declaration* d : found) {
+        if (!d || of_std(d)) continue;
+        if (!d->ast_node || point_of_declaration(d) >= at_order) return false;
+        any_own = true;
+        only_functions = only_functions && d->kind == DeclKind::Function;
+    }
+    if (!any_own) return false;
+    const auto end = std::remove_if(found.begin(), found.end(), [&](const Declaration* d) {
+        return of_std(d) && !(only_functions && d->kind == DeclKind::Function); });
+    const bool dropped = end != found.end();
+    found.erase(end, found.end());
+    return dropped;
+}
+
 LookupResult lookup(const SymbolTable& st, const LookupRequest& req) {
     LookupResult result;
     if (req.path.empty() || !req.from_scope) return result;
@@ -3323,7 +3374,7 @@ LookupResult lookup(const SymbolTable& st, const LookupRequest& req) {
             collect_from_using_directives(req.from_scope, req.path[0], nominated, seen, tu, req.declared_before_order);
             result.candidates.assign(nominated.begin(), nominated.end());
         }
-        prefer_body_bearing_types(result.candidates);
+        prefer_body_bearing_types(st, result.candidates);
         drop_replaced_c_functions(result.candidates);
         result.is_ambiguous = qualified_mixed_ambiguity(result.candidates);
         return result;
@@ -3431,7 +3482,8 @@ LookupResult lookup(const SymbolTable& st, const LookupRequest& req) {
 
     if (req.path.size() == 1) {
         result.candidates.assign(first->begin(), first->end());
-        prefer_body_bearing_types(result.candidates);
+        if (drop_names_of_std(result.candidates, req.declared_before_order)) result.is_ambiguous = false;
+        prefer_body_bearing_types(st, result.candidates);
         drop_replaced_c_functions(result.candidates);
         return result;
     }
@@ -3561,7 +3613,7 @@ LookupResult lookup(const SymbolTable& st, const LookupRequest& req) {
         if (!hit) return {};
         if (i + 1 == req.path.size()) {
             result.candidates.assign(hit->begin(), hit->end());
-            prefer_body_bearing_types(result.candidates);
+            prefer_body_bearing_types(st, result.candidates);
             if (scope_pred::is_namespace_like(current))
                 result.is_ambiguous = qualified_mixed_ambiguity(result.candidates);
             return result;

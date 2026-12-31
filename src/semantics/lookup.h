@@ -118,6 +118,9 @@ LookupResult lookup_visible_at(const SymbolTable& st,
                                const LookupRequest& req,
                                std::uint32_t at_order);
 
+// Is `s` the namespace `std` or a scope in it?
+bool is_of_std(const Scope* s);
+
 // [basic.scope.pdecl]: plain `lookup` as seen from `at_order` (the
 // asking node's `tu_order`), leaving out what is not declared there yet:
 // a using-declaration / using-directive written after it

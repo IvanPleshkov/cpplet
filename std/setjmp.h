@@ -1,8 +1,6 @@
 #pragma once
 
-// C-compatibility header. Per [depr.c.headers], <setjmp.h> imports the
-// declarations of <csetjmp> into the global namespace. Macros from
-// <csetjmp> are already global.
+// C-compatibility header ([support.c.headers]): the names of <csetjmp> in the global namespace, and no other name of
+// `std`. std/csetjmp puts them there itself.
 
 #include "csetjmp"
-using namespace std;

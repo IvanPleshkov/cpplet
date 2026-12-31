@@ -1,8 +1,5 @@
 #pragma once
 
-// C-compatibility header. Per [depr.c.headers], <limits.h> imports the
-// declarations of <climits> into the global namespace. Macros from
-// <climits> are already global.
+// C-compatibility header ([support.c.headers]). <climits> has macros only: nothing is declared here.
 
 #include "climits"
-using namespace std;

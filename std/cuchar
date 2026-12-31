@@ -64,3 +64,7 @@ inline size_t c16rtomb(char* s, char16_t c16, mbstate_t* ps) {
 inline size_t c32rtomb(char* s, char32_t c32, mbstate_t* ps) { return wcrtomb(s, static_cast<wchar_t>(c32), ps); }
 
 }  // namespace std
+
+// The same names in the global namespace, as libstdc++ and libc++ do ([headers]/4 leaves it open).
+using std::size_t; using std::mbstate_t; using std::mbrtoc8; using std::c8rtomb; using std::mbrtoc16;
+using std::c16rtomb; using std::mbrtoc32; using std::c32rtomb;

@@ -1,8 +1,5 @@
 #pragma once
 
-// C-compatibility header. Per [depr.c.headers], <stdalign.h> imports the
-// declarations of <cstdalign> into the global namespace. Macros from
-// <cstdalign> are already global.
+// C-compatibility header ([support.c.headers]). <cstdalign> has macros only: nothing is declared here.
 
 #include "cstdalign"
-using namespace std;

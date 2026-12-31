@@ -1,8 +1,6 @@
 #pragma once
 
-// C-compatibility header. Per [depr.c.headers], <uchar.h> imports the
-// declarations of <cuchar> into the global namespace. Macros from
-// <cuchar> are already global.
+// C-compatibility header ([support.c.headers]): the names of <cuchar> in the global namespace, and no other name of
+// `std`. std/cuchar puts them there itself.
 
 #include "cuchar"
-using namespace std;

@@ -1,0 +1,17 @@
+// The headers <cX> put the same names into the global namespace; libstdc++ and libc++ do that as well.
+#include <cfenv>
+#include <clocale>
+#include <csignal>
+#include <cwchar>
+#include <cwctype>
+
+static_assert(sizeof(wint_t) == 4);
+static_assert(sizeof(signal(SIGINT, SIG_IGN)) == sizeof(void*) && sizeof(raise(SIGINT)) == sizeof(int));
+static_assert(sizeof(fetestexcept(FE_ALL_EXCEPT)) == sizeof(int));
+
+int main() {
+    if (setlocale(LC_CTYPE, "C") == nullptr) return 50;
+    if (wcslen(L"abc") != 3 || wcschr(L"abc", L'b') == nullptr) return 51;
+    if (!iswdigit(L'7') || towlower(L'Q') != L'q') return 52;
+    return 42;
+}

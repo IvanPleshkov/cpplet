@@ -1,8 +1,6 @@
 #pragma once
 
-// C-compatibility header. Per [depr.c.headers], <fenv.h> imports the
-// declarations of <cfenv> into the global namespace. Macros from
-// <cfenv> are already global.
+// C-compatibility header ([support.c.headers]): the names of <cfenv> in the global namespace, and no other name of
+// `std`. std/cfenv puts them there itself.
 
 #include "cfenv"
-using namespace std;

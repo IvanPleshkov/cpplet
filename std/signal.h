@@ -1,8 +1,6 @@
 #pragma once
 
-// C-compatibility header. Per [depr.c.headers], <signal.h> imports the
-// declarations of <csignal> into the global namespace. Macros from
-// <csignal> are already global.
+// C-compatibility header ([support.c.headers]): the names of <csignal> in the global namespace, and no other name of
+// `std`. std/csignal puts them there itself.
 
 #include "csignal"
-using namespace std;

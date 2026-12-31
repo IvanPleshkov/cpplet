@@ -1,8 +1,6 @@
 #pragma once
 
-// C-compatibility header. Per [depr.c.headers], <string.h> imports the
-// declarations of <cstring> into the global namespace. Macros from
-// <cstring> are already global.
+// C-compatibility header ([support.c.headers]): the names of <cstring> in the global namespace, and no other name of
+// `std`. std/cstring puts them there itself.
 
 #include "cstring"
-using namespace std;

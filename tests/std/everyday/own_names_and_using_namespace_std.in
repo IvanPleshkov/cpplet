@@ -1,0 +1,25 @@
+// The headers of `std` declare more names here than those of libstdc++ and libc++ do: a name of the program that
+// is one of them stays valid with `using namespace std;`.
+#include <iostream>
+using namespace std;
+
+int exchange = 3;
+
+struct invoke {
+    int n = 4;
+};
+
+template<class T>
+struct uninitialized_copy {
+    T value;
+};
+
+enum { println = 7 };
+
+int main() {
+    exchange++;
+    invoke i;
+    uninitialized_copy<int> u{5};
+    if (exchange != 4 || i.n != 4 || u.value != 5 || println != 7) return 50;
+    return 42;
+}

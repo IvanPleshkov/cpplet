@@ -1,8 +1,7 @@
 #pragma once
 
-// C-compatibility header. Per [depr.c.headers], <stdlib.h> imports the
-// declarations of <cstdlib> into the global namespace. Macros from
-// <cstdlib> are already global.
+// C-compatibility header ([support.c.headers]): the names of <cstdlib> in the global namespace, and no other name of
+// `std`. std/cstdlib puts the others there itself.
 
 #include "cstdlib"
-using namespace std;
+using std::abs; using std::div;

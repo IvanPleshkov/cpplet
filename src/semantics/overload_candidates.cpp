@@ -2712,6 +2712,22 @@ std::vector<const Declaration*> function_decls_of(const LookupResult& res) {
     return out;
 }
 
+// `using namespace std;` beside the program's own `int terminate()`: no choice is possible between two functions with
+// the same parameters, and whether a header of `std` declares the other one depends on the library. The program means
+// its own, as `drop_names_of_std` in lookup.cpp decides for the names of other things.
+static void drop_repeated_in_std(std::vector<const Declaration*>& functions, const target::TargetInfo* ti) {
+    if (functions.size() < 2 || std::all_of(functions.begin(), functions.end(), [&](const Declaration* d) {
+            return d->owning_scope == functions[0]->owning_scope; })) return;
+    std::vector<const Declaration*> own;
+    for (const Declaration* d : functions)
+        if (!is_of_std(d->owning_scope) && !d->has_c_language_linkage) own.push_back(d);
+    if (own.empty()) return;
+    functions.erase(std::remove_if(functions.begin(), functions.end(), [&](const Declaration* d) {
+        return is_of_std(d->owning_scope) && std::any_of(own.begin(), own.end(), [&](const Declaration* o) {
+            return function_param_lists_equal(o, d, ti, /*returns_too=*/false); });
+    }), functions.end());
+}
+
 // `call_site` non-null asks for #682 point-of-declaration filtering: a
 // call's ordinary lookup, a qualified one included (`N::g(x)` sees what
 // `N` declares before it, whatever a later reopening adds). It runs before the
@@ -2722,7 +2738,10 @@ std::vector<const Declaration*> filter_functions(const LookupResult& res,
                                                   const Node* call_site,
                                                   const target::TargetInfo* ti) {
     std::vector<const Declaration*> out = function_decls_of(res);
-    if (call_site) drop_declarations_after(out, *call_site);
+    if (call_site) {
+        drop_declarations_after(out, *call_site);
+        drop_repeated_in_std(out, ti);
+    }
     drop_forward_redeclarations(out, ti);
     return out;
 }

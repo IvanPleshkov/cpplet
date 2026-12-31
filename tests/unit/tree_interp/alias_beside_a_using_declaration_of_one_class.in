@@ -1,0 +1,16 @@
+// A class that an alias and a using-declaration name in one scope is one class ([basic.lookup.general]/4): `sizeof` had
+// no type for it.
+namespace n { enum class e { x = 3, y }; union u { int a; char b; }; template<class T> struct v { T t; }; struct w; struct w { int q = 1; static int f() { return 5; } }; }
+using e = n::e; using n::e;
+using n::u; typedef n::u u;
+using vi = n::v<int>;
+using w = n::w; using n::w;
+namespace o { using ::w; using w = ::w; int g() { return w::f() + sizeof(w); } }
+int main() {
+    if (static_cast<int>(e::y) != 4) return 50;
+    if (sizeof(u) != 4 || sizeof(e) != 4 || sizeof(vi) != 4) return 51;
+    w x; w* p = &x;
+    if (p->q + w::f() + o::g() != 15) return 52;
+    e z = e::x;
+    switch (z) { case e::x: return 42; default: return 53; }
+}

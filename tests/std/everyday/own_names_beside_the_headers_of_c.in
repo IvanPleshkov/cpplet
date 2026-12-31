@@ -1,0 +1,77 @@
+// The headers of C put their own names into the global namespace and no other name of `std` ([support.c.headers]): a
+// name of the program that `std` has too is the one that the program means (#1761).
+#include <assert.h>
+#include <complex.h>
+#include <ctype.h>
+#include <errno.h>
+#include <fenv.h>
+#include <float.h>
+#include <inttypes.h>
+#include <limits.h>
+#include <locale.h>
+#include <math.h>
+#include <setjmp.h>
+#include <signal.h>
+#include <stdalign.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <tgmath.h>
+#include <time.h>
+#include <uchar.h>
+#include <wchar.h>
+#include <wctype.h>
+
+#include <algorithm>
+#include <functional>
+#include <map>
+#include <numeric>
+#include <string>
+#include <vector>
+
+int count = 1;
+int gcd = 2;
+int hash = 3;
+int beta(int x) { return x + 100; }
+
+struct string {
+    int n = 42;
+    int size() { return n; }
+};
+
+struct vector {
+    int x, y;
+};
+
+template<class K, class V>
+struct map {
+    K key;
+    V value;
+};
+
+enum class byte : unsigned char { zero, one };
+
+struct plus {
+    int operator()(int a, int b) const { return a * 10 + b; }
+};
+
+int distance(vector a, vector b) { return (a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y); }
+
+int main() {
+    if (count + gcd + hash != 6) return 50;
+    if (beta(1) != 101) return 51;
+    string s;
+    if (s.size() != 42) return 52;
+    vector a{1, 2}, b{4, 6};
+    if (distance(a, b) != 25) return 53;
+    map<int, char> m{7, 'x'};
+    if (m.key != 7 || m.value != 'x') return 54;
+    if (static_cast<int>(byte::one) != 1) return 55;
+    if (plus{}(1, 2) != 12) return 56;
+    std::vector<std::string> all{"one", "two", "one"};
+    if (std::count(all.begin(), all.end(), "one") != 2) return 57;
+    return 42;
+}

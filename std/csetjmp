@@ -25,3 +25,6 @@ int setjmp(jmp_buf env) { throw 0; }
 }  // namespace std
 
 #define setjmp(env) std::setjmp(env)
+
+// The same names in the global namespace, as libstdc++ and libc++ do ([headers]/4 leaves it open).
+using std::jmp_buf; using std::longjmp;
