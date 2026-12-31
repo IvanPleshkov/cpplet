@@ -785,6 +785,32 @@ bool same_member_quals(const Node& a, const Node& b) {
            && a.punct_id == b.punct_id;
 }
 
+// Are the types `a` and `b` of a parameter different ones, both of them made of
+// built-in types, pointers and references alone? A name may mean anything here.
+bool built_in_types_differ(const Node* a, const Node* b, bool top) {
+    unsigned cv[2] = {0, 0};
+    const Node* t[2] = {a, b};
+    for (int i = 0; i < 2; ++i) {
+        while (t[i] && t[i]->kind == NodeKind::QualifiedType && !t[i]->children.empty()) {
+            cv[i] |= t[i]->keyword_id == KeywordId::Const ? 1u : t[i]->keyword_id == KeywordId::Volatile ? 2u : 4u;
+            t[i] = t[i]->children[0].get();
+        }
+        const Node* leaf = t[i];
+        while (leaf && (leaf->kind == NodeKind::QualifiedType || leaf->kind == NodeKind::PointerType
+                        || leaf->kind == NodeKind::ReferenceType))
+            leaf = leaf->children.empty() ? nullptr : leaf->children[0].get();
+        if (!leaf || leaf->kind != NodeKind::BuiltinType || leaf->keyword_id == KeywordId::Auto
+            || leaf->keyword_id == KeywordId::Decltype || !leaf->children.empty()) return false;
+    }
+    if (t[0]->kind != t[1]->kind || (!top && cv[0] != cv[1])) return true;
+    if (t[0]->kind == NodeKind::BuiltinType)
+        return t[0]->keyword_id != t[1]->keyword_id
+            || builtin_identity_modifiers(t[0]->keyword_id, t[0]->type_modifiers)
+                   != builtin_identity_modifiers(t[1]->keyword_id, t[1]->type_modifiers);
+    if (t[0]->kind == NodeKind::ReferenceType && t[0]->punct_id != t[1]->punct_id) return true;
+    return built_in_types_differ(t[0]->children[0].get(), t[1]->children[0].get(), false);
+}
+
 void keep_same_params(std::vector<Slot>& found, const Node& def,
                       const std::vector<std::string_view>& from,
                       const std::vector<std::string_view>& to) {
@@ -857,6 +883,7 @@ bool find_splice_target(Node& body, NodeKind want, NodeKind want_alt,
         }
     }
     if (found.empty()) found = std::move(other_spelling);
+    keep_only(found, [&](const Slot& slot) { return !declares_another_function(*slot.node(), def); });
     if (found.size() > 1) {
         const std::vector<Slot> overloads = found;
         keep_same_params(found, def, from, to);
@@ -2897,6 +2924,25 @@ Node* splice_member_variable_template_spec(Node& class_decl, const Node& def,
 }
 
 }  // namespace
+
+bool built_in_types_differ(const Node* a, const Node* b) { return built_in_types_differ(a, b, /*top=*/true); }
+
+bool declares_another_function(const Node& declared, const Node& def) {
+    const Node* const a = param_list_of(declared);
+    const Node* const b = param_list_of(def);
+    if (!a || !b) return false;
+    if (param_count(declared) != param_count(def)) return true;
+    const auto is_function = [](const Node& n) { return n.kind == NodeKind::FuncDecl || n.kind == NodeKind::FuncDef; };
+    if (is_function(declared) && is_function(def) && !same_member_quals(declared, def)) return true;
+    std::vector<const Node*> types[2];
+    for (int i = 0; i < 2; ++i)
+        for (const NodePtr& p : (i ? b : a)->children)
+            if (p && p->kind == NodeKind::ParamDecl)
+                types[i].push_back(p->children.empty() || p->is_pack ? nullptr : p->children[0].get());
+    for (std::size_t i = 0; i < types[0].size(); ++i)
+        if (types[0][i] && types[1][i] && built_in_types_differ(types[0][i], types[1][i], /*top=*/true)) return true;
+    return false;
+}
 
 std::vector<const Node*> merge_out_of_line_template_members(Node& root) {
     std::vector<const Node*> contradicting;

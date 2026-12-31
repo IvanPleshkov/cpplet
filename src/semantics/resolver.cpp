@@ -2770,12 +2770,13 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
     // this list — the param's TYPE NameRef has parent = type-wrapper
     // (QualifiedType / NameRef-as-type), not ParamDecl itself; and
     // the ParamDecl's NAME slot (idx 1) is a defining position.
-    auto is_type_context = [](NodeKind k) {
+    auto is_type_context = [](NodeKind k, std::size_t idx) {
         switch (k) {
+            case NodeKind::ArrayType:
+                return idx == 0;   // the other one is the bound, a value
             case NodeKind::QualifiedType:
             case NodeKind::PointerType:
             case NodeKind::ReferenceType:
-            case NodeKind::ArrayType:
             case NodeKind::FunctionType:
             case NodeKind::MemberPointerType:
             case NodeKind::BaseSpec:
@@ -3049,7 +3050,7 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                 }
             } else if (!defining
                        && (res.is_type_only()
-                           || is_type_context(parent_kind)
+                           || is_type_context(parent_kind, index_in_parent)
                            || is_bare_type_slot(parent_kind,
                                                 index_in_parent)
                            // A QualifiedName's head component (the only
@@ -3317,7 +3318,7 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
             }
             const Declaration* picked = nullptr;
             if (!node.children.back()->is_elaborated_type && !node.is_elaborated_type
-                && !is_type_context(parent_kind) && !is_bare_type_slot(parent_kind, index_in_parent)) discard_hidden_tags(res);
+                && !is_type_context(parent_kind, index_in_parent) && !is_bare_type_slot(parent_kind, index_in_parent)) discard_hidden_tags(res);
             if (res.found_any() && !res.is_ambiguous) {
                 if (res.candidates.size() == 1) {
                     picked = res.candidates.front();

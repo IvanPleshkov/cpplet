@@ -11,4 +11,4 @@ int in_block() { using namespace a; return f(); }           // error
 int argument() { using namespace a; return g(1); }          // error
 int converted() { using namespace a; return g('a'); }       // error: both promote
 int unnamed() { return amb(); }                             // error
-int main() { return in_block() + argument() + unnamed() + converted() + c::d::r() + e::r() + e::m(1); }   // (e::m is ambiguous, too: a qualified name is not judged)
+int main() { return in_block() + argument() + unnamed() + converted() + c::d::r() + e::r() + e::m(1); }

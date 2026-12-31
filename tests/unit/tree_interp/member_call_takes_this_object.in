@@ -1,0 +1,57 @@
+// #3066 — the calls beside `static int g() { return h(1); }` that have an
+// object, or need none.
+struct Base {
+    int k = 1;
+    int b(int x) const { return x + k; }
+    static int sb(int x) { return x; }
+};
+struct F : Base {
+    int v = 2;
+    int at_init = h(3);
+    F() : v(sb(2)), at_init(h(4)) {}
+    int h(int x) const { return x + v; }
+    static int h(const char*) { return 5; }
+    static int s(int x) { return x; }
+    int operator()(int x) const { return x; }
+    int operator[](int x) { return h(x); }
+    int member() { return h(1) + F::h(1) + b(1) + Base::b(1) + s(1) + sb(1) + operator()(1) + operator[](1); }
+    int lambdas() {
+        auto generic = [&](auto x) { auto inner = [&](auto y) { return h(y) + this->h(x); }; return inner(x) + h(x); };
+        return [this] { return h(1); }() + [=, this] { return b(1); }() + [*this] { return h(2); }() + generic(1);
+    }
+    static int with_object(F& f) { return f.h(1) + (&f)->F::h(1) + f.b(1) + h("") + F::h("") + s(1) + Base::sb(1); }
+    static int other() { struct L { int p() { return q(); } int q() { return 6; } }; return L{}.p() + F()(1) + F{}.h(1); }
+    int with_default(int x, int y = s(3)) { return h(x) + y; }
+    static constexpr bool has(int x) { return x > 0; }
+    template <class T> int t(T x) { if constexpr (sizeof(T) > 1) return h(x); else return 0; }
+    struct Nested { F* f; int g() { return f->h(1) + s(1) + h(""); } };
+    friend int of_friend(F& f) { return f.h(1) + s(1); }
+};
+template <class T>
+struct D : T {
+    using T::b;
+    int go() { return this->h(1) + T::h(1) + b(1) + [this] { return T::h(1); }(); }
+    template <class U> int first() { return second<U>(); }
+    template <class U> int second() { return sizeof(U); }
+};
+struct Functor { int operator()(int x) const { return x; } };
+struct Holder {
+    Functor f;
+    static inline Functor sf;
+    int a() { return f(1) + sf(2); }
+    static int b() { return sf(3) + Functor{}(4); }
+};
+int main() {
+    F f;
+    if (f.at_init != 6) return 50;
+    if (f.member() != 16) return 51;
+    if (f.lambdas() != 3 + 2 + 4 + 9) return 52;
+    if (F::with_object(f) != 3 + 3 + 2 + 5 + 5 + 1 + 1) return 53;
+    if (F::other() != 10) return 54;
+    if (f.with_default(1) != 6 || !F::has(1) || f.t(1) != 3 || f.t('a') != 0) return 55;
+    if (F::Nested{&f}.g() != 9 || of_friend(f) != 4) return 56;
+    D<F> d;
+    if (d.go() != 3 + 3 + 2 + 3 || d.first<char>() != 1) return 57;
+    if (Holder{}.a() != 3 || Holder::b() != 7) return 58;
+    return 42;
+}

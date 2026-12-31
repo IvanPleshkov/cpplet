@@ -1,0 +1,1 @@
+<unknown>:3:1: error: 'S::returned' is defined with another return type than the class declares

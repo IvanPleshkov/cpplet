@@ -170,6 +170,29 @@ bool is_pure_lvalue_ref(const IrNode& n) {
     }
 }
 
+// `h` of `F::h` and of the instance `F::h<int>` of a member template.
+std::string member_function_name(const Function& f) {
+    if (f.ast_back && f.ast_back->children.size() >= 2 && f.ast_back->children[1]
+        && f.ast_back->children[1]->kind == NodeKind::NameRef && f.name.find("::") == std::string_view::npos
+        && f.name.find('<') == std::string_view::npos) return std::string(f.name);
+    std::string_view name = f.name;
+    if (const std::size_t op = name.find("operator"); op != std::string_view::npos
+        && (op == 0 || name[op - 1] == ':')) return std::string(name.substr(op));
+    name = name.substr(0, name.find('<'));
+    const std::size_t last = name.rfind("::");
+    return std::string(last == std::string_view::npos ? name : name.substr(last + 2));
+}
+
+// Does `callee`, `h`, `F::h`, `h<int>` or `operator()`, name the member function
+// `f` itself, and not an object whose class has it?
+bool names_member_function(const Node& callee, const Function& f) {
+    const Node* n = &callee;
+    while (n && (n->kind == NodeKind::QualifiedName || n->kind == NodeKind::TemplateId) && !n->children.empty())
+        n = n->kind == NodeKind::QualifiedName ? n->children.back().get() : n->children.front().get();
+    return n && (n->kind == NodeKind::OperatorName
+                 || (n->kind == NodeKind::NameRef && !n->text.empty() && n->text == member_function_name(f)));
+}
+
 }  // namespace
 
 // A STATIC member reached through an object expression takes NO
@@ -5550,6 +5573,20 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                     return out;
                 }
             }
+            // Without its object the first argument would be taken for `this`.
+            if (target_is_call_operator(target) && !target->is_static && !names_member_function(callee, *target)) {
+                return hard_placeholder(n, "the object that this call names was not found");
+            }
+        }
+        // #3066 — [expr.prim.id.general]/3, [class.static.mfct]/2: a non-static
+        // member named where there is no `*this` of its class.
+        if (target->owning_class && !target->is_static && !target->is_constructor && !target->is_destructor
+            && !target->params.empty() && target->params[0] && target->params[0]->name == "this"
+            && names_member_function(callee, *target)) {
+            report_lowering_error(diag_loc(n), "call to the non-static member function '"
+                + std::string(target->owning_class->name) + "::" + member_function_name(*target)
+                + "' without an object");
+            if (!lowering_error_defers()) return hard_placeholder(n, "member call without an object (ill-formed)");
         }
         auto out = make_node(IrKind::Call, n);
         out->callee = target;

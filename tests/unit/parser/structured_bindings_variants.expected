@@ -345,6 +345,11 @@
     (QualifiedName
       (NameRef std)
       (NameRef max_align_t)))
+  (UsingAliasDecl
+    (NameRef nullptr_t)
+    (QualifiedName
+      (NameRef std)
+      (NameRef nullptr_t)))
   (NamespaceDecl
     (NameRef std)
     (NamespaceBody

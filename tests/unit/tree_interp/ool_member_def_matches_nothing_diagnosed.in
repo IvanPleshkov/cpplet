@@ -1,0 +1,42 @@
+// #1936 — [class.mfct]/2: the definition of a member outside of its class
+// matches a declaration in it. Each of these replaced the body of the one
+// member of that name, silently, or was dropped.
+struct A {};
+struct B {};
+enum E { e0 };
+struct S {
+    int type(int);
+    int count(int);
+    int cv(int);
+    int ref(int) &;
+    int pointee(const int*);
+    int cls(A);
+    int en(E);
+    int dots(int, ...);
+    int two(int);
+    int two(double);
+    int in_class(int) { return 1; }
+    int operator+(int);
+    static int st(int);
+    static int object;
+    S(int);
+};
+int S::type(long) { return 2; }
+int S::count(int, int) { return 2; }
+int S::cv(int) const { return 2; }
+int S::ref(int) && { return 2; }
+int S::pointee(int*) { return 2; }
+int S::cls(B) { return 2; }
+int S::en(int) { return 2; }
+int S::dots(int) { return 2; }
+int S::two(long) { return 2; }
+int S::in_class(const int) { return 2; }
+int S::operator+(long) { return 2; }
+int S::st(long) { return 2; }
+S::S(long) {}
+struct O { struct In { int f(int); }; };
+int O::In::f(long) { return 2; }
+int main() {
+    S s(1);
+    return s.type(1) + s.in_class(1) + S::st(1);
+}

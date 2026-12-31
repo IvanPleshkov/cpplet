@@ -1,0 +1,5 @@
+// #1936 — a member defined outside of its class with another return type than the class declares ([class.mfct]/2).
+struct S { long returned(int); int same(int); };
+int S::returned(int) { return 2; }
+int S::same(int) { return 2; }
+int main() { return S().same(1); }

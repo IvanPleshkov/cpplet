@@ -5,6 +5,7 @@
 #include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
 #include "semantics/lookup.h"
+#include "semantics/merge_out_of_line_template_members.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 
@@ -105,6 +106,7 @@ bool body_declares(const Node& body, bool want_dtor, int depth = 0) {
 struct Checker {
     SymbolTable& st;
     Diagnostics& diag;
+    const Node* head = nullptr;   // the parameters of the template around, null outside of one
 
     void complain(const Node& at, std::string_view member,
                   const Declaration& cls) const {
@@ -130,6 +132,7 @@ struct Checker {
             || member->text.empty()) {
             return;
         }
+        if (head) return check_template_member(fd, *name, *member, outer);
         std::vector<std::string_view> path;
         for (std::size_t i = 0; i + 1 < name->children.size(); ++i) {
             const Node* c = name->children[i].get();
@@ -152,6 +155,100 @@ struct Checker {
         complain(fd, member->text, *cls);
     }
 
+    // `template <class T> int C<T>::f(T) { … }` that was not moved into its class
+    // (merge_out_of_line_template_members): judged where `C<T>` is the primary
+    // template and each member of the name is provably another function (#1936).
+    void check_template_member(const Node& def, const Node& name, const Node& member, Scope* outer) const {
+        const Node* const owner = name.children[name.children.size() - 2].get();
+        if (!owner || owner->kind != NodeKind::TemplateId || owner->children.size() != 2 || !owner->children[0]
+            || !owner->children[1] || !is_own_parameter_list(*owner->children[1])) return;
+        std::vector<std::string_view> path;
+        for (std::size_t i = 0; i + 2 < name.children.size(); ++i)
+            if (!name.children[i] || !name_path(*name.children[i], path)) return;
+        if (!name_path(*owner->children[0], path) || !outer) return;
+        LookupRequest req;
+        req.path = path;
+        req.from_scope = outer;
+        req.kind = LookupKind::Ordinary;
+        req.tu = def.tu_index;
+        const LookupResult found = lookup(st, req);
+        if (found.is_ambiguous || found.candidates.size() != 1) return;
+        const Declaration* const cls = found.candidates[0];
+        if (!cls || cls->kind != DeclKind::Type || !cls->is_template || !cls->ast_node
+            || cls->ast_node->kind != NodeKind::ClassDecl) return;
+        const Node* const body = class_body_of(*cls->ast_node);
+        const bool constructor = member.text == cls->name;
+        std::size_t seen = 0;
+        if (body && members_differ(*body, member.text, constructor, def, seen) && seen
+            && !diag.has_error_at(loc_of(def)))   // validate_redeclarations told it
+            diag.error(loc_of(def), "out-of-line definition of '" + std::string(cls->name) + "<...>::"
+                + std::string(member.text) + "' does not match any declaration in '" + std::string(cls->name) + "'");
+    }
+
+    // `<T, N, U...>`: the parameters of the template head around the definition.
+    bool is_own_parameter_list(const Node& args) const {
+        for (const NodePtr& a : args.children) {
+            const Node* arg = a.get();
+            if (arg && arg->kind == NodeKind::PackExpansion) arg = child_at(*arg, 0);
+            if (!arg || arg->kind != NodeKind::NameRef) return false;
+            bool own = false;
+            for (const NodePtr& p : head->children) {
+                const Node* const name = !p ? nullptr : p->kind == NodeKind::TemplateTypeParam ? child_at(*p, 0)
+                    : p->kind == NodeKind::TemplateNonTypeParam ? child_at(*p, 1) : nullptr;
+                own = own || (name && name->kind == NodeKind::NameRef && name->text == arg->text);
+            }
+            if (!own) return false;
+        }
+        return !args.children.empty();
+    }
+
+    // Is each member called `name` a function other than `def`? One that is no function, or
+    // that a using-declaration may bring, is not judged.
+    static bool members_differ(const Node& in, std::string_view name, bool constructor, const Node& def,
+                               std::size_t& seen, int depth = 0) {
+        if (depth > 3) return false;
+        for (const NodePtr& m : in.children) {
+            if (!m) continue;
+            const bool ctor = m->kind == NodeKind::CtorDecl || m->kind == NodeKind::CtorDef;
+            if (m->kind == NodeKind::DeclModifierList || m->kind == NodeKind::TemplateDecl) {
+                if (!members_differ(*m, name, constructor, def, seen, depth + 1)) return false;
+            } else if (ctor || m->kind == NodeKind::FuncDecl || m->kind == NodeKind::FuncDef) {
+                const Node* const declared = child_at(*m, ctor ? 0 : 1);
+                if (ctor != constructor || (!ctor && (!declared || declared->kind != NodeKind::NameRef
+                                                      || declared->text != name))) continue;
+                if (!semantics::declares_another_function(*m, def)) return false;
+                ++seen;
+            } else if (m->kind == NodeKind::VarDecl || m->kind == NodeKind::UsingDecl) {
+                const Node* const declared = child_at(*m, m->kind == NodeKind::VarDecl ? 1 : 0);
+                const Node* const leaf = declared && declared->kind == NodeKind::QualifiedName
+                    && !declared->children.empty() ? declared->children.back().get() : declared;
+                if (!leaf || leaf->text == name) return false;
+            }
+        }
+        return true;
+    }
+
+    // `long S::v = 5;` where the class declares `static int v;` ([dcl.link]/9, [basic.link]/11).
+    void check_static_member_def(const Node& def, Scope* outer) const {
+        const Node* const name = child_at(def, 1);
+        if (head || !name || name->kind != NodeKind::QualifiedName || name->children.size() < 2
+            || !name->children.back() || name->children.back()->kind != NodeKind::NameRef) return;
+        std::vector<std::string_view> path;
+        for (std::size_t i = 0; i + 1 < name->children.size(); ++i)
+            if (!name->children[i] || !name_path(*name->children[i], path)) return;
+        const Declaration* const cls = owner_class(st, path, outer);
+        const Node* const body = cls ? class_body_of(*cls->ast_node) : nullptr;
+        for (std::size_t i = 0; body && i < body->children.size(); ++i) {
+            const Node* m = body->children[i].get();
+            if (m && m->kind == NodeKind::DeclModifierList && !m->children.empty()) m = m->children.back().get();
+            const Node* const declared = m && m->kind == NodeKind::VarDecl ? child_at(*m, 1) : nullptr;
+            if (declared && declared->kind == NodeKind::NameRef && declared->text == name->children.back()->text
+                && semantics::built_in_types_differ(child_at(*m, 0), child_at(def, 0)))
+                diag.error(loc_of(def), "'" + std::string(cls->name) + "::" + std::string(declared->text)
+                    + "' is defined with another type than the class declares it with");
+        }
+    }
+
     // `C::C() { … }` — declarator is QualifiedName(owner…, C).
     void check_ctor_def(const Node& cd, Scope* outer) const {
         const Node* name = child_at(cd, 0);
@@ -159,6 +256,7 @@ struct Checker {
             || name->children.size() < 2) {
             return;
         }
+        if (head && name->children.back()) return check_template_member(cd, *name, *name->children.back(), outer);
         std::vector<std::string_view> path;
         for (std::size_t i = 0; i + 1 < name->children.size(); ++i) {
             const Node* c = name->children[i].get();
@@ -234,8 +332,12 @@ struct Checker {
         complain(cd, member->text, *cls);
     }
 
-    void walk(Node& n, Scope* outer) const {
+    void walk(Node& n, Scope* outer) {
+        const Node* const around = head;
         switch (n.kind) {
+            case NodeKind::TemplateDecl:
+                head = child_at(n, 0);
+                break;
             case NodeKind::FuncDef:
                 check_func_def(n, outer);
                 break;
@@ -244,6 +346,9 @@ struct Checker {
                 break;
             case NodeKind::CtorDef:
                 check_ctor_def(n, outer);
+                break;
+            case NodeKind::VarDecl:
+                check_static_member_def(n, outer);
                 break;
             case NodeKind::OutOfLineDtorDef:
                 check_dtor_def(n, outer);
@@ -256,6 +361,7 @@ struct Checker {
         for (auto& c : n.children) {
             if (c) walk(*c, s);
         }
+        head = around;
     }
 };
 

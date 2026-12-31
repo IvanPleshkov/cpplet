@@ -1578,6 +1578,18 @@ private:
     // shape is cpplet's own gap and stays silent.
     bool out_of_line_unbound_is_ill_formed(const Node& name,
                                            const Class* cls);
+    // #1936 — is the member `m` of `cls` the function that the out-of-line
+    // definition `def` defines ([class.mfct]/2, [over.load]/2): the same types
+    // of the parameters, and the same cv- and ref-qualifier?
+    enum class SameMember { Yes, No, Unknown };
+    SameMember out_of_line_signature(const Class* cls, const Function& m, const Node& def);
+    // Does `m`, which `def` defines, have a definition already? Reported then.
+    bool report_second_definition(const Class* cls, const Function& m, const Node& def);
+    // Is every member that `cls` declares under the name of `def` provably
+    // another one? False where a declaration is none that can be compared
+    // (a template, a member declared by a function type, an alias).
+    bool out_of_line_matches_no_declaration(const Class* cls, const Node& def,
+                                            const Node& name);
 
     // =========================================================================
     // Implicit destructor synthesis. Every class needs a dtor Function

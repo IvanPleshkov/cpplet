@@ -1,0 +1,38 @@
+// #3066 — [class.static.mfct]/2, [expr.prim.id.general]/3: a non-static member
+// function is called with an object. These calls were made without one, and the
+// first argument was taken for it.
+struct Base { int b(int x) const { return x; } };
+struct F : Base {
+    int v = 1;
+    int h(int x) const { return x + 41; }
+    static int over(long x) { return 7; }
+    int over(int x) { return x; }
+    template <class T> int t(T x) { return x; }
+    virtual int virt(int x) { return x; }
+    int operator()(int x) const { return x; }
+    int operator+(int x) const { return x; }
+    F& operator=(int x) { v = x; return *this; }
+    static int plain() { return h(1); }
+    static int qualified() { return F::h(1); }
+    static int inherited() { return b(1); }
+    static int overloaded() { return over(1); }
+    static int member_template() { return t(1); }
+    static int virtual_one() { return virt(1); }
+    static int call() { return operator()(1); }
+    static int plus() { return operator+(1); }
+    static void assign() { operator=(1); }
+    static int in_lambda() { return [] { return h(1); }(); }
+    int no_capture() { return [] { return h(1); }(); }
+    struct Nested { int g() { return h(1); } };
+    friend int of_friend(F&) { return h(1); }
+    static int s;
+};
+int F::s = h(1);
+template <class T>
+struct C {
+    int h(T x) const { return x; }
+    static int g() { return h(1); }
+};
+int main() {
+    return F::plain() + F::h(1) + C<int>::g();
+}

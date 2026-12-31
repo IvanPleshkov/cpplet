@@ -1,6 +1,7 @@
-<unknown>:8:84: error: call to 'f' is ambiguous
-<unknown>:9:106: error: call to 'm' is ambiguous
-<unknown>:10:44: error: call to 'f' is ambiguous
-<unknown>:11:44: error: call to 'g' is ambiguous
-<unknown>:12:45: error: call to 'g' is ambiguous
-<unknown>:13:24: error: call to 'amb' is ambiguous
+<unknown>:8:84: error: call to function 'f' is ambiguous (no candidate has the best argument conversions)
+<unknown>:9:106: error: call to function 'm' is ambiguous (no candidate has the best argument conversions)
+<unknown>:10:44: error: call to function 'f' is ambiguous (no candidate has the best argument conversions)
+<unknown>:11:44: error: call to function 'g' is ambiguous (no candidate has the best argument conversions)
+<unknown>:12:45: error: call to function 'g' is ambiguous (no candidate has the best argument conversions)
+<unknown>:13:24: error: call to function 'amb' is ambiguous (no candidate has the best argument conversions)
+<unknown>:14:94: error: call to function 'e::m' is ambiguous (no candidate has the best argument conversions)

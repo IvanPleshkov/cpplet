@@ -51,6 +51,16 @@ namespace semantics {
 // The result: the definitions that stay where they are because their type is not that of the declaration in the class.
 std::vector<const Node*> merge_out_of_line_template_members(Node& root);
 
+// Is the member function (or constructor) `declared` provably another one than
+// `def` defines outside of the class: another number of parameters, another
+// cv- or ref-qualifier, or another built-in type of a parameter? False is "the
+// same, or not known": a name may stand for any type.
+bool declares_another_function(const Node& declared, const Node& def);
+
+// Have two declarations of one variable provably different types, both of them
+// built-in ones, pointers to them or references? (`constexpr` makes a variable `const` too: its own cv is not judged.)
+bool built_in_types_differ(const Node* a, const Node* b);
+
 // An explicit specialization of ONE member of a class template, with no
 // explicit specialization of the class itself (#556):
 //

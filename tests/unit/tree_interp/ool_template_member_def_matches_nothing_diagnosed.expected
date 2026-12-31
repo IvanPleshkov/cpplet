@@ -1,0 +1,7 @@
+<unknown>:13:20: error: out-of-line definition of 'S::cv' does not match any declaration in 'S'
+<unknown>:14:20: error: out-of-line definition of 'S::count' does not match any declaration in 'S'
+<unknown>:15:20: error: out-of-line definition of 'S::type' does not match any declaration in 'S'
+<unknown>:16:20: error: out-of-line definition of 'S::two' does not match any declaration in 'S'
+<unknown>:17:20: error: out-of-line definition of 'S::S' does not match any declaration in 'S'
+<unknown>:19:1: error: 'V::v' is defined with another type than the class declares it with
+<unknown>:20:1: error: 'V::p' is defined with another type than the class declares it with

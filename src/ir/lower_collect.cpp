@@ -2067,6 +2067,7 @@ const Node* declarator_name_of(const Function& f) {
 // shared `same_operator_name`, parser/ast.h — one predicate with
 // merge_out_of_line_template_members' `same_member_name`.)
 bool same_type_shape(const Node* a, const Node* b);
+bool types_provably_differ(TypePtr a, TypePtr b, int depth = 0);
 
 // Structural equality of two type subtrees by SOURCE shape — kind,
 // identity fields, children. Deliberately spelling-based: it only
@@ -2160,6 +2161,7 @@ bool qualifier_is_namespace(const Node& qname, SymbolTable& st,
     }
     if (req.path.empty()) return false;
     req.from_scope = from ? from : &st.root();
+    req.tu = qname.tu_index;
     req.kind = LookupKind::Ordinary;
     LookupResult res = lookup(st, req);
     if (!res.found_any()) return false;
@@ -2578,9 +2580,12 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
                 } else if (fn_ast.punct_id == PunctuatorId::LogicalAnd) {
                     def_ref = Function::RefQualifier::Rvalue;
                 }
+                const auto qualified_alike = [&](const Function& m) {
+                    return m.is_const_method == def_is_const && m.ref_qualifier == def_ref
+                        && (m.ast_back && m.ast_back->is_volatile_method) == fn_ast.is_volatile_method;
+                };
                 for (Function* m : name_hits) {
-                    if (m->is_const_method != def_is_const) continue;
-                    if (m->ref_qualifier != def_ref) continue;
+                    if (!qualified_alike(*m)) continue;
                     const Node* a = m->ast_back;
                     const Node* mp =
                         (a && a->children.size() >= 3)
@@ -2597,9 +2602,7 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
                 if (!target_fn) {
                     std::vector<Function*> quals_ok;
                     for (Function* m : name_hits) {
-                        if (m->is_const_method != def_is_const) continue;
-                        if (m->ref_qualifier != def_ref) continue;
-                        quals_ok.push_back(m);
+                        if (qualified_alike(*m)) quals_ok.push_back(m);
                     }
                     std::vector<const Node*> dps;
                     if (def_params) {
@@ -2611,6 +2614,22 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
                     }
                     target_fn = pick_out_of_line_by_param_types(
                         target_class, quals_ok, dps);
+                }
+            }
+            // #1936 — one member of the name is not yet the one that is defined.
+            if (target_fn && out_of_line_signature(target_class, *target_fn, fn_ast) == SameMember::No) target_fn = nullptr;
+            if (target_fn && report_second_definition(target_class, *target_fn, fn_ast)) return;
+            // [dcl.fct]/9: one function has one return type.
+            if (target_fn && !is_op && target_fn->ret_type_ast && !fn_ast.children.empty() && fn_ast.children[0]) {
+                Scope* const saved_scope = current_scope_;
+                if (Scope* const s = target_class->ast_back ? st_.scope_for(target_class->ast_back) : nullptr)
+                    current_scope_ = s;
+                const TypePtr returned = lower_type(*fn_ast.children[0]);
+                current_scope_ = saved_scope;
+                if (types_provably_differ(returned, target_fn->return_type)) {
+                    report_lowering_error(diag_loc(fn_ast), "'" + std::string(target_class->name) + "::"
+                        + std::string(method_name) + "' is defined with another return type than the class declares");
+                    return;
                 }
             }
             if (target_fn) {
@@ -2646,7 +2665,8 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
         // `function has no body` far from here (or, for a member nothing
         // calls, the program is accepted with a definition that names
         // nothing, which [dcl.meaning]/1 makes ill-formed).
-        if (out_of_line_unbound_is_ill_formed(name_n, target_class)) {
+        if (out_of_line_unbound_is_ill_formed(name_n, target_class)
+            || out_of_line_matches_no_declaration(target_class, fn_ast, name_n)) {
             report_unbound_out_of_line(fn_ast, name_n, target_class);
         }
         return;
@@ -3348,6 +3368,7 @@ Class* Lowerer::class_for_qualifier(const Node& class_n) {
         LookupRequest req;
         req.path = {class_n.text};
         req.from_scope = current_scope_;
+        req.tu = class_n.tu_index;
         req.kind = LookupKind::Ordinary;
         LookupResult res = lookup(st_, req);
         if (res.found_any() && !res.is_ambiguous) {
@@ -3465,6 +3486,7 @@ Class* Lowerer::out_of_line_owner_class(const Node& def,
         if (!req.path.empty()) {
             req.from_scope = collect_ns_scope_ ? collect_ns_scope_
                                                : &st_.root();
+            req.tu = qn->tu_index;
             req.kind = LookupKind::Ordinary;
             apply_global_qualifier(st_, *qn, req);
             LookupResult res = lookup(st_, req);
@@ -3552,6 +3574,191 @@ Function* Lowerer::pick_out_of_line_by_param_types(
     return target;
 }
 
+namespace {
+
+// Are `a` and `b` two different types? False is "one type, or not known": two
+// classes of one name may be one class (#1024), and an array of unknown bound
+// has no size to be compared.
+bool types_provably_differ(TypePtr a, TypePtr b, int depth) {
+    if (!a || !b || a == b || depth > 16) return false;
+    if (a->kind != b->kind) return true;
+    if (a->enum_of != b->enum_of || (a->member_of == nullptr) != (b->member_of == nullptr)) return true;
+    switch (a->kind) {
+        case TypeKind::Int:
+            if (a->member_of) return types_provably_differ(a->member_type, b->member_type, depth + 1);
+            return a->int_.kind != b->int_.kind;
+        case TypeKind::Float: return a->float_.kind != b->float_.kind;
+        case TypeKind::Reference:
+            if (a->ref_is_rvalue != b->ref_is_rvalue) return true;
+            [[fallthrough]];
+        case TypeKind::Pointer: return types_provably_differ(a->pointee, b->pointee, depth + 1);
+        case TypeKind::Array:
+            return (a->array.size && b->array.size && a->array.size != b->array.size)
+                || types_provably_differ(a->array.elem, b->array.elem, depth + 1);
+        case TypeKind::Struct:
+            return a->class_def && b->class_def && a->class_def->name != b->class_def->name;
+        case TypeKind::Function: {
+            if (a->param_types.size() != b->param_types.size()) return true;
+            for (std::size_t i = 0; i < a->param_types.size(); ++i)
+                if (types_provably_differ(a->param_types[i], b->param_types[i], depth + 1)) return true;
+            return types_provably_differ(a->return_type, b->return_type, depth + 1);
+        }
+        default: return false;
+    }
+}
+
+// The cv at each level of the type of a parameter, without its own
+// ([dcl.fct]/5), that of an array with its elements ([dcl.array]/6); empty
+// where a name on the way is not known to be a class or an enumeration, so
+// that it may hide one.
+std::vector<unsigned> parameter_cv_levels(const Node& type) {
+    std::vector<unsigned> out;
+    unsigned cur = 0;
+    bool reference = false;
+    const Node* t = &type;
+    for (int hop = 0; t && hop < 32; ++hop) {
+        const Node* const inner = t->children.empty() ? nullptr : t->children[0].get();
+        if (t->kind == NodeKind::QualifiedType) {
+            if (t->keyword_id == KeywordId::Const) cur |= 1u;
+            if (t->keyword_id == KeywordId::Volatile) cur |= 2u;
+            t = inner;
+        } else if (t->kind == NodeKind::ReferenceType) {
+            if (!out.empty()) return {};
+            reference = true;
+            cur = 0;
+            t = inner;
+        } else if (t->kind == NodeKind::PointerType) {
+            out.push_back(cur);
+            cur = 0;
+            t = inner;
+        } else if (t->kind == NodeKind::ArrayType) {
+            // `int a[3]` is `int* a`.
+            if (out.empty() && !reference) out.push_back(0);
+            t = inner;
+        } else if (const Node* const next = value_category::alias_hop_through_pin(t)) {
+            t = next;
+        } else {
+            break;
+        }
+    }
+    if (!t) return {};
+    if (t->kind != NodeKind::BuiltinType || t->keyword_id == KeywordId::Auto
+        || t->keyword_id == KeywordId::Decltype) {
+        const Node* const leaf = t->kind == NodeKind::QualifiedName && !t->resolved_decl
+            && !t->children.empty() && t->children.back() ? t->children.back().get() : t;
+        const Declaration* const d = leaf->kind == NodeKind::NameRef || leaf->kind == NodeKind::QualifiedName
+            ? leaf->resolved_decl : nullptr;
+        if (!d || !d->ast_node || (d->ast_node->kind != NodeKind::ClassDecl
+                                   && d->ast_node->kind != NodeKind::EnumDecl)) return {};
+    }
+    out.push_back(cur);
+    if (!reference) out[0] = 0;
+    return out;
+}
+
+struct ParameterTypes {
+    std::vector<const Node*> types;
+    bool ellipsis = false;
+    bool pack = false;
+};
+
+ParameterTypes parameter_types_of(const Node* list) {
+    ParameterTypes out;
+    for (std::size_t i = 0; list && i < list->children.size(); ++i) {
+        const Node* const p = list->children[i].get();
+        if (!p) continue;
+        if (p->kind == NodeKind::VariadicEllipsis) out.ellipsis = true;
+        if (p->kind != NodeKind::ParamDecl) continue;
+        if (p->is_pack) out.pack = true;
+        out.types.push_back(p->children.empty() ? nullptr : p->children[0].get());
+    }
+    // `f(void)`
+    if (out.types.size() == 1 && out.types[0] && out.types[0]->kind == NodeKind::BuiltinType
+        && out.types[0]->keyword_id == KeywordId::Void) out.types.clear();
+    return out;
+}
+
+const Node* parameter_list_of(const Node& fn) {
+    for (const NodePtr& c : fn.children) if (c && c->kind == NodeKind::ParamList) return c.get();
+    return nullptr;
+}
+
+}  // namespace
+
+Lowerer::SameMember Lowerer::out_of_line_signature(const Class* cls, const Function& m, const Node& def) {
+    const Node* const declared = m.ast_back;
+    if (!cls || !cls->ast_back || !declared) return SameMember::Unknown;
+    const bool function = declared->kind == NodeKind::FuncDecl || declared->kind == NodeKind::FuncDef;
+    if (!function && declared->kind != NodeKind::CtorDecl && declared->kind != NodeKind::CtorDef) return SameMember::Unknown;
+    const Node* const in_class = parameter_list_of(*declared);
+    const Node* const written = parameter_list_of(def);
+    if (!in_class || !written) return SameMember::Unknown;
+    const ParameterTypes a = parameter_types_of(in_class), b = parameter_types_of(written);
+    if (a.pack || b.pack) return SameMember::Unknown;
+    if (a.types.size() != b.types.size() || a.ellipsis != b.ellipsis) return SameMember::No;
+    if (function && ((declared->keyword_id == KeywordId::Const) != (def.keyword_id == KeywordId::Const)
+                     || declared->is_volatile_method != def.is_volatile_method
+                     || declared->punct_id != def.punct_id)) return SameMember::No;
+    // A parameter is looked up in the class ([basic.lookup.unqual]/8).
+    Scope* const saved = current_scope_;
+    if (Scope* const own = st_.scope_for(cls->ast_back)) current_scope_ = own;
+    bool differs = false, known = true;
+    for (std::size_t i = 0; i < a.types.size() && !differs; ++i) {
+        if (!a.types[i] || !b.types[i]) { known = false; continue; }
+        const TypePtr x = lower_param_type(*a.types[i]), y = lower_param_type(*b.types[i]);
+        differs = types_provably_differ(x, y);
+        if (!x || x != y) known = false;
+        if (differs || !x || x != y) continue;
+        const std::vector<unsigned> p = parameter_cv_levels(*a.types[i]), q = parameter_cv_levels(*b.types[i]);
+        differs = !p.empty() && p.size() == q.size() && p != q;
+        known = known && !p.empty() && p == q;
+    }
+    current_scope_ = saved;
+    return differs ? SameMember::No : known ? SameMember::Yes : SameMember::Unknown;
+}
+
+bool Lowerer::report_second_definition(const Class* cls, const Function& m, const Node& def) {
+    const Node* const first = m.out_of_line_definition ? m.out_of_line_definition
+        : m.ast_back && (m.ast_back->kind == NodeKind::FuncDef || m.ast_back->kind == NodeKind::CtorDef) ? m.ast_back
+        : nullptr;
+    // One definition in a header is in each file that reads it.
+    if (!first || first == &def || first->tu_index != def.tu_index
+        || (first->start_loc.line == def.start_loc.line && first->start_loc.column == def.start_loc.column)
+        || out_of_line_signature(cls, m, def) != SameMember::Yes) return false;
+    report_lowering_error(diag_loc(def), "redefinition of '" + std::string(cls->name) + "::"
+                              + std::string(m.is_constructor ? cls->name : m.name) + "'");
+    return true;
+}
+
+bool Lowerer::out_of_line_matches_no_declaration(const Class* cls, const Node& def, const Node& name) {
+    if (!cls || !cls->ast_back || name.kind != NodeKind::QualifiedName || name.children.empty()
+        || !name.children.back()) return false;
+    const Node& leaf = *name.children.back();
+    const Scope* const own = st_.scope_for(cls->ast_back);
+    if (!own || own->kind != ScopeKind::Class) return false;
+    if (leaf.kind == NodeKind::OperatorName) {
+        // The operators that the class declares, but for one that is a template.
+        std::size_t seen = 0;
+        for (const Function* m : cls->methods) {
+            const Node* const declared = m && m->owning_class == cls ? declarator_name_of(*m) : nullptr;
+            if (!declared || !same_operator_name(*declared, leaf)) continue;
+            if (out_of_line_signature(cls, *m, def) != SameMember::No) return false;
+            ++seen;
+        }
+        return seen != 0;
+    }
+    if (leaf.kind != NodeKind::NameRef) return false;
+    const auto found = own->by_name.find(leaf.text);
+    if (found == own->by_name.end() || found->second.empty()) return false;
+    for (const Declaration* d : found->second) {
+        const auto it = d && d->kind == DeclKind::Function && !d->is_template && d->ast_node
+            ? fn_ast_to_ir_.find(NodeKey{d->ast_node}) : fn_ast_to_ir_.end();
+        if (it == fn_ast_to_ir_.end() || !it->second || it->second->owning_class != cls
+            || out_of_line_signature(cls, *it->second, def) != SameMember::No) return false;
+    }
+    return true;
+}
+
 // #1922 — the loud exit of the out-of-line member route (the ctor /
 // dtor routes keep theirs silent for now — see the note at the ctor
 // tie). It fires ONLY where the program is provably ill-formed
@@ -3586,6 +3793,7 @@ bool Lowerer::out_of_line_unbound_is_ill_formed(const Node& name,
         req.path.push_back(c->text);
     }
     req.from_scope = collect_ns_scope_ ? collect_ns_scope_ : &st_.root();
+    req.tu = name.tu_index;
     req.kind = LookupKind::Ordinary;
     apply_global_qualifier(st_, name, req);
     return !lookup(st_, req).found_any();
@@ -3600,6 +3808,10 @@ void Lowerer::report_unbound_out_of_line(const Node& def,
             const Node* c = name.children[i].get();
             if (i) spelled += "::";
             spelled += (c && !c->text.empty()) ? std::string(c->text)
+                : c && c->kind == NodeKind::OperatorName
+                    ? "operator" + (c->punct_id == PunctuatorId::LeftParen ? std::string("()")
+                                    : c->punct_id == PunctuatorId::LeftBracket ? std::string("[]")
+                                                                               : std::string(punct_spelling(c->punct_id)))
                                                : std::string("<?>");
         }
     } else {
@@ -3720,6 +3932,7 @@ void Lowerer::collect_out_of_line_constructor(const Node& n) {
     Function* target = nullptr;
     if (by_arity.size() == 1) {
         target = by_arity.front();
+        if (out_of_line_signature(cls, *target, n) == SameMember::No) target = nullptr;
     } else if (!by_arity.empty()) {
         // A same-arity overload set — compare lowered parameter types.
         target = pick_out_of_line_by_param_types(cls, by_arity, def_params);
@@ -3733,7 +3946,22 @@ void Lowerer::collect_out_of_line_constructor(const Node& n) {
     // pre-existing unbound body (a use reads a Placeholder) that
     // would turn every `#include <complex>` into an error. Filed;
     // arm this together with that fix.
-    if (!target) return;
+    if (!target) {
+        // #1936 — but where every constructor of the class is another one.
+        bool other = cls->ast_back != nullptr;
+        for (std::size_t i = 0; other && i < cls->ast_back->children.size(); ++i) {
+            const Node* const body = cls->ast_back->children[i].get();
+            if (!body || body->kind != NodeKind::ClassBody) continue;
+            for (const NodePtr& c : body->children)
+                if (c && c->kind == NodeKind::TemplateDecl) other = false;
+        }
+        for (const Function* m : cls->methods)
+            if (other && m && m->is_constructor && m->owning_class == cls && !m->implicitly_declared)
+                other = out_of_line_signature(cls, *m, n) == SameMember::No;
+        if (other) report_unbound_out_of_line(n, *name_n, cls);
+        return;
+    }
+    if (report_second_definition(cls, *target, n)) return;
     fn_ast_to_ir_.emplace(NodeKey{&n}, target);
     // #1053 — `A::A() = default;`. The parser hands this over with the
     // same CtorDef shape as any other out-of-line ctor, only flagged
@@ -4006,6 +4234,7 @@ void Lowerer::collect_globals_inner(const Node& n, Scope* parent_scope,
                     LookupRequest req;
                     req.path = std::move(path);
                     req.from_scope = parent_scope;
+                    req.tu = n.tu_index;   // the class is one of this file
                     req.kind = LookupKind::Ordinary;
                     LookupResult res = lookup(st_, req);
                     if (res.found_any() && !res.is_ambiguous) {

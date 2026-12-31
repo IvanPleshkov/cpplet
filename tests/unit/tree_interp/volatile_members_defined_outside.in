@@ -1,0 +1,26 @@
+// `int S::h() volatile { … }` defines the volatile one of two members ([over.load]/2.2): neither had a body.
+struct S { int h() volatile; int h(); int k(int) const volatile; int k(int) const; };
+int S::h() volatile { return 6; }
+int S::h() { return 7; }
+int S::k(int a) const volatile { return a; }
+int S::k(int a) const { return a + 1; }
+
+// The bound of an array is a value: the enumerator hides the class of its name ([basic.lookup.general]/4).
+struct E { int k; };
+enum { E = 5 };
+template <int N> struct A { static constexpr int n = N; };
+struct B { int f : E; char g[E]; };
+int q[E];
+
+int main() {
+    S s;
+    volatile S v;
+    const S c{};
+    if (v.h() != 6 || s.h() != 7) return 50;
+    if (v.k(1) != 1 || c.k(1) != 2 || s.k(1) != 2) return 51;
+    int r[E + 1];
+    struct E e{3};
+    if (sizeof(q) / sizeof(int) != 5 || sizeof(r) / sizeof(int) != 6 || sizeof(B::g) != 5) return 52;
+    if (A<E>::n != 5 || e.k != 3) return 53;
+    return 42;
+}

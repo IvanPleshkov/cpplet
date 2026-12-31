@@ -1,0 +1,4 @@
+--program
+tests/unit/program/aux_static_function_object_of_another_file.cpp
+-I
+tests/unit/program

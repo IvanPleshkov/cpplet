@@ -1,0 +1,25 @@
+// A static member that is a function object, defined without an initializer (`Fn S::sfn;`), while another file has an
+// `S` of its own. The definition was looked up in the other file's class, the member had no storage, and
+// `SD::sfn(2)` ran `operator()` with the 2 as its `this`: 40 instead of 42, without a word.
+namespace {
+struct Fn { int operator()(int v) const { return v + 40; } };
+struct Keeps { int k = 40; int operator()(int v) const { return k + v; } };
+struct S { static Fn sfn; static Keeps kept; static int count; };
+Fn S::sfn;
+Keeps S::kept;
+int S::count;
+struct SD : S {};
+}
+int other_file();
+int main() {
+    if (S::sfn(2) != 42) return 50;
+    if (SD::sfn(2) != 42) return 51;
+    if (S::kept(3) != 43) return 52;
+    if (SD::kept(3) != 43) return 53;
+    S::kept.k = 1;
+    if (SD::kept(3) != 4) return 54;
+    SD::count = 7;
+    if (S::count != 7) return 55;
+    if (other_file() != 42) return 56;
+    return 42;
+}

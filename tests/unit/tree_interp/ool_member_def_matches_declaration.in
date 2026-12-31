@@ -1,0 +1,96 @@
+// #1936 — an out-of-line definition defines the member that the class
+// declares with the same types of the parameters and the same qualifiers.
+// The spellings differ here, the functions do not.
+struct Later;
+template <class T>
+struct Box { T v; };
+using BoxI = Box<int>;
+
+struct S {
+    using I = int;
+    typedef const char* P;
+    enum { n = 3 };
+    using Arr = int[n];
+    struct In { int k; };
+    int alias(I, P, const I);
+    int array(int a[3]);
+    int function(int());
+    int array_ref(const Arr&);
+    int elaborated(struct Later*);
+    int box(BoxI, Box<In>*);
+    int top(const int);
+    int none(void);
+    int over(int*) const;
+    int over(const int*);
+    int ref() &;
+    int ref() &&;
+    int dots(int, ...);
+    int member(int In::*, int (S::*)(int));
+    int operator()(int) const;
+    operator I() const;
+    S(I, long);
+    explicit S(const S*);
+    int v = 0;
+};
+struct Later { int v = 2; };
+
+int S::alias(int, const char* p, int) { return p ? 1 : 0; }
+int S::array(int* const p) { return p[1]; }
+int S::function(int (*q)()) { return q(); }
+int S::array_ref(const int (&r)[3]) { return r[2]; }
+int S::elaborated(Later* p) { return p->v; }
+int S::box(Box<int> a, Box<S::In>* b) { return a.v + b->v.k; }
+int S::top(int x) { return ++x; }
+int S::none() { return 4; }
+int S::over(int*) const { return 5; }
+int S::over(int const*) { return 6; }
+int S::ref() & { return 7; }
+int S::ref() && { return 8; }
+int S::dots(int a, ...) { return a; }
+int S::member(int In::*p, int (S::*f)(int)) { In i{3}; return i.*p + (this->*f)(1); }
+int S::operator()(signed int x) const { return x; }
+S::operator int() const { return v; }
+S::S(int a, long int) : v(a) {}
+S::S(S const* o) : v(o->v) {}
+
+template <class T, int N>
+struct T1 {
+    using I = T;
+    int f(T, int) const;
+    int f(T);
+    static int g(int);
+    template <class U> int h(U, int);
+    int dots(int, ...);
+};
+template <class A, int M> int T1<A, M>::f(I a, signed int b) const { return a + b; }
+template <class T, int N> int T1<T, N>::f(T a) { return a; }
+template <class T, int N> int T1<T, N>::g(const int x) { return x; }
+template <class T, int N> template <class U> int T1<T, N>::h(U u, int b) { return u + b; }
+template <class T, int N> int T1<T, N>::dots(int a, ...) { return a; }
+
+int one() { return 1; }
+
+int main() {
+    S s(1, 2);
+    const S c(&s);
+    int a[3] = {1, 2, 3};
+    Later l;
+    Box<S::In> b{{5}};
+    if (s.alias(1, "", 2) != 1) return 50;
+    if (s.array(a) != 2) return 51;
+    if (s.function(one) != 1) return 52;
+    if (s.array_ref(a) != 3) return 53;
+    if (s.elaborated(&l) != 2) return 54;
+    if (s.box(BoxI{1}, &b) != 6) return 55;
+    if (s.top(3) != 4 || s.none() != 4) return 56;
+    if (c.over(a) != 5 || s.over(static_cast<const int*>(a)) != 6) return 57;
+    if (s.ref() != 7 || S(1, 2).ref() != 8) return 58;
+    if (s.dots(9, 1, 2) != 9) return 59;
+    if (s.member(&S::In::k, &S::top) != 5) return 60;
+    if (c(7) != 7 || int(c) != 1) return 61;
+    const T1<int, 2> k{};
+    T1<int, 2> t{};
+    if (k.f(1, 2) != 3 || t.f(4) != 4 || T1<int, 2>::g(5) != 5) return 62;
+    if (t.h('\1', 2) != 3 || t.dots(6, 1) != 6) return 63;
+    return 42;
+}

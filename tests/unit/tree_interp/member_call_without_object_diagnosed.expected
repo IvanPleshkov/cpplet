@@ -1,0 +1,15 @@
+<unknown>:24:49: error: call to the non-static member function 'F::h' without an object
+<unknown>:25:43: error: call to the non-static member function 'F::h' without an object
+<unknown>:15:33: error: call to the non-static member function 'F::h' without an object
+<unknown>:16:37: error: call to the non-static member function 'F::h' without an object
+<unknown>:17:37: error: call to the non-static member function 'Base::b' without an object
+<unknown>:18:38: error: call to the non-static member function 'F::over' without an object
+<unknown>:19:43: error: call to the non-static member function 'F::t' without an object
+<unknown>:20:39: error: call to the non-static member function 'F::virt' without an object
+<unknown>:21:32: error: call to the non-static member function 'F::operator()' without an object
+<unknown>:22:32: error: call to the non-static member function 'F::operator+' without an object
+<unknown>:23:28: error: call to the non-static member function 'F::operator=' without an object
+<unknown>:26:38: error: call to the non-static member function 'F::h' without an object
+<unknown>:27:39: error: call to the non-static member function 'F::h' without an object
+<unknown>:37:25: error: call to the non-static member function 'F::h' without an object
+<unknown>:34:29: error: call to the non-static member function 'C<int>::h' without an object

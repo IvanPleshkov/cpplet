@@ -1,0 +1,23 @@
+// #1936 — a member of a class template defined with another number of
+// parameters, another qualifier or another built-in type of a parameter
+// than any declaration has, and a static member of another type.
+template <class T>
+struct S {
+    int cv(T) const;
+    int count(T, int);
+    int type(T, int);
+    int two(T, int);
+    int two(T, char*);
+    S(T, int);
+};
+template <class T> int S<T>::cv(T) { return 2; }
+template <class T> int S<T>::count(T) { return 2; }
+template <class T> int S<T>::type(T, long) { return 2; }
+template <class T> int S<T>::two(T, const char*) { return 2; }
+template <class T> S<T>::S(T, int, int) {}
+struct V { static int v; static const char* p; };
+long V::v = 5;
+char* V::p = nullptr;
+int main() {
+    return V::v;
+}

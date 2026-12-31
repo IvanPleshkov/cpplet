@@ -9,14 +9,15 @@
 // SPELLED parameter types, so this test's original shape (`f(int)`
 // against in-class `f(int)` / `f(double)`) now places fine and lives on
 // in tree_interp/out_of_line_template_member_overloads.in. What is
-// still unplaceable is a definition spelled differently from the
-// declaration it defines: a top-level `const` on a parameter is dropped
-// from the signature ([dcl.fct]/5), so `f(int)` below IS the definition
-// of `f(const int)` — but nothing at this phase normalizes that away,
-// and `f(double)` keeps name+arity from deciding on its own.
+// still unplaceable is a definition whose parameter is spelled by another
+// name than in the declaration it defines, beside an overload that is
+// spelled by another name too: no name is looked up at this phase, so
+// `f(int)` below may be the definition of `f(Whole)` or of `f(Real)`.
+using Whole = int;
+using Real = double;
 template <class T> struct Box {
-    int f(const int a);
-    int f(double a);
+    int f(Whole a);
+    int f(Real a);
 };
 template <class T> int Box<T>::f(int a) { return a + 1; }
 
