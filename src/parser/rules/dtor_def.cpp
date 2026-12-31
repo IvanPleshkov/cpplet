@@ -34,8 +34,8 @@ public:
         // virtual base destructor may carry a virt-specifier-seq. Left
         // unabsorbed the whole member stays unfolded and the derived
         // destructor silently never runs (#684).
-        bool dtor_is_final = false;
-        body_idx = absorb_virt_specifiers(p, body_idx, &dtor_is_final);
+        bool dtor_is_final = false, dtor_is_override = false;
+        body_idx = absorb_virt_specifiers(p, body_idx, &dtor_is_final, &dtor_is_override);
         if (body_idx == static_cast<std::size_t>(-1)) return {};
         // A prospective destructor's trailing requires-clause
         // ([class.dtor]/4, [dcl.decl.general]/1): `~P() requires C<T> {}`.
@@ -59,6 +59,7 @@ public:
         auto rep = fresh(NodeKind::DtorDef, *tilde, *b);
         rep->is_noexcept = spec_noexcept;
         rep->is_final = dtor_is_final;
+        rep->is_override = dtor_is_override;
         rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
         rep->children.push_back(std::move(p.children[body_idx]));
         // After the body: consumers read the body at children[1].

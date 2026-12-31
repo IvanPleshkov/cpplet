@@ -4770,8 +4770,7 @@ struct ClassIntoScalarCheck {
         const Class* d = dt->class_def;
         const Class* v = vt->class_def;
         if (!d || !v || d == v) return false;
-        if (callable_select::class_is_base_of(d, v) || callable_select::class_is_base_of(v, d))
-            return false;
+        if (callable_select::class_is_base_of(d, v)) return false;
         if (converts_somehow(v) || is_closure(v) || is_closure(d)) return false;
         if (callable_select::class_declares_ctor_template(d)) return false;
         return type_is_certain(value);

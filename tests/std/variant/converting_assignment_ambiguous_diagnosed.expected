@@ -1,1 +1,1 @@
-<unknown>:11:5: error: no assignment operator of the class takes these operands
+<unknown>:11:9: error: no viable conversion from 'int' to 'std::variant<long int, long long int>'

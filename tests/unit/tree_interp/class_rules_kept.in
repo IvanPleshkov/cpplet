@@ -1,0 +1,130 @@
+// Overriding, final overriders, constructors and references that are right, beside class_rules_diagnosed.in and
+// constructor_leaves_out_diagnosed.in.
+struct A {
+    virtual ~A() = default;
+    virtual int f(int) const & { return 1; }
+    virtual A* clone() const { return new A(*this); }
+    virtual operator int() const { return 1; }
+    virtual int operator()(int) { return 1; }
+};
+struct B : A {
+    ~B() override = default;
+    int f(int) const & override { return 2; }
+    B* clone() const override { return new B(*this); }
+    operator int() const override { return 2; }
+    int operator()(int) final { return 2; }
+};
+struct C final : B { int f(int x) const & final { return x; } C* clone() const override { return new C(*this); } };
+int covariant() { C c; A& a = c; A* p = a.clone(); const int r = p->f(38) + int(*p) + (*p)(1); delete p; return r; }
+
+// `override` after a trailing return type and after a ref-qualifier; members of these names.
+struct T {
+    virtual auto t() -> int { return 1; }
+    virtual auto u() const -> int { return 1; }
+    virtual int* p() { return nullptr; }
+    virtual auto q() noexcept -> int { return 1; }
+    virtual int r() && { return 1; }
+    virtual const int& w() & { static int z = 1; return z; }
+    int final = 1;
+    virtual ~T() {}
+};
+struct U : T {
+    int override = 3;
+    auto t() -> int override { return 42; }
+    auto u() const -> int override;
+    auto p() -> int* override { return &override; }
+    auto q() noexcept -> int final { return 2; }
+    int r() && override { return 5; }
+    auto w() & -> const int& override { return override; }
+};
+auto U::u() const -> int { return 7; }
+int trailing() {
+    U u;
+    T& t = u;
+    return t.t() == 42 && t.u() == 7 && *t.p() == 3 && t.q() == 2 && static_cast<T&&>(u).r() == 5 && t.w() == 3 && t.final == 1;
+}
+
+// One parameter-type-list in two spellings.
+struct L {
+    virtual int f(int*) { return 1; }
+    virtual int f(const int*) const { return 2; }
+    virtual int g(int a[3]) { return 3; }
+    virtual int h(const int) { return 4; }
+    virtual int k(int (int)) { return 5; }
+};
+struct M : L {
+    int f(int*) override { return 11; }
+    int f(const int*) const override { return 12; }
+    int g(int* a) override { return 13; }
+    int h(int) override { return 14; }
+    int k(int (*)(int)) override { return 15; }
+};
+int spellings() { M m; L& l = m; const L& c = m; int x = 0; return l.f(&x) + c.f(&x) + l.g(&x) + l.h(1) + l.k(nullptr); }
+
+// The final overrider of a function of a virtual base, on either path to it.
+struct I { virtual int f() = 0; virtual ~I() = default; };
+struct Other { virtual int f() { return 1; } virtual ~Other() = default; };
+struct V : virtual I {};
+struct W : virtual I { int f() override { return 42; } };
+struct VW : V, W {};
+struct WV : W, V {};
+struct IO : I, Other {};             // `Other::f` does not override `I::f`
+struct Both : IO { int f() override { return 42; } };
+struct N1 : I {};
+struct N2 : I { int f() override { return 1; } };
+struct N21 : N2, N1 {};
+static_assert(!__is_abstract(VW) && !__is_abstract(WV) && __is_abstract(IO) && !__is_abstract(Both) && __is_abstract(N21));
+int overriders() { VW a; WV b; Both c; I& i = a; I& j = b; Other& o = c; return i.f() == 42 && j.f() == 42 && o.f() == 42; }
+
+// What a constructor names, and what needs no name.
+struct N { int v; N(int x) : v(x) {} };
+template <class X> struct TB { X v; TB(X x) : v(x) {} };
+struct Injected : TB<int> { Injected() : TB(42) {} };
+template <class X> struct InjectedToo : TB<X> { InjectedToo() : InjectedToo::TB(42) {} };
+struct Tried : N { int w; Tried() try : N(20), w(22) {} catch (...) {} };
+struct Aggregate { int a, b; };
+struct Kept {
+    int& r; const int c; N n; N d = 3; int left; Aggregate g; const int k = 4; int arr[3];
+    Kept(int& x) : r(x), c(1), n(2) { left = 32; }
+    Kept(int& x, int) : Kept(x) {}
+    Kept() = delete;
+};
+template <class... Bs> struct Mix : Bs... { Mix(Bs... b) : Bs(b)... {} };
+struct Shared { int v; Shared(int x) : v(x) {} };
+struct S1 : virtual Shared { S1() : Shared(1) {} };
+struct S2 : S1 { S2() : Shared(42) {} };
+int constructors() {
+    int i = 0;
+    Kept k(i, 1);
+    Tried t;
+    Mix<N, TB<int>> m(N(1), TB<int>(2));
+    return Injected().v == 42 && InjectedToo<int>().v == 42 && t.v + t.w == 42 && k.left + k.c + k.n.v + k.d.v + k.k == 42
+        && m.N::v + m.TB<int>::v == 3 && S2().v == 42;
+}
+
+// A derived object from one of its base, where a constructor or an assignment takes it.
+struct P { int v = 42; };
+struct Q : P { Q() {} Q(const P& p) : P(p) {} };
+struct R : P { R& operator=(const P& p) { v = p.v; return *this; } };
+Q made(P p) { return p; }
+int from_a_base() { P p; Q q = p; q = p; R r; r.v = 0; r = p; return made(p).v == 42 && q.v == 42 && r.v == 42; }
+
+// `const` is a better conversion function than `const volatile`.
+struct Pair { int a, b; };
+struct Cell {
+    Pair p;
+    operator Pair() const volatile { return {1, 2}; }
+    operator Pair() const { return p; }
+};
+int volatile_or_not() { Cell c{{40, 2}}; Pair p = c; Pair q(c); p = c; return p.a + q.b == 42; }
+
+int main() {
+    if (covariant() != 42) return 50;
+    if (!trailing()) return 51;
+    if (spellings() != 65) return 52;
+    if (!overriders()) return 53;
+    if (!constructors()) return 54;
+    if (!from_a_base()) return 55;
+    if (!volatile_or_not()) return 56;
+    return 42;
+}

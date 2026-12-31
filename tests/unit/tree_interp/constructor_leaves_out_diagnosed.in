@@ -1,0 +1,21 @@
+// A constructor that does not initialize a member or a base that has no default constructor, or a reference or a const:
+// the member was left as it was.
+struct N { N(int); };
+struct Member { N n; Member() {} Member(int) : n(1) {} };
+struct Base : N { Base() {} Base(int) : N(1) {} };
+struct Reference { int& r; int i; Reference() : i(1) {} Reference(int& x) : r(x) {} };
+struct Const { const int c; Const(); Const(int) : c(1) {} Const(long) : Const(1) {} };
+Const::Const() {}
+struct Deleted { Deleted() = delete; };
+struct Holds { Deleted d; int i; Holds() : i(2) {} };
+template <class T> struct Of { T t; Of() {} Of(int) : t(1) {} };
+struct Down : N { using N::N; Down(const N& n) : N(n) {} };
+struct Up {}; struct From : Up {};
+Of<int> fine;
+int main() {
+    Of<N> made(1);
+    Of<N> left;
+    Up u;
+    From f = u;
+    return 0;
+}

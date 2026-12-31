@@ -1,0 +1,7 @@
+<unknown>:19:5: error: no viable conversion from 'Up' to 'From' (no constructor of the destination takes it, and it has no conversion function)
+<unknown>:4:22: error: the constructor does not initialize the member 'n': default-initialization of a class without a default constructor
+<unknown>:5:19: error: the constructor does not initialize the base 'N': default-initialization of a class without a default constructor
+<unknown>:6:35: error: the constructor does not initialize the member 'r': a reference is initialized without a value
+<unknown>:8:1: error: the constructor does not initialize the member 'c': default-initialization leaves an object of a const type without a value
+<unknown>:10:34: error: the constructor does not initialize the member 'd': default-initialization calls a deleted default constructor
+<unknown>:11:37: error: the constructor does not initialize the member 't': default-initialization of a class without a default constructor

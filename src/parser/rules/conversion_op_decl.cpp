@@ -158,10 +158,12 @@ public:
         after_pg = absorb_exception_spec(p, after_pg, &spec_noexcept,
                                          &exception_condition);
         if (after_pg == static_cast<std::size_t>(-1)) return {};
+        bool is_final = false, is_override = false;
         while (true) {
             const Node* t2 = p.children[after_pg].get();
             if (t2 && t2->kind == NodeKind::NameRef
                 && (t2->text == "override" || t2->text == "final")) {
+                (t2->text == "final" ? is_final : is_override) = true;
                 after_pg = index_alive_offset(p, after_pg, 1);
                 if (after_pg == static_cast<std::size_t>(-1)) return {};
                 continue;
@@ -276,6 +278,8 @@ public:
         if (is_const) rep->keyword_id = KeywordId::Const;
         rep->punct_id = ref_qual;
         rep->is_volatile_method = is_volatile;
+        rep->is_final = is_final;
+        rep->is_override = is_override;
         rep->is_noexcept = spec_noexcept;
         rep->is_deleted = is_deleted;
         rep->is_pure_virtual = is_pure_virtual;

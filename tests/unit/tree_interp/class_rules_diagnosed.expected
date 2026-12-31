@@ -1,0 +1,12 @@
+<unknown>:10:21: error: 'f' is marked 'override' and overrides no function of a base
+<unknown>:11:23: error: 'f' is marked 'override' and overrides no function of a base
+<unknown>:12:22: error: 'plain' is marked 'override' and overrides no function of a base
+<unknown>:13:20: error: 'g' overrides a function of 'A' that is 'final'
+<unknown>:14:22: error: the virtual function 'f' returns 'long', and the function of 'A' that it overrides 'int'
+<unknown>:16:22: error: the virtual function 'h' returns 'Unrelated*', and the function of 'A' that it overrides 'A*'
+<unknown>:17:21: error: 'f' is marked 'final' and is not virtual
+<unknown>:19:18: error: the base 'Last' is a 'final' class
+<unknown>:20:36: error: 'f' is marked 'override' and overrides no function of a base
+<unknown>:23:5: error: no object is made of the abstract class 'A'
+<unknown>:24:12: error: no object is made of the abstract class 'A'
+<unknown>:27:12: error: no object is made of the abstract class 'NoSuch'

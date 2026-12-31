@@ -1405,9 +1405,10 @@ struct NodePayload {
     bool is_noexcept = false;
     // Set on `ClassDecl` (and `FuncDecl`/`FuncDef` for member
     // functions) when the source spelled the contextual `final`
-    // keyword. cpplet doesn't enforce final-ness for inheritance
-    // yet — the flag is consumed by the `__is_final(T)` intrinsic.
+    // keyword: read by `__is_final(T)` and by class_rules_check.cpp.
     bool is_final = false;
+    // ... `override`, on a member function, a conversion function or a destructor.
+    bool is_override = false;
     // #852 — set on `FuncDecl` / `FuncDef` / `ConversionOpDecl` when
     // the member's cv-qualifier-seq ([dcl.fct]/7) spelled `volatile`.
     // The CONST half of that sequence lands in `keyword_id` instead,

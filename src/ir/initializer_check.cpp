@@ -453,6 +453,75 @@ struct InitializerCheck {
         }
     }
 
+    // The members and bases that the constructor `made_by` of `cls` leaves to a default constructor that they do not have,
+    // or without the value that a reference or a const needs ([class.base.init]/9).
+    void read_left_out(const ::Node& cls, const ::Node& made_by) {
+        const Scope* const inside = st.scope_for(&cls);
+        const Declaration* const of = inside ? inside->owning_decl : nullptr;
+        if (!of || cls.keyword_id == KeywordId::Union || made_by.is_defaulted || made_by.is_deleted) return;
+        std::unordered_set<std::string_view> members;
+        std::vector<const Declaration*> bases;
+        bool bases_known = true;
+        const auto is_member = [&](const ::Node& name) {
+            const auto* const found = name.kind == NodeKind::NameRef ? inside->find_direct(name.text) : nullptr;
+            return found && std::any_of(found->begin(), found->end(),
+                                        [](const Declaration* d) { return d && d->kind == DeclKind::Variable; });
+        };
+        const auto read_list = [&](const ::Node& list) {
+            for (const auto& init : list.children) {
+                const ::Node* const target = init ? child_at(*init, 0) : nullptr;
+                if (!target || init->is_pack || init->kind != NodeKind::MemInit) return false;
+                if (is_member(*target)) {
+                    members.insert(target->text);
+                    continue;
+                }
+                const Declaration* const named = names_type(target)
+                    ? class_decl_for_type(*target, st, inside, st.instance_registry()) : nullptr;
+                if (named == of || target->text == of->name) return false;   // another constructor does it
+                // `TB(42)` for the base `TB<int>`: the injected name.
+                if (!named || named->is_template) bases_known = false;
+                else bases.push_back(named);
+            }
+            return true;
+        };
+        for (const auto& part : made_by.children) {
+            if (part && part->kind == NodeKind::MemInitList && !read_list(*part)) return;
+            if (part && part->kind == NodeKind::TryStmt)   // `D() try : B(1) { … } catch (…) { … }`
+                for (const auto& inner : part->children)
+                    if (inner && inner->kind == NodeKind::MemInitList && !read_list(*inner)) return;
+        }
+        const auto left_out = [&](const ::Node& type, const std::string& what) {
+            const char* const error = type.kind == NodeKind::ReferenceType ? "a reference is initialized without a value"
+                : semantics::default_initialization_error(type, /*const_rule=*/true, st, inside);
+            if (error) report(made_by, "the constructor does not initialize " + what + ": " + error);
+        };
+        // (A virtual base is initialized by the class of the whole object.)
+        const auto read_base = [&](const ::Node& spec) {
+            const ::Node* const type = child_at(spec, 0);
+            const Declaration* const base = bases_known && type && !spec.is_pack && !spec.int_value
+                ? class_decl_for_type(*type, st, inside, st.instance_registry()) : nullptr;
+            if (base && std::find(bases.begin(), bases.end(), base) == bases.end())
+                left_out(*type, "the base '" + std::string(base->name) + "'");
+        };
+        for (const auto& part : cls.children) {
+            if (part && part->kind == NodeKind::BaseSpec) read_base(*part);
+            if (part && part->kind == NodeKind::BaseSpecList)
+                for (const auto& spec : part->children)
+                    if (spec && spec->kind == NodeKind::BaseSpec) read_base(*spec);
+            if (!part || part->kind != NodeKind::ClassBody) continue;
+            for (const auto& m : part->children) {
+                const ::Node* const member = m && m->kind == NodeKind::DeclModifierList && !m->children.empty()
+                    ? m->children.back().get() : m.get();
+                const ::Node* const name = member && member->kind == NodeKind::VarDecl && member->children.size() == 2
+                    ? child_at(*member, 1) : nullptr;
+                const auto* const found = name && !members.count(name->text) ? inside->find_direct(name->text) : nullptr;
+                if (found && std::any_of(found->begin(), found->end(), [&](const Declaration* d) {
+                        return d && d->ast_node == member && !d->is_static_member; }) && child_at(*member, 0))
+                    left_out(*child_at(*member, 0), "the member '" + std::string(name->text) + "'");
+            }
+        }
+    }
+
     static bool names_type(const ::Node* n) {
         if (!n) return false;
         if (n->kind == NodeKind::NameRef || n->kind == NodeKind::QualifiedName)
@@ -475,6 +544,11 @@ void record_ill_formed_initializers(Module& m, SymbolTable& st, const ::Node& ro
     v.read(root, &st.root(), nullptr);
     for (const auto& f : m.functions) {
         const ::Node* const body = !f ? nullptr : f->out_of_line_definition ? f->out_of_line_definition : f->ast_back;
+        if (body && body->kind == NodeKind::CtorDef && f->is_constructor && f->owning_class && f->owning_class->ast_back
+            && f->owning_class->ast_back->kind == NodeKind::ClassDecl && !tree_has_dependent_name_ref(*body)) {
+            v.fn = f.get();
+            v.read_left_out(*f->owning_class->ast_back, *body);
+        }
         if (!body || v.read_bodies.count(body) || tree_has_dependent_name_ref(*body)) continue;
         v.fn = f.get();
         if (body->kind != NodeKind::ClassDecl) {

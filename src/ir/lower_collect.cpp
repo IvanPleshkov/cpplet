@@ -1256,6 +1256,8 @@ bool return_class_derives_from(const Class* derived, const Class* base) {
     return false;
 }
 
+}  // namespace
+
 // [class.virtual]/8 — covariant return types. `D::f` overrides
 // `B::f` even with a DIFFERENT return type, provided both returns
 // are pointers to classes (or both references to classes, of the
@@ -1281,8 +1283,6 @@ bool is_covariant_return(TypePtr base_ret, TypePtr derived_ret) {
     }
     return return_class_derives_from(d->class_def, b->class_def);
 }
-
-}  // namespace
 
 // Two virtuals match for "override" purposes if they share a
 // name, take the same param-type sequence (excluding the
@@ -1444,6 +1444,8 @@ bool return_needs_adjustment(const ::target::Target& tg, const Function* base,
     return true;
 }
 
+}  // namespace
+
 // #2300 T7d-3 — may `a` and `b` share a vcall offset (Itanium 2.5.2;
 // clang's `MethodsCanShareVCallOffset`)? Two destructors always; else the
 // same name, parameter types and qualifiers — `matches_override` without
@@ -1458,6 +1460,8 @@ bool same_virtual_signature(const Function* a, const Function* b) {
             return false;
     return true;
 }
+
+namespace {
 
 void collect_ancestors(Class* cls, std::vector<Class*>& out) {
     for (Class* b : cls->bases) {

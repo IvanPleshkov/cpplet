@@ -28,6 +28,9 @@ public:
         // of type bool, which has no address, so this `&` is the
         // ref-qualifier of a declarator that folds later.
         if (operand->kind == NodeKind::NoexceptExpr) return {};
+        // `int f() const & override;`: no expression stands among the members of a class.
+        if (p.kind == NodeKind::ClassBody && operand->kind == NodeKind::NameRef
+            && (operand->text == "override" || operand->text == "final")) return {};
         // `&Name<...>`, `*Name<&x>::get()` must wait for the template
         // choice, but an unmatched `<` is a comparison. Let the operator
         // bind first in that case (#905), so binary-op never receives a

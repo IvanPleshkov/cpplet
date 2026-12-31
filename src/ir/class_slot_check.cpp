@@ -93,7 +93,6 @@ struct ClassSlotCheck {
         // One name under two `Class*` is one type (the #1024 decoys).
         if (!to || !from || to == from || to->name == from->name) return;
         if (callable_select::class_is_base_of(to, from)
-            || callable_select::class_is_base_of(from, to)
             || class_converts_somehow(from) || class_is_lambda_closure(from)
             || class_is_lambda_closure(to)
             || callable_select::class_declares_ctor_template(to)) {

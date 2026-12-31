@@ -55,7 +55,7 @@ int main() {
     std::streampos pos(5);
     std::mbstate_t state{};
     pos.state(state);
-    if (pos + 2 != std::streampos(7) || !std::mbsinit(&state)) return 61;
-    state = (pos + 1).state();
+    if (pos + std::streamoff(2) != std::streampos(7) || !std::mbsinit(&state)) return 61;
+    state = (pos + std::streamoff(1)).state();
     return std::mbsinit(&state) ? 42 : 62;
 }

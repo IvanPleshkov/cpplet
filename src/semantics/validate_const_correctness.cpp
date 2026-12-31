@@ -730,11 +730,12 @@ struct Checker {
     // const-qualified type T, T shall be a const-default-constructible
     // class type"), and a constexpr object shall be initialized
     // ([dcl.constexpr]/10). A class `T` (`const S s;` is valid with a
-    // user-provided default constructor), an array, a reference, `auto`,
+    // user-provided default constructor), an array, `auto`,
     // a dependent type, an `extern` declaration (`extern "C" const int
     // z;` too), a qualified name and a class scope (a static member
     // declaration) are not judged. A NAMESPACE-scope `const int z;` is a
     // definition too ([basic.def]/2), as ill-formed as the block-scope one.
+    // A reference is one without `const` too ([dcl.ref]/5).
     void check_uninitialized_const(const Node& var, Scope* s,
                                    const Node* mods) const {
         if (var.children.size() != 2 || !s
@@ -762,8 +763,10 @@ struct Checker {
         }
         const Node* type = child_at(var, 0);
         const Node* name = child_at(var, 1);
-        if (!type || !name || name->kind != NodeKind::NameRef || name->text.empty()
-            || type->kind == NodeKind::ReferenceType) {
+        if (!type || !name || name->kind != NodeKind::NameRef || name->text.empty()) return;
+        if (type->kind == NodeKind::ReferenceType) {   // [dcl.ref]/5
+            if (!diag.has_error_at(loc_of(*name)))
+                diag.error(loc_of(*name), "the reference '" + std::string(name->text) + "' requires an initializer");
             return;
         }
         if (!is_constexpr && !declared_const(type)) return;

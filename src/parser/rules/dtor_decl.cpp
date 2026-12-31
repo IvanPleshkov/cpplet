@@ -39,8 +39,8 @@ public:
         // `~B() override;` / `~B() final = default;` — the virt-specifier
         // -seq sits between the exception-spec and the `= default` /
         // `;` terminator (#684).
-        bool dtor_is_final = false;
-        after_pg = absorb_virt_specifiers(p, after_pg, &dtor_is_final);
+        bool dtor_is_final = false, dtor_is_override = false;
+        after_pg = absorb_virt_specifiers(p, after_pg, &dtor_is_final, &dtor_is_override);
         if (after_pg == static_cast<std::size_t>(-1)) return {};
         // A prospective destructor's trailing requires-clause before
         // `= default` / `= delete` / `;` ([class.dtor]/4):
@@ -95,6 +95,7 @@ public:
         auto rep = fresh(NodeKind::DtorDecl, *tilde, *term);
         rep->is_noexcept = spec_noexcept;
         rep->is_final = dtor_is_final;
+        rep->is_override = dtor_is_override;
         rep->is_defaulted = is_defaulted;
         rep->is_pure_virtual = is_pure_virtual;
         rep->is_deleted = is_deleted;

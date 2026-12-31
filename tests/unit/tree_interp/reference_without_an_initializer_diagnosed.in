@@ -1,0 +1,13 @@
+// `int& r;` names nothing ([dcl.ref]/5); an `extern` one, a member and a parameter do not need an initializer here.
+extern int& far;
+struct S { int& member; static int& shared; };
+int& alone;
+int f(int& parameter) {
+    int& local;
+    static const int& kept;
+    int all[2] = {1, 2};
+    for (int& x : all) parameter += x;
+    try { throw 1; } catch (int& e) { parameter += e; }
+    return parameter;
+}
+int main() { return 0; }

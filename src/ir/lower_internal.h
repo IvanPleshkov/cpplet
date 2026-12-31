@@ -397,6 +397,12 @@ void record_unrelated_class_slots(
 // there (destructor_check.cpp). `declaration_of`: that of a variable.
 void record_invalid_destructions(
     Module& m, SymbolTable& st, const std::function<const Declaration*(const ::Node&)>& declaration_of);
+// ... and for each class that breaks a rule of its bases, or object of an abstract class (class_rules_check.cpp).
+void record_broken_class_rules(Module& m, SymbolTable& st);
+// Do the return types of an overriding function and of the overridden one differ as [class.virtual]/8 allows?
+bool is_covariant_return(TypePtr base_ret, TypePtr derived_ret);
+// One name, parameter types and qualifiers, or two destructors ([class.virtual]/2).
+bool same_virtual_signature(const Function* a, const Function* b);
 // #2828 -- and for each initializer that a class or an array is not made from (initializer_check.cpp).
 void record_ill_formed_initializers(Module& m, SymbolTable& st, const ::Node& root);
 // #3141 — [class.temporary]/6 and /4: of the temporaries a reference
@@ -1243,6 +1249,7 @@ public:
         record_invalid_destructions(
             *module_, st_, [this](const Node& n) { return access_declaration_of(n); });
         record_ill_formed_initializers(*module_, st_, root);
+        record_broken_class_rules(*module_, st_);
         verify_class_into_scalar_stores();     // always on — a class
                                                // object stored into a
                                                // non-class slot is an
@@ -7278,12 +7285,14 @@ private:
     static Function* pick_by_implicit_object(
             const std::vector<Function*>& cands, bool src_const, int src_category) {
         Function* best = nullptr;
-        for (Function* m : cands)
-            if (!best || compare_object_bindings(object_binding(*m, src_const, src_category),
-                                                 object_binding(*best, src_const, src_category), src_category == 2) > 0)
-                best = m;
+        for (Function* m : cands) {
+            const int order = !best ? 1 : compare_object_bindings(object_binding(*m, src_const, src_category),
+                                                                  object_binding(*best, src_const, src_category), src_category == 2);
+            if (order > 0 || (order == 0 && volatile_member(*best) && !volatile_member(*m))) best = m;
+        }
         return best;
     }
+    static bool volatile_member(const Function& m) { return m.ast_back && m.ast_back->is_volatile_method; }
     static ObjectBinding object_binding(const Function& m, bool src_const, int src_category) {
         using Ref = Function::RefQualifier;
         return {m.is_const_method && !src_const,
@@ -7293,7 +7302,8 @@ private:
     }
     static bool same_implicit_object(const Function& a, const Function& b, bool src_const, int src_category) {
         return compare_object_bindings(object_binding(a, src_const, src_category),
-                                       object_binding(b, src_const, src_category), src_category == 2) == 0;
+                                       object_binding(b, src_const, src_category), src_category == 2) == 0
+            && volatile_member(a) == volatile_member(b);
     }
 
     // #1223 r3 / #1488 r2 — the LOUD half of `viable_on_object`: a

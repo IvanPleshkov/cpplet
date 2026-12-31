@@ -80,12 +80,12 @@ std::optional<Match> try_match(Node& p, std::size_t i, bool list) {
     NodePtr exception_condition;
     after_pg = absorb_exception_spec(p, after_pg, &spec_noexcept, &exception_condition);
     if (after_pg == static_cast<std::size_t>(-1)) return std::nullopt;
-    bool fn_is_final = false;
+    bool fn_is_final = false, fn_is_override = false;
     while (true) {
         const Node* t2 = p.children[after_pg].get();
         if (t2 && t2->kind == NodeKind::NameRef
             && (t2->text == "override" || t2->text == "final")) {
-            if (t2->text == "final") fn_is_final = true;
+            (t2->text == "final" ? fn_is_final : fn_is_override) = true;
             after_pg = advance(after_pg);
             if (after_pg == static_cast<std::size_t>(-1)) return std::nullopt;
             continue;
@@ -104,6 +104,8 @@ std::optional<Match> try_match(Node& p, std::size_t i, bool list) {
         if (trail && is_type_kind(trail->kind)) {
             trailing_ret_idx = index_alive_offset(p, after_pg, 1);
             after_pg = index_alive_offset(p, after_pg, 2);
+            // `auto f() -> int override` ([dcl.decl.general]/5).
+            after_pg = absorb_virt_specifiers(p, after_pg, &fn_is_final, &fn_is_override);
             if (after_pg == static_cast<std::size_t>(-1)) return std::nullopt;
         }
     }
@@ -179,6 +181,7 @@ std::optional<Match> try_match(Node& p, std::size_t i, bool list) {
     if (is_defaulted) rep->is_defaulted = true;
     rep->is_noexcept = spec_noexcept;
     rep->is_final = fn_is_final;
+    rep->is_override = fn_is_override;
     rep->is_pure_virtual = is_pure_virtual;
     rep->is_deleted = is_deleted;
     rep->deleted_reason = deleted_reason;

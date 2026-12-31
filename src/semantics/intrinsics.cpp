@@ -1060,7 +1060,9 @@ bool any_in_hierarchy(const Declaration* d, bool (*pred)(const Node&), SymbolTab
 
 // A pure virtual function of a hierarchy, and the last declaration that overrides it. A function of a
 // virtual base is one function on all the paths to it (`shared`).
-struct FinalOverrider { const Node* function; const Scope* scope; const Node* origin; bool shared; };
+struct FinalOverrider { const Node* function; const Scope* scope; const Node* origin;
+    // Up to the nearest virtual base, `shared`: the classes that lead to the subobject with the function.
+    std::vector<const Declaration*> path; bool shared; };
 
 std::vector<bool> virtual_bases(const Node& class_decl) {   // for each base specifier
     std::vector<bool> out;
@@ -1083,19 +1085,25 @@ void collect_overriders(const Declaration* d, std::vector<FinalOverrider>& last,
     if (!body) return;
     const std::vector<const Declaration*> bases = bases_made(*d, st, waits);
     const std::vector<bool> is_virtual = virtual_bases(*d->ast_node);
-    for (std::size_t i = 0; i < bases.size(); ++i) {
-        const std::size_t before = last.size();
-        collect_overriders(bases[i], last, st, waits, depth + 1);
-        if (is_virtual.size() == bases.size() && is_virtual[i])
-            for (std::size_t k = before; k < last.size(); ++k) last[k].shared = true;
+    for (std::size_t i = 0; i < bases.size(); ++i) {   // no function of a base overrides one of another base
+        std::vector<FinalOverrider> of_base;
+        collect_overriders(bases[i], of_base, st, waits, depth + 1);
+        for (FinalOverrider& f : of_base) {
+            if (f.shared) continue;
+            f.path.push_back(bases[i]);
+            f.shared = is_virtual.size() == bases.size() && is_virtual[i];
+        }
+        last.insert(last.end(), of_base.begin(), of_base.end());
     }
     // An overrider on one path to a virtual base is the final one on the others ([class.virtual]/2).
-    std::vector<const Node*> overridden;
+    std::vector<const FinalOverrider*> overridden;
     for (const FinalOverrider& f : last)
-        if (f.shared && f.function != f.origin) overridden.push_back(f.origin);
-    last.erase(std::remove_if(last.begin(), last.end(), [&](const FinalOverrider& f) {
-        return f.shared && f.function == f.origin
-            && std::find(overridden.begin(), overridden.end(), f.origin) != overridden.end(); }), last.end());
+        if (f.shared && f.function != f.origin) overridden.push_back(&f);
+    std::vector<FinalOverrider> kept;
+    for (const FinalOverrider& f : last)
+        if (!f.shared || f.function != f.origin || std::none_of(overridden.begin(), overridden.end(), [&](const FinalOverrider* o) {
+                return o->origin == f.origin && o->path == f.path; })) kept.push_back(f);
+    last = std::move(kept);
     last.erase(std::remove_if(last.begin(), last.end(),
                               [](const FinalOverrider& f) { return is_dtor_node(*f.function); }), last.end());
     const auto name_of = [](const Node& fn) {
@@ -1115,7 +1123,7 @@ void collect_overriders(const Declaration* d, std::vector<FinalOverrider>& last,
             f.function = fn;
             f.scope = d->introduced_scope;
         }
-        if (fn->is_pure_virtual) last.push_back({fn, d->introduced_scope, fn, false});
+        if (fn->is_pure_virtual) last.push_back({fn, d->introduced_scope, fn, {}, false});
     }
 }
 

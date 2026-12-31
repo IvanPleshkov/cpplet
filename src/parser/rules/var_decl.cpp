@@ -55,6 +55,9 @@ public:
             && !(is_spec_decl && p.kind == NodeKind::ClassBody
                  && under_folded_template_head(p, i))) return {};
         if (!third) return {};
+        // `auto f() -> int override;` in a class.
+        if (p.kind == NodeKind::ClassBody && (n->text == "override" || n->text == "final")
+            && left_is_trailing_return_arrow(p, i)) return {};
 
         // No-init form: `Type Name ;`
         if (is_punct(third, PunctuatorId::Semicolon)) {

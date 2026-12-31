@@ -1,0 +1,10 @@
+// A virtual base and a base of the same class are two objects: an overrider of one leaves the function of the other pure.
+#include <type_traits>
+struct A { virtual int f() = 0; };
+struct B : A { int f() override { return 1; } };
+struct C : virtual B, virtual A {};
+struct D : virtual A { int f() override { return 2; } };
+struct E : D, virtual A {};
+struct F : B, virtual A { int f() override { return 3; } };
+template <class T> int pick() { if constexpr (std::is_abstract_v<T>) return 0; else { T t; return t.f(); } }
+int main() { return pick<C>() == 0 && pick<E>() == 2 && pick<F>() == 3 && pick<B>() == 1 ? 42 : 50; }

@@ -1,0 +1,29 @@
+// What a class owes to its bases, and objects of an abstract class: each of these was accepted without a word.
+struct A {
+    virtual int f(int);
+    virtual int g() const final;
+    virtual A* h();
+    virtual int k() = 0;
+    int plain();
+    virtual ~A();
+};
+struct NoSuch : A { int f(long) override; };                    // another parameter
+struct NotConst : A { int f(int) const override; };             // another qualifier
+struct OfPlain : A { int plain() override; };                   // `A::plain` is not virtual
+struct Final : A { int g() const; };                            // `A::g` is final
+struct Returns : A { long f(int); };                            // another type
+struct Unrelated {};
+struct Pointer : A { Unrelated* h() override; };                // not derived from `A`
+struct FinalAlone { int f() final; };                           // not virtual
+struct Last final {};
+struct AfterLast : Last {};
+template <class T> struct Of : A { int f(T) override; int k() override { return 1; } };
+int uses(Of<long>*);
+int main() {
+    A a;
+    A* p = new A;
+    Of<int> good;
+    Of<char> bad;
+    static NoSuch s;
+    return 0;
+}

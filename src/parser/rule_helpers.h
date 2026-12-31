@@ -1537,12 +1537,14 @@ inline bool is_no_value_type(const Node& t) {
 // seen (feeds `Node::is_final`, i.e. the `__is_final` intrinsic).
 inline std::size_t absorb_virt_specifiers(const Node& parent,
                                           std::size_t idx,
-                                          bool* out_is_final = nullptr) {
+                                          bool* out_is_final = nullptr,
+                                          bool* out_is_override = nullptr) {
     while (idx != static_cast<std::size_t>(-1) && idx < parent.children.size()) {
         const Node* tok = parent.children[idx].get();
         if (!tok || tok->kind != NodeKind::NameRef) break;
         if (tok->text != "override" && tok->text != "final") break;
         if (tok->text == "final" && out_is_final) *out_is_final = true;
+        if (tok->text == "override" && out_is_override) *out_is_override = true;
         idx = index_alive_offset(parent, idx, 1);
     }
     return idx;
