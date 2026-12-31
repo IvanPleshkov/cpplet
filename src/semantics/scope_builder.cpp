@@ -9,6 +9,7 @@
 #include "semantics/builtin_kinds.h"
 #include "semantics/deduce.h"
 #include "semantics/constraint.h"
+#include "semantics/declaration_identity.h"
 #include "semantics/default_args.h"
 #include "semantics/desugar_tuple_like_bindings.h"
 #include "semantics/canonical_name.h"
@@ -4796,117 +4797,6 @@ Scope* qualified_template_id_head(SymbolTable& st, const Node& wrapped,
     return owner;
 }
 
-// #2842 — the redeclaration test for a class specialisation. A
-// specialisation may be declared without a body and defined later
-// ([temp.expl.spec]/1, [temp.spec.partial]/1); both declare ONE entity,
-// and two declarations of a template entity are the same one when their
-// template-heads and argument lists are EQUIVALENT ([temp.over.link]/5-7:
-// token for token, a template parameter matching the parameter at the
-// same position of the other head). The written trees are compared under
-// that positional renaming — never by deduction, which would merge two
-// distinct partial specialisations whose patterns merely absorb each
-// other under different constraints.
-bool spec_trees_equivalent(const Node* a, const Node* b,
-                           const std::vector<std::string_view>& a_names,
-                           const std::vector<std::string_view>& b_names) {
-    if (!a || !b) return a == b;
-    if (a->kind != b->kind || a->keyword_id != b->keyword_id
-        || a->punct_id != b->punct_id || a->is_pack != b->is_pack
-        || a->int_value != b->int_value
-        || a->is_noexcept != b->is_noexcept
-        || a->is_volatile_method != b->is_volatile_method
-        || a->type_modifiers != b->type_modifiers
-        || a->float_spelling() != b->float_spelling()
-        || a->ud_suffix != b->ud_suffix
-        || a->children.size() != b->children.size()) {
-        return false;
-    }
-    if (a->text != b->text) {
-        bool renamed = false;
-        for (std::size_t i = 0; i < a_names.size() && !a->text.empty();
-             ++i) {
-            if (a_names[i] == a->text) {
-                renamed = b_names[i] == b->text;
-                break;
-            }
-        }
-        if (!renamed) return false;
-    } else if (!a->text.empty()) {
-        // The same spelling must not name a parameter on only one side
-        // (`template<class T, class U> S<T, U>` vs `<class U, class T>
-        // S<T, U>` are two different patterns).
-        for (std::size_t i = 0; i < a_names.size(); ++i) {
-            const bool in_a = a_names[i] == a->text;
-            const bool in_b = b_names[i] == b->text;
-            if (in_a != in_b) return false;
-        }
-    }
-    for (std::size_t i = 0; i < a->children.size(); ++i) {
-        if (!spec_trees_equivalent(a->children[i].get(), b->children[i].get(),
-                                   a_names, b_names)) {
-            return false;
-        }
-    }
-    return true;
-}
-
-void normalize_template_signature_type(NodePtr& type, SymbolTable& st,
-                                       const Scope* scope);
-
-// Do two trees with the same spelling name different entities: the `A` of one namespace and the `A` of another,
-// `::A` beside `A`? Each name is looked up where it stands, and an alias is read through, so `n::B` and `m::B` differ
-// if they are aliases of different classes, and not if both are `int`. What lookup does not find is no difference.
-bool names_differ(const Node* a, const Scope* a_scope, const Node* b, const Scope* b_scope, SymbolTable& st,
-                  const std::vector<std::string_view>& parameters, int depth = 0) {
-    struct Named {
-        SmallVec<const Declaration*, 4> found;
-        const Node* type = nullptr;
-        const Scope* scope = nullptr;
-    };
-    const auto read = [&](const Node* n, const Scope* scope) {
-        Named out{{}, n, scope};
-        for (int hop = 0; hop < 32 && n && scope; ++hop) {
-            if (n->kind != NodeKind::NameRef && n->kind != NodeKind::QualifiedName) return out;
-            LookupRequest req;
-            req.from_scope = const_cast<Scope*>(scope);
-            req.tu = n->tu_index;
-            if (n->kind == NodeKind::NameRef) req.path.push_back(n->text);
-            else for (const auto& c : n->children) {
-                if (!c || c->kind != NodeKind::NameRef) return out;
-                req.path.push_back(c->text);
-            }
-            apply_global_qualifier(st, *n, req);
-            const LookupResult hit = lookup_visible_at(st, req, n->tu_order);
-            out.found.clear();
-            for (const Declaration* const d : hit.candidates) out.found.push_back(d);
-            const Declaration* const d = hit.candidates.size() == 1 ? hit.candidates[0] : nullptr;
-            const Node* const made = d && d->kind == DeclKind::Type && !d->is_template ? d->ast_node : nullptr;
-            const std::size_t slot = made && made->kind == NodeKind::UsingAliasDecl ? 1 : 0;
-            if (!made || (slot == 0 && made->kind != NodeKind::TypedefDecl) || made->children.size() <= slot
-                || !d->owning_scope) return out;
-            n = made->children[slot].get();
-            scope = d->owning_scope;
-            out = Named{{}, n, scope};
-        }
-        return out;
-    };
-    if (!a || !b || depth > 32) return false;
-    if (a->kind == NodeKind::NameRef
-        && std::find(parameters.begin(), parameters.end(), a->text) != parameters.end()) return false;
-    const Named x = read(a, a_scope);
-    const Named y = read(b, b_scope);
-    if (!x.type || !y.type) return false;
-    if (!x.found.empty() && !y.found.empty())
-        return x.found.size() != y.found.size() || !std::equal(x.found.begin(), x.found.end(), y.found.begin());
-    if (x.type->kind != y.type->kind) return !x.found.empty() || !y.found.empty();
-    // `X<T>::type`: the names after the first are looked up in it.
-    const std::size_t n = std::min(x.type->children.size(), y.type->children.size());
-    for (std::size_t i = 0; i < (x.type->kind == NodeKind::QualifiedName ? std::min<std::size_t>(n, 1) : n); ++i)
-        if (names_differ(x.type->children[i].get(), x.scope, y.type->children[i].get(), y.scope, st, parameters,
-                         depth + 1)) return true;
-    return false;
-}
-
 // The parts of a specialisation's TemplateDecl that make up its
 // identity: the parameter list, the head's requires-clause (type-
 // constraints are already folded into it), and the written arguments.
@@ -5095,54 +4985,6 @@ void register_specialization_body(SymbolTable& st, const Node& wrapped,
 // the primary, with specs reached through the side table.
 // #2271: a function specialization belongs to the primary whose
 // substituted function type it declares, not the first same-name template.
-void normalize_template_signature_type(NodePtr& type, SymbolTable& st,
-                                       const Scope* scope) {
-    // Scope construction precedes the ordinary name-resolution pass.
-    // Normalize owned signature copies with lookup from each declaration's
-    // own scope, so an already-declared alias has its usual type identity.
-    auto pin_name = [&](NodePtr& n, const Scope* scope) {
-        if (!n) return;
-        if (!n->resolved_decl && (n->kind == NodeKind::NameRef
-                                  || n->kind == NodeKind::QualifiedName)) {
-            LookupRequest req;
-            req.kind = LookupKind::TypeOnly;
-            req.from_scope = const_cast<Scope*>(scope);
-            if (n->kind == NodeKind::NameRef) req.path.push_back(n->text);
-            else {
-                for (const auto& c : n->children) {
-                    if (!c || c->kind != NodeKind::NameRef) {
-                        req.path.clear(); break;
-                    }
-                    req.path.push_back(c->text);
-                }
-            }
-            if (!req.path.empty()) {
-                apply_global_qualifier(st, *n, req);
-                const LookupResult hit = lookup(st, req);
-                if (!hit.is_ambiguous && hit.candidates.size() == 1)
-                    n->resolved_decl = const_cast<Declaration*>(hit.candidates[0]);
-            }
-        }
-    };
-    auto normalize = [&](auto&& self, NodePtr& n, const Scope* scope,
-                         int depth) -> void {
-        if (!n || depth > 16) return;
-        pin_name(n, scope);
-        const Node* peeled = peel_type_alias_chain(n.get(), st, scope, nullptr);
-        if (peeled && peeled != n.get()) n = deep_copy(*peeled);
-        for (std::size_t k = 0; k < n->children.size(); ++k) {
-            // A template head is not a type argument: expanding an alias
-            // template's bare head would discard its argument bindings.
-            if (n->kind == NodeKind::TemplateId && k == 0) {
-                pin_name(n->children[k], scope);
-                continue;
-            }
-            self(self, n->children[k], scope, depth + 1);
-        }
-    };
-    normalize(normalize, type, scope, 0);
-}
-
 // The declarations in `owner` of which a specialisation named `name` may be one: for
 // `operator int` each conversion function template, `operator T` as well as `operator U*`.
 std::vector<Declaration*> declarations_specialised_as(const Scope& owner, const Node& name, SymbolTable& st) {
@@ -5316,64 +5158,6 @@ bool function_specializations_name_same_entity(const Node* a_args,
         normalize_template_signature_type(b, st, scope);
         if (!spec_trees_equivalent(a.get(), b.get(), kNoNames, kNoNames)) {
             return false;
-        }
-    }
-    return true;
-}
-
-// #2363: names/defaults may change between declarations; parameter
-// kinds, pack positions and the types of value parameters may not.
-bool template_parameter_lists_match(const Node& old, const Node& fresh,
-        SymbolTable& st, const Scope* old_scope, const Scope* new_scope,
-        std::unordered_map<std::string_view, std::string_view> renamed = {}) {
-    if (old.children.size() != fresh.children.size()) return false;
-    for (std::size_t i = 0; i < old.children.size(); ++i) {
-        const Node* a = old.children[i].get();
-        const Node* b = fresh.children[i].get();
-        if (!a || !b) continue;
-        if (a->kind != b->kind || a->is_pack != b->is_pack) return false;
-        const auto an = ast_helpers::template_param_name(*a);
-        const auto bn = ast_helpers::template_param_name(*b);
-        if (!an.empty() && !bn.empty()) renamed[an] = bn;
-        if (a->kind == NodeKind::TemplateTemplateParam) {
-            if (!a->children.empty() && !b->children.empty()
-                && !template_parameter_lists_match(*a->children[0], *b->children[0],
-                    st, old_scope, new_scope, renamed)) return false;
-        } else if (a->kind == NodeKind::TemplateNonTypeParam
-                   && !a->children.empty() && !b->children.empty()) {
-            NodePtr at = deep_copy(*a->children[0]);
-            NodePtr bt = deep_copy(*b->children[0]);
-            normalize_template_signature_type(at, st, old_scope);
-            normalize_template_signature_type(bt, st, new_scope);
-            auto rename = [&](auto&& self, Node& n) -> void {
-                if (n.kind == NodeKind::NameRef) {
-                    const auto hit = renamed.find(n.text);
-                    if (hit != renamed.end()) { n.text = hit->second; n.resolved_decl = nullptr; }
-                }
-                for (std::size_t j = 0; j < n.children.size(); ++j) {
-                    // Only the head of a qualified-id names a parameter.
-                    if (n.kind == NodeKind::QualifiedName && j > 0) continue;
-                    if (n.children[j]) self(self, *n.children[j]);
-                }
-            };
-            rename(rename, *at);
-            // NTTPs apply the same array/function adjustment and discard
-            // the same top-level cv as function parameters. Ask the shared
-            // canonical parameter speller through a function-type shell.
-            auto signature = [](NodePtr t) {
-                auto fn = std::make_unique<Node>(); fn->kind = NodeKind::FunctionType;
-                auto result = std::make_unique<Node>(); result->kind = NodeKind::BuiltinType;
-                result->keyword_id = KeywordId::Void;
-                auto pl = std::make_unique<Node>(); pl->kind = NodeKind::ParamList;
-                auto pd = std::make_unique<Node>(); pd->kind = NodeKind::ParamDecl;
-                pd->children.push_back(std::move(t)); pl->children.push_back(std::move(pd));
-                fn->children.push_back(std::move(result)); fn->children.push_back(std::move(pl));
-                return fn;
-            };
-            NodePtr af = signature(std::move(at)), bf = signature(std::move(bt));
-            std::string ak, bk;
-            if (canonical::spell(*af, ak, st.target_info())
-                && canonical::spell(*bf, bk, st.target_info()) && ak != bk) return false;
         }
     }
     return true;

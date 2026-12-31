@@ -1,0 +1,6 @@
+<unknown>:4:29: error: 'this' can appear only once in a capture list
+<unknown>:5:30: error: 'this' can appear only once in a capture list
+<unknown>:9:18: error: 'x' can appear only once in a capture list
+<unknown>:10:19: error: 'x' can appear only once in a capture list
+<unknown>:11:18: error: the parameter 'x' has the name of a capture
+<unknown>:12:33: error: the parameter 'y' has the name of a capture

@@ -1,0 +1,19 @@
+<unknown>:24:20: error: redefinition of 'X'
+<unknown>:26:13: error: redefinition of 'X'
+<unknown>:5:20: error: redefinition of 'v'
+<unknown>:7:18: error: redefinition of 'n'
+<unknown>:9:20: error: redefinition of 'c'
+<unknown>:11:20: error: redefinition of 'i'
+<unknown>:13:45: error: redefinition of 'w'
+<unknown>:15:23: error: redefinition of 'y'
+<unknown>:17:20: error: redefinition of 'd'
+<unknown>:19:20: error: redefinition of 'l' as another type
+<unknown>:21:1: error: redefinition of 'k' as another type
+<unknown>:28:1: error: redefinition of 'r'
+<unknown>:30:1: error: redefinition of 'o'
+<unknown>:35:8: error: redefinition of 'E1'
+<unknown>:36:1: error: redefinition of 'E1'
+<unknown>:38:1: error: redefinition of 's' as different kind of symbol
+<unknown>:39:1: error: redefinition of 'm' as different kind of symbol
+<unknown>:32:15: error: redefinition of 'f'
+<unknown>:33:15: error: redefinition of 'a'

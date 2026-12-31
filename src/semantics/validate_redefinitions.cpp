@@ -43,71 +43,6 @@ using ast_helpers::child_at;   // #1052 D1 — one definition
 // their uniqueness is their own business — this pass never judges them.
 using ast_helpers::is_synthesised_name;   // #1052 D1 — one definition
 
-// ---------------------------------------------------------------------
-// Type spelling for signature comparison
-// ---------------------------------------------------------------------
-
-// Appends a spelling of the type node `t` to `out`. Returns false when the
-// shape cannot be compared safely, in which case the caller must drop the
-// whole declaration.
-//
-// The bar for "safe" is: two types that spell the same MUST be the same
-// type. `ReferenceType` fails that bar — the parser folds `T&` and `T&&`
-// into the identical node (there is no rvalue-ref marker anywhere on
-// `Node`), so `f(int&)` / `f(int&&)`, a legal overload pair, would read as
-// a redefinition. Template-ids, member pointers, `decltype`, packs and
-// bare function types are unspelled for the same reason: their identity
-// depends on machinery that has not run yet.
-bool spell_type(const Node* t, std::string& out) {
-    if (!t) return false;
-    switch (t->kind) {
-        case NodeKind::BuiltinType:
-            out += "b";
-            out += std::to_string(static_cast<int>(t->keyword_id));
-            out += ".";
-            // #1872: the IDENTITY bits — `f(int)` / `f(signed int)` are
-            // one function, `f(char)` / `f(signed char)` two.
-            out += std::to_string(static_cast<int>(
-                builtin_identity_modifiers(t->keyword_id, t->type_modifiers)));
-            return true;
-        case NodeKind::NameRef:
-            if (t->text.empty()) return false;
-            out += "n";
-            out += std::string(t->text);
-            return true;
-        case NodeKind::QualifiedName:
-            out += "q";
-            for (const auto& c : t->children) {
-                if (!c || c->kind != NodeKind::NameRef) return false;
-                out += std::string(c->text);
-                out += "::";
-            }
-            return true;
-        case NodeKind::PointerType:
-            out += "P(";
-            if (!spell_type(child_at(*t, 0), out)) return false;
-            out += ")";
-            return true;
-        case NodeKind::QualifiedType:
-            out += "Q";
-            out += std::to_string(static_cast<int>(t->keyword_id));
-            out += "(";
-            if (!spell_type(child_at(*t, 0), out)) return false;
-            out += ")";
-            return true;
-        // `T[N]` decays to `T*` as a parameter type, so only the element
-        // type is part of the signature — the bound is deliberately not
-        // spelled.
-        case NodeKind::ArrayType:
-            out += "P(";
-            if (!spell_type(child_at(*t, 0), out)) return false;
-            out += ")";
-            return true;
-        default:
-            return false;
-    }
-}
-
 // Resolve the named leaves of a non-template parameter in the declaration's
 // own scope before asking the shared type-identity reader. Unmodelled types
 // are not a proof of a conflicting declaration.
@@ -837,79 +772,6 @@ struct Checker {
         return p;
     }
 
-    // A signature key for a namespace-scope / block-scope function
-    // definition: name plus the spelled parameter types. Returns false
-    // when any part is unspellable.
-    //
-    // Class members are deliberately out of scope: `int get();` and
-    // `int get() const;` are distinct overloads that share this key, and
-    // the cv/ref-qualifier does not live on the FuncDef node.
-    static bool signature_key(const Node& fn, std::string& out) {
-        const Node* name = child_at(fn, 1);
-        const Node* params = child_at(fn, 2);
-        if (!params || params->kind != NodeKind::ParamList) return false;
-        // #1411 — an OUT-OF-LINE definition (`int ns::g(int v) { … }`,
-        // `void C::m() { … }`) spells its declarator as a
-        // `QualifiedName`, which this pass used to refuse outright, so
-        // writing the same one TWICE in one region was accepted in
-        // silence while the in-namespace spelling of the same mistake
-        // was diagnosed. The qualified path is the key: every
-        // component must be a plain `NameRef` (a template-id or a
-        // decltype qualifier is not judged), and the trailing cv- /
-        // ref-qualifier joins the key because THOSE are what make
-        // `int C::get()` and `int C::get() const` two different
-        // members — the very reason the bare-NameRef arm below stays
-        // restricted to namespace scope.
-        if (name && name->kind == NodeKind::QualifiedName
-            && name->children.size() >= 2) {
-            out.clear();
-            for (const auto& c : name->children) {
-                if (!c || c->kind != NodeKind::NameRef || c->text.empty()) {
-                    return false;
-                }
-                if (!out.empty()) out += "::";
-                out.append(c->text.data(), c->text.size());
-            }
-            if (fn.keyword_id == KeywordId::Const) out += " const";
-            if (fn.punct_id == PunctuatorId::Amp) out += " &";
-            if (fn.punct_id == PunctuatorId::LogicalAnd) out += " &&";
-            out += "(";
-        } else if (name && name->kind == NodeKind::NameRef
-                   && !name->text.empty()) {
-            out = std::string(name->text);
-            out += "(";
-        } else {
-            return false;
-        }
-        if (!is_void_param_list(*params)) {
-            for (const auto& c : params->children) {
-                if (!c) return false;
-                if (c->kind == NodeKind::VariadicEllipsis) {
-                    out += "...,";
-                    continue;
-                }
-                if (c->kind != NodeKind::ParamDecl) return false;
-                if (c->is_pack) return false;
-                // [dcl.fct]/5: a parameter's TOP-LEVEL cv is
-                // not part of the function type, so `h(const int)` and
-                // `h(int)` define ONE function twice. Spelled with the
-                // qualifier, the two keys differed and the second body
-                // silently became an overload the ranker then picked by
-                // declaration order (run/local/1052rv-f.in).
-                const Node* pt = child_at(*c, 0);
-                while (pt && pt->kind == NodeKind::QualifiedType
-                       && (pt->keyword_id == KeywordId::Const
-                           || pt->keyword_id == KeywordId::Volatile)) {
-                    pt = child_at(*pt, 0);
-                }
-                if (!spell_type(pt, out)) return false;
-                out += ",";
-            }
-        }
-        out += ")";
-        return true;
-    }
-
     // A node the rule-rewriting parser never reduced. Its presence among a
     // region's children means the region did not parse: `std/type_traits`
     // leaves `template` `<` `size_t Len` … stranded in the namespace body
@@ -939,80 +801,23 @@ struct Checker {
         return true;
     }
 
-    // `Root` / `NamespaceBody` / `Block` are the declarative regions this
-    // pass judges. Only direct children count, which is exactly the C++
-    // rule: a nested block, a `for`-init declaration and a class body are
+    // The variables of a `Block`: the names of namespaces and classes are for `validate_redeclarations`. Only direct
+    // children count, which is exactly the C++ rule: a nested block, a `for`-init declaration and a class body are
     // all separate regions and appear as separate nodes here.
-    void check_region(Node& region) {
-        if (!region_parsed_cleanly(region)) return;
-        // #798: under `--program` the merged Root holds EVERY TU's
-        // top-level declarations as siblings, and "redefinition" is a
-        // per-TU rule — two TUs may each declare `static int helper()`
-        // or reopen their own unnamed namespace. Prefixing the key with
-        // the declaration's TU stamp keeps the check exactly as strict
-        // WITHIN one TU and silent across TUs. Cross-TU duplicates of
-        // externally-linked entities are not this pass's business: the
-        // ProgramMerger has already dropped or diagnosed them by the
-        // time we run. Single-TU runs stamp 0 everywhere, so the prefix
-        // is constant and the behaviour is byte-identical.
-        auto tu_key = [](std::string base, const Node& d) {
-            if (d.tu_index != 0) {
-                base += '\x01';
-                base += std::to_string(d.tu_index);
-            }
-            return base;
-        };
-        std::unordered_set<std::string> vars;
-        std::unordered_set<std::string> funcs;
-        // A variable and a template of variables cannot share a name ([temp.pre]).
-        std::unordered_set<std::string> variable_templates;
-        for (auto& raw : region.children) {
-            if (!raw) continue;
-            if (raw->kind == NodeKind::TemplateDecl) {
-                const Node* const inner = template_wrapped_decl(*raw);
-                const Node* const name = inner && inner->kind == NodeKind::VarDecl ? child_at(*inner, 1) : nullptr;
-                if (!name || name->kind != NodeKind::NameRef || name->text.empty()) continue;
-                std::string key = tu_key(std::string(name->text), *inner);
-                if (vars.count(key)) diag.error(loc_of(*inner), "redefinition of '" + std::string(name->text) + "'");
-                variable_templates.insert(std::move(key));
-                continue;
-            }
-            Peeled p = peel_modifiers(*raw);
-            if (!p.decl || p.disqualified) continue;
-            Node& d = *p.decl;
-            if (d.kind == NodeKind::VarDecl) {
-                const Node* name = child_at(d, 1);
-                if (!name || name->kind != NodeKind::NameRef) continue;
-                if (name->text.empty()) continue;
-                if (is_synthesised_name(name->text)) continue;
-                // C++26 / P2169 — `_` is a placeholder: redeclaring it in
-                // the same region is explicitly allowed, the earlier name
-                // just becomes unnameable.
-                if (name->text == "_") continue;
-                const std::string key = tu_key(std::string(name->text), d);
-                if (!vars.insert(key).second || variable_templates.count(key)) {
-                    diag.error(loc_of(d), "redefinition of '"
-                                              + std::string(name->text)
-                                              + "'");
-                }
-            } else if (d.kind == NodeKind::FuncDef) {
-                std::string key;
-                if (!signature_key(d, key)) continue;
-                const Node* name = child_at(d, 1);
-                // #1411 — a QualifiedName declarator carries no text of
-                // its own; the entity's name is its LAST component.
-                if (name && name->kind == NodeKind::QualifiedName
-                    && !name->children.empty()
-                    && name->children.back()) {
-                    name = name->children.back().get();
-                }
-                if (!name) continue;
-                if (!funcs.insert(tu_key(std::move(key), d)).second) {
-                    diag.error(loc_of(d), "redefinition of '"
-                                              + std::string(name->text)
-                                              + "'");
-                }
-            }
+    void check_block(Node& block) {
+        if (!region_parsed_cleanly(block)) return;
+        std::unordered_set<std::string_view> seen;
+        for (auto& raw : block.children) {
+            if (!raw || raw->kind == NodeKind::TemplateDecl) continue;
+            const Peeled p = peel_modifiers(*raw);
+            if (!p.decl || p.disqualified || p.decl->kind != NodeKind::VarDecl) continue;
+            const Node* const name = child_at(*p.decl, 1);
+            // C++26 / P2169 — `_` is a placeholder: redeclaring it in the same region is explicitly allowed, the
+            // earlier name just becomes unnameable.
+            if (!name || name->kind != NodeKind::NameRef || name->text.empty() || name->text == "_"
+                || is_synthesised_name(name->text)) continue;
+            if (!seen.insert(name->text).second)
+                diag.error(loc_of(*p.decl), "redefinition of '" + std::string(name->text) + "'");
         }
     }
 
@@ -1206,10 +1011,8 @@ struct Checker {
         if (!arity_only) check_control_body_redeclarations(n);
         if (!in_template) {
             switch (n.kind) {
-                case NodeKind::Root:
-                case NodeKind::NamespaceBody:
                 case NodeKind::Block:
-                    if (!arity_only) check_region(n);
+                    if (!arity_only) check_block(n);
                     break;
                 case NodeKind::SwitchStmt:
                     if (!arity_only) check_switch(n, inner);

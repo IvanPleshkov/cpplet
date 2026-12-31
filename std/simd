@@ -34,8 +34,10 @@ public:
     using abi_type = Abi;
     static constexpr size_t size() noexcept { throw 0; }
     constexpr basic_simd() noexcept = default;
-    template<class U> constexpr basic_simd(U&&) noexcept { throw 0; }
-    template<class G> constexpr explicit basic_simd(G&& gen) { throw 0; }
+    template<class U> requires is_constructible_v<T, U>
+    constexpr explicit(!is_convertible_v<U, T>) basic_simd(U&&) noexcept { throw 0; }
+    template<class G> requires is_convertible_v<decltype(declval<G&>()(integral_constant<size_t, 0>())), T>
+    constexpr explicit basic_simd(G&& gen) { throw 0; }
     template<class U, class Flags> constexpr basic_simd(const U*, Flags) { throw 0; }
     template<class U, class Flags> constexpr void copy_from(const U*, Flags) { throw 0; }
     template<class U, class Flags> constexpr void copy_to(U*, Flags) const { throw 0; }

@@ -67,6 +67,7 @@
 #include "semantics/validate_out_of_line_defs.h"
 #include "semantics/validate_placeholders.h"
 #include "semantics/validate_pointer_init.h"
+#include "semantics/validate_redeclarations.h"
 #include "semantics/validate_redefinitions.h"
 #include "semantics/validate_requires.h"
 #include "semantics/validate_subscript_arity.h"
@@ -1424,6 +1425,7 @@ std::optional<int> Compiler::run_once(Stage stop) {
     STEP("validate_const_correctness", validate_const_correctness(st, diagnostics_, *root));
     STEP("validate_ambiguous_calls", validate_ambiguous_calls(st, diagnostics_, *root));
     STEP("validate_redefinitions", validate_redefinitions(st, diagnostics_, *root));
+    STEP("validate_redeclarations", validate_redeclarations(st, diagnostics_, *root));
     STEP("validate_out_of_line_defs", validate_out_of_line_defs(st, diagnostics_, *root));
     STEP("validate_subscript_arity", validate_subscript_arity(st, diagnostics_, *root));
     STEP("validate_fallthrough", validate_fallthrough(st, diagnostics_, *root));

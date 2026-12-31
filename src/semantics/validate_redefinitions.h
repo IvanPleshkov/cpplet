@@ -8,9 +8,10 @@ class SymbolTable;
 // of which surface downstream as a bare `exit 1` or as a runtime
 // "kind not yet supported: Placeholder":
 //
-//   1. redefinition of a variable in one declarative region
-//      ([basic.def.odr]/1)                    `int x = 1; int x = 2;`
-//   2. redefinition of a function                  `int f(){} int f(){}`
+//   1. redefinition of a variable in one block
+//      ([basic.def.odr]/1)                    `{ int x = 1; int x = 2; }`
+//   2. (a second function: `validate_redeclarations`, with the names of
+//      namespaces and classes)
 //   3. duplicate `case` values / two `default` labels in one switch
 //      ([stmt.switch]/5)
 //   4. a call with too few / too many arguments ([expr.call]/1), in both

@@ -1,0 +1,116 @@
+// Two parameter types are one if the aliases in them, each read where it is declared, name one type.
+template <class T> struct V { T* p; };
+template <class A, class B> inline constexpr bool same = false;
+template <class A> inline constexpr bool same<A, A> = true;
+
+namespace util { enum class Level { lo, hi }; using L = Level; struct E { int k; }; using Y = E; template <class T> struct B {}; using I = B<int>; }
+namespace net { enum class Level { lo, hi }; using L = Level; struct E { int k; }; using Y = E; template <class T> struct B {}; using I = B<int>; }
+struct E { int k; };
+
+int f(util::L) { return 1; }
+int f(net::L) { return 2; }
+int g(const util::Y&) { return 1; }
+int g(const net::Y&) { return 2; }
+int g(const E&) { return 3; }
+int h(util::Y*) { return 1; }
+int h(net::Y*) { return 2; }
+int h(E*) { return 3; }
+int v(V<util::Y>) { return 1; }
+int v(V<net::Y>) { return 2; }
+int v(V<E>) { return 3; }
+int i(util::I) { return 1; }
+int i(net::I) { return 2; }
+int p(int (*)(util::L)) { return 1; }
+int p(int (*)(net::L)) { return 2; }
+
+struct X { struct T { int k; }; using R = T; };
+struct Z { struct T { int k; }; using R = T; };
+struct S {
+    int which;
+    S(X::R) : which(1) {}
+    S(Z::R) : which(2) {}
+    int m(X::R) { return 1; }
+    int m(Z::R) { return 2; }
+    int n(X::R*);
+    int n(Z::R*);
+    operator util::L() const { return util::L::hi; }
+    operator net::L() const { return net::L::lo; }
+};
+int S::n(X::T*) { return 1; }
+int S::n(Z::T* z) { return z ? 3 : 2; }
+int operator<<(S&, util::Y) { return 1; }
+int operator<<(S&, net::Y) { return 2; }
+
+// One type by two ways.
+using C1 = const int; using C2 = C1; using Q = long; using W = Q;
+int one(C2);
+int one(int x) { return x; }
+int two(W*, util::L);
+int two(long* q, util::Level) { return *q; }
+
+// `const` on a reference is nothing, a reference to a reference is one.
+namespace n1 { using R = int&; using T = const R; using RR = int&&; using U = RR&; using K = const RR; }
+namespace n2 { using T = int&; using U = int&; using K = int&&; }
+using namespace n1;
+using namespace n2;
+struct M { int a(RR&); int b(R&&); int c(const R); int d(RR&&); };
+int M::a(int& x) { return x; }
+int M::b(int& x) { return x; }
+int M::c(int& x) { return x; }
+int M::d(int&& x) { return x; }
+
+// An alias template is what it stands for with the arguments.
+template <class T> using Id = T;
+template <class T, class U> using Second = Id<U>;
+template <class T> using Ptr = Id<T>*;
+template <class T> using LevelOf = typename T::R;
+int o(Id<util::Y>) { return 1; }
+int o(Id<net::Y>) { return 2; }
+int o(Second<E, int>) { return 3; }
+int o(Ptr<E>) { return 4; }
+int o(Ptr<util::E>) { return 5; }
+int o(LevelOf<X>) { return 6; }
+int o(LevelOf<Z>) { return 7; }
+struct O { int m(Id<int>*, Second<long, E>); int m(Ptr<long>, E); template <class T> int t(Id<T>, Ptr<T>); };
+int O::m(Ptr<int>, E) { return 8; }
+int O::m(long*, Id<E>) { return 9; }
+template <class U> int O::t(Id<U>, Ptr<U>) { return 10; }
+
+// `const` on an array is one of its elements.
+using A3 = int[3]; using A23 = A3[2];
+struct Arrays { int a(const A3&); int b(const A23*); int c(const A3); int d(volatile const A3&&); };
+int Arrays::a(const int (&x)[3]) { return x[0]; }
+int Arrays::b(const int (*x)[2][3]) { return (*x)[1][2]; }
+int Arrays::c(const int* x) { return x[1]; }
+int Arrays::d(const volatile int (&&x)[3]) { return x[2]; }
+
+int main() {
+    if (f(util::Level::hi) != 1 || f(net::Level::hi) != 2) return 50;
+    util::E a{}; net::E b{}; E c{};
+    if (g(a) != 1 || g(b) != 2 || g(c) != 3) return 51;
+    if (h(&a) != 1 || h(&b) != 2 || h(&c) != 3) return 52;
+    if (v(V<util::E>{}) != 1 || v(V<net::E>{}) != 2 || v(V<E>{}) != 3) return 53;
+    if (i(util::B<int>{}) != 1 || i(net::B<int>{}) != 2) return 54;
+    int (*fu)(util::Level) = f; int (*fn)(net::Level) = f;
+    if (p(fu) != 1 || p(fn) != 2) return 55;
+    X::T x{}; Z::T z{};
+    S s(x), t(z);
+    if (s.which != 1 || t.which != 2 || s.m(x) != 1 || s.m(z) != 2 || s.n(&x) != 1 || s.n(&z) != 3) return 56;
+    if ((s << a) != 1 || (s << b) != 2) return 57;
+    if (static_cast<util::Level>(s) != util::Level::hi || static_cast<net::Level>(s) != net::Level::lo) return 58;
+    long q = 7;
+    if (one(5) != 5 || two(&q, util::L::lo) != 7) return 59;
+    int k = 1;
+    T r = k; r = 9;
+    U u = k; u += 1;
+    if (k != 10) return 60;
+    M m;
+    if (m.a(k) != 10 || m.b(k) != 10 || m.c(k) != 10 || m.d(3) != 3) return 61;
+    int n8 = 0; long n9 = 0;
+    if (o(a) != 1 || o(b) != 2 || o(1) != 3 || o(&c) != 4 || o(&a) != 5 || o(x) != 6 || o(z) != 7) return 63;
+    if (O{}.m(&n8, c) != 8 || O{}.m(&n9, c) != 9 || O{}.t(1, &n8) != 10) return 64;
+    Arrays arrays; int e[3] = {1, 2, 3}; int l[2][3] = {{}, {4, 5, 6}};
+    if (arrays.a(e) != 1 || arrays.b(&l) != 6 || arrays.c(e) != 2 || arrays.d(A3{7, 8, 9}) != 9) return 62;
+    static_assert(same<T, int&> && same<U, int&> && same<K, int&&>);
+    return 42;
+}

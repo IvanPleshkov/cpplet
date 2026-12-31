@@ -20,15 +20,13 @@
 // a `constraint_expr`.
 
 namespace std {
-template<class T> T* addressof(T& r) { return __builtin_addressof(r); }
+template<class T> T* addressof(T& r);
 template<class T> const T* addressof(const T&&) = delete;
 }
-// Second copy mirrors how <memory> and <utility> both ship
-// the canonical addressof. Without dedup the picker bails on
-// ambiguity.
+// The definition follows the declaration, as a header may declare what
+// another one defines. Without dedup the picker bails on ambiguity.
 namespace std {
 template<class T> T* addressof(T& r) { return __builtin_addressof(r); }
-template<class T> const T* addressof(const T&&) = delete;
 }
 
 int main() {

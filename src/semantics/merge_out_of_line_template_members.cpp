@@ -810,6 +810,28 @@ void keep_same_signature(std::vector<Slot>& found, const Node& def,
     }
 }
 
+// Do the qualifiers of two members or two built-in types of their parameters differ? The names of types may be aliases.
+bool certainly_another_member(const Node& decl, const Node& def) {
+    if (!same_member_quals(decl, def)) return true;
+    const auto lists = [](const Node& fn) -> const Node* {
+        for (const auto& c : fn.children)
+            if (c && c->kind == NodeKind::ParamList) return c.get();
+        return nullptr; };
+    const Node* const a = lists(decl);
+    const Node* const b = lists(def);
+    if (!a || !b || a->children.size() != b->children.size()) return false;
+    for (std::size_t i = 0; i < a->children.size(); ++i) {
+        const Node* const x = a->children[i] && !a->children[i]->children.empty() ? ast_helpers::peel_cv(a->children[i]->children[0].get()) : nullptr;
+        const Node* const y = b->children[i] && !b->children[i]->children.empty() ? ast_helpers::peel_cv(b->children[i]->children[0].get()) : nullptr;
+        if (x && y && x->kind == NodeKind::BuiltinType && y->kind == NodeKind::BuiltinType
+            && x->keyword_id != KeywordId::Auto && y->keyword_id != KeywordId::Auto
+            && (x->keyword_id != y->keyword_id
+                || builtin_identity_modifiers(x->keyword_id, x->type_modifiers)
+                       != builtin_identity_modifiers(y->keyword_id, y->type_modifiers))) return true;
+    }
+    return false;
+}
+
 bool find_splice_target(Node& body, NodeKind want, NodeKind want_alt,
                         const Node& name, const Node& def,
                         const std::vector<std::string_view>& from,
@@ -848,7 +870,8 @@ bool find_splice_target(Node& body, NodeKind want, NodeKind want_alt,
         }
         keep_same_signature(found, def, from, to);
     }
-    if (found.size() != 1) return false;
+    // The definition of another member is none of this one: `int f(int);` and `int S<T>::f(long) { … }`.
+    if (found.size() != 1 || certainly_another_member(*found.front().node(), def)) return false;
     out = found.front();
     return true;
 }

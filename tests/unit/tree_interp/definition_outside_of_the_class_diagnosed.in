@@ -1,0 +1,46 @@
+// [class.mfct.general]/3: a definition outside of the class is that of a declared member, and the only one. Each line
+// with a number is an error.
+struct A {
+    A(int) {}
+    ~A();
+    int f() { return 1; }
+    int g(int);
+    template <class T> int m(T);
+    static int x;
+};
+A::A(int) {}                                                                // 1
+A::~A() {}
+A::~A() {}                                                                  // 2
+int A::f() { return 2; }                                                    // 3
+int A::g(long) { return 2; }                                                // 4
+template <class T> int A::m(T) { return 1; }
+template <class U> int A::m(U) { return 2; }                                // 5
+int A::x = 1;
+int A::x = 2;                                                               // 6
+namespace n {
+template <class T, int N> struct B {
+    B(T);
+    int f(T);
+    int f(T*) { return 1; }
+    int g(int);
+    int h();
+    template <class U> int m(U);
+    static int x;
+};
+int p(int);
+}
+template <class T, int N> n::B<T, N>::B(T) {}
+template <class U, int M> n::B<U, M>::B(U) {}                               // 7
+template <class T, int N> int n::B<T, N>::f(T) { return 1; }
+template <class U, int M> int n::B<U, M>::f(U) { return 2; }                // 8
+template <class T, int N> int n::B<T, N>::f(T*) { return 2; }               // 9
+template <class T, int N> int n::B<T, N>::g(long) { return 2; }             // 10
+template <class T, int N> int n::B<T, N>::h() const { return 2; }           // 11
+template <class T, int N> int n::B<T, N>::k() { return 2; }                 // 12
+template <class T, int N> template <class U> int n::B<T, N>::m(U) { return 1; }
+template <class T, int N> template <class V> int n::B<T, N>::m(V) { return 2; }  // 13
+template <class T, int N> int n::B<T, N>::x = 1;
+template <class T, int N> int n::B<T, N>::x = 2;                            // 14
+int n::p(int) { return 1; }
+int n::p(const int) { return 2; }                                           // 15
+int main() { return 0; }

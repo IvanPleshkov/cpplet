@@ -1,0 +1,40 @@
+// [basic.def.odr]/1, [basic.scope.scope]: a second definition, or a name for two entities. Each line with a number is
+// an error.
+template <class T> struct V {};
+template <class T> int v(T) { return 1; }
+template <class U> int v(U) { return 2; }                           // 1
+template <int N> int n() { return N; }
+template <int M> int n() { return M + 1; }                          // 2
+template <class T> int c(const volatile T&) { return 1; }
+template <class T> int c(volatile const T&) { return 2; }           // 3
+template <class T> int i(T, signed) { return 1; }
+template <class T> int i(T, int) { return 2; }                      // 4
+template <class T> requires (sizeof(T) > 1) int w(T) { return 1; }
+template <class U> requires (sizeof(U) > 1) int w(U) { return 2; }  // 5
+template <class... T> int y(T...) { return 1; }
+template <class... U> int y(U...) { return 2; }                     // 6
+template <class T> int d(T a, decltype(a)*) { return 1; }
+template <class T> int d(T b, decltype(b)*) { return 2; }           // 7
+template <class T> using l = T;
+template <class T> using l = T*;                                    // 8
+typedef int k;
+typedef long k;                                                     // 9
+template <class T> struct X;
+template <class T> struct X<const volatile T> {};
+template <class T> struct X<volatile const T> {};                   // 10
+template <> struct X<signed> {};
+template <> struct X<int> {};                                       // 11
+int r(V<int>) { return 1; }
+int r(V<int>) { return 2; }                                         // 12
+int o(int (*)(int a)) { return 1; }
+int o(int(int b)) { return 2; }                                     // 13
+namespace m { int f() { return 1; } int a = 1; }
+namespace m { int f() { return 2; } }                               // 14
+namespace m { int a = 2; }                                          // 15
+enum { E1 };
+enum { E1 };                                                        // 16
+int E1 = 3;                                                         // 17
+int s();
+int s = 3;                                                          // 18
+int m = 2;                                                          // 19
+int main() { return 0; }

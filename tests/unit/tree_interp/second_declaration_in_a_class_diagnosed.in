@@ -1,0 +1,52 @@
+// [class.mem.general]/5: a member is declared once in its class. Each line with a number is an error.
+typedef int I;
+struct A {
+    int x;
+    int x;                                  // 1
+    int f(int) { return 1; }
+    int f(signed) { return 2; }             // 2
+    int g(int a[3]);
+    int g(int* a);                          // 3
+    int h(I);
+    long h(const int);                      // 4
+    int c() const;
+    int c() const { return 1; }             // 5
+    static int s();
+    int s() const;                          // 6
+    int r();
+    int r() &;                              // 7
+    A(int) {}
+    A(int) {}                               // 8
+    ~A() {}
+    ~A();                                   // 9
+    operator int() const;
+    operator signed() const;                // 10
+    using t = int;
+    using t = int;                          // 11
+    enum { E1 };
+    enum { E1 };                            // 12
+    struct N {};
+    struct N {};                            // 13
+    int y;
+    void y();                               // 14
+    template <class T> int m(T, int);
+    template <class U> int m(U, signed);    // 15
+    int operator+(int);
+    int operator+(int);                     // 16
+};
+template <class T> struct B {
+    T x;
+    T x;                                    // 17
+    B(T) {}
+    B(T) {}                                 // 18
+    int f(T, const T*);
+    int f(T, T const*);                     // 19
+};
+enum class E { a, b, a };                   // 20
+int p(int a, int a);                        // 21
+template <class T, class T> int q();        // 22
+int b(int a) {
+    int a = 2;                              // 23
+    return a;
+}
+int main() { return 0; }

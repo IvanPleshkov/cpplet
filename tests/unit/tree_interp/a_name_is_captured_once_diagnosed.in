@@ -1,0 +1,16 @@
+// [expr.prim.lambda.capture]/2 and /5: a name stands once in a capture list, and no parameter of the lambda has it.
+struct S {
+    int v = 1;
+    int f() { return [this, this] { return v; }(); }          // 1
+    int g() { return [*this, this] { return v; }(); }         // 2
+};
+int main() {
+    int x = 1, y = 2;
+    auto a = [x, x] { return x; };                            // 3
+    auto b = [&x, x = 3] { return x; };                       // 4
+    auto c = [x](int x) { return x; };                        // 5
+    auto d = [=, &x, &y](int z, int y) { return x + z; };     // 6
+    auto e = [=](int x) { return x + y; };
+    auto f = [x](int y) { int z = x; { int x = y; z += x; } return z; };
+    return 0;
+}

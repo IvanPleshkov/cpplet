@@ -1,0 +1,23 @@
+<unknown>:5:5: error: duplicate member 'x'
+<unknown>:7:5: error: class member 'f' cannot be redeclared
+<unknown>:9:5: error: class member 'g' cannot be redeclared
+<unknown>:11:5: error: class member 'h' cannot be redeclared
+<unknown>:13:5: error: class member 'c' cannot be redeclared
+<unknown>:15:5: error: class member 's' cannot be redeclared
+<unknown>:17:5: error: class member 'r' cannot be redeclared
+<unknown>:19:5: error: class member 'A' cannot be redeclared
+<unknown>:21:5: error: class member '~A' cannot be redeclared
+<unknown>:23:5: error: class member 'operator' cannot be redeclared
+<unknown>:25:5: error: class member 't' cannot be redeclared
+<unknown>:27:12: error: duplicate member 'E1'
+<unknown>:29:5: error: redefinition of 'N'
+<unknown>:31:5: error: redefinition of 'y' as different kind of symbol
+<unknown>:33:24: error: class member 'm' cannot be redeclared
+<unknown>:35:5: error: class member 'operator+' cannot be redeclared
+<unknown>:39:5: error: duplicate member 'x'
+<unknown>:41:5: error: class member 'B' cannot be redeclared
+<unknown>:43:5: error: class member 'f' cannot be redeclared
+<unknown>:45:22: error: redefinition of enumerator 'a'
+<unknown>:46:14: error: redefinition of parameter 'a'
+<unknown>:47:26: error: redefinition of template parameter 'T'
+<unknown>:49:5: error: redefinition of parameter 'a'

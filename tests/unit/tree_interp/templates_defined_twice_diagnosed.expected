@@ -13,5 +13,5 @@
 <unknown>:9:35: error: template 'h' is specialized before it is declared
 <unknown>:10:20: error: template 'D' is specialized before it is declared
 <unknown>:11:20: error: specialization of undeclared template 'never'
-<unknown>:16:56: error: redefinition of 'o'
-<unknown>:17:55: error: redefinition of 'q'
+<unknown>:16:56: error: redefinition of 'o' as different kind of symbol
+<unknown>:17:55: error: redefinition of 'q' as different kind of symbol
