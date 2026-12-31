@@ -1,0 +1,73 @@
+(Root
+  (TypedefDecl
+    (BuiltinType int)
+    (NameRef T
+      (TokenKw alignas
+        (ParenExpr
+          (IntegerLit 16)))))
+  (UsingAliasDecl
+    (NameRef U
+      (TokenKw alignas
+        (ParenExpr
+          (IntegerLit 8))))
+    (BuiltinType int))
+  (UsingAliasDecl
+    (NameRef V
+      (TokenKw alignas
+        (ParenExpr
+          (IntegerLit 4))))
+    (BuiltinType int))
+  (ClassDecl struct
+    (NameRef S)
+    (TokenKw alignas
+      (ParenExpr
+        (IntegerLit 32)))
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef a))))
+  (ClassDecl struct
+    (NameRef __anon_class_0)
+    (TokenKw alignas
+      (ParenExpr
+        (IntegerLit 8)))
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType char)
+        (NameRef c))))
+  (TypedefDecl
+    (NameRef __anon_class_0)
+    (NameRef W))
+  (DeclModifierList
+    (AttributeList
+      (NameRef aligned)
+      (ParenExpr
+        (IntegerLit 32)))
+    (VarDecl
+      (BuiltinType int)
+      (NameRef x
+        (TokenKw alignas
+          (ParenExpr
+            (IntegerLit 32))))))
+  (VarDecl
+    (BuiltinType int)
+    (NameRef y))
+  (ClassDecl struct
+    (NameRef Q)
+    (TokenKw alignas
+      (ParenExpr
+        (BinaryOp +
+          (IntegerLit 16)
+          (IntegerLit 16))))
+    (ClassBody struct
+      (DeclModifierList
+        (AttributeList
+          (CallExpr
+            (QualifiedName
+              (NameRef gnu)
+              (NameRef aligned))
+            (ArgList
+              (IntegerLit 8))))
+        (VarDecl
+          (BuiltinType int)
+          (NameRef m))))))

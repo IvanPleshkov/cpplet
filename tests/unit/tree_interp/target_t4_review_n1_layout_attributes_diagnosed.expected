@@ -1,1 +1,0 @@
-<unknown>:23:1: error: static_assert could not be evaluated: cps-interp: expression kind not yet supported: Placeholder "sizeof: type size unknown" (at 23:15)

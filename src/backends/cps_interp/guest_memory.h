@@ -43,8 +43,7 @@ namespace ir {
 
 class GuestMemory {
 public:
-    // `packed`: the program has a class without padding (`has_packed_class`), so a load or a store of an
-    // object that is no pointer may be misaligned.
+    // `packed`: the program has a class without padding (`has_packed_class`), so a load or a store may be misaligned.
     explicit GuestMemory(const ::target::Target& tg, bool packed = false);
     ~GuestMemory();
     GuestMemory(const GuestMemory&) = delete;

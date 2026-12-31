@@ -99,13 +99,19 @@ public:
             rep->children.push_back(std::move(name));
             return {f_idx + 1 - i, std::move(rep)};
         }
+        // `typedef int T __attribute__((aligned(16)));`: its attributes stand before the declaration, and `aligned` hangs on the
+        // name already (the decl-modifier rule).
+        const bool with_attributes = v && v->kind == NodeKind::DeclModifierList
+            && std::all_of(v->children.begin(), v->children.end() - 1, [](const NodePtr& c) { return c && c->kind == NodeKind::AttributeList; });
+        if (with_attributes) v = v->children.back().get();
         if (!v || v->kind != NodeKind::VarDecl) return {};
         if (v->children.size() < 2) return {};
 
         auto rep = fresh(NodeKind::TypedefDecl, *k, *v);
         const std::size_t v_idx = index_alive_offset(p, i, v_off);
-        rep->children.push_back(std::move(p.children[v_idx]->children[0]));
-        rep->children.push_back(std::move(p.children[v_idx]->children[1]));
+        Node& declared = with_attributes ? *p.children[v_idx]->children.back() : *p.children[v_idx];
+        rep->children.push_back(std::move(declared.children[0]));
+        rep->children.push_back(std::move(declared.children[1]));
         if (spec_idx != SIZE_MAX) {
             // Both nodes survive, in source order: the class definition
             // takes the replacement slot and the alias that names it

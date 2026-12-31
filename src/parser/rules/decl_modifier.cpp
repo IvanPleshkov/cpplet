@@ -1,5 +1,6 @@
 #include "parser/rules/all.h"
 #include "parser/rule_helpers.h"
+#include "parser/layout_attributes.h"
 
 using namespace rules;
 
@@ -146,6 +147,15 @@ public:
         // In an init-statement only a variable is declared.
         if (in_parens && d->kind != NodeKind::VarDecl
             && !is_modified_var_decl(d)) return {};
+
+        // GNU's `aligned` on a variable is its `alignas`. That of a member stays in the list, where the layout reads it.
+        if (m_is_attr && p.kind != NodeKind::ClassBody) {
+            if (Node* const name = declared_variable_name(*p.children[cur])) {
+                LayoutAttributes attributes;
+                read_layout_attributes(*m, attributes);
+                add_aligned_attributes(*name, attributes);
+            }
+        }
 
         // If the existing decl is already a modifier list, prepend onto
         // its children rather than nesting.

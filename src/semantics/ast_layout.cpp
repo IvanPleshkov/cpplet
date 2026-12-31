@@ -109,6 +109,14 @@ struct Ctx {
     AstLayoutRefusal* refusal = nullptr;
 };
 
+struct SizeAlign {
+    std::int64_t size = -1;
+    std::int64_t align = -1;
+    std::int64_t scalar_size = -1;   // of an arithmetic type or an enumeration, or of such an element
+};
+
+SizeAlign object_layout(const target::TypeShape& ts, Ctx& c);
+
 const AstRecord* class_record(const Declaration* d, Ctx& c, int depth);
 
 // A constant the description needs (an array bound, a bit-field width, an
@@ -422,8 +430,16 @@ bool describe_members(const Node& body, AstRecord& r, const Scope* scope,
         fs.no_unique_address = md.no_unique_address;
         fs.align_req = static_cast<std::uint64_t>(md.align_req);
         fs.packed = md.packed;
+        // The type of the member is an alias with GNU's `aligned`, which may lower the alignment.
+        const std::optional<std::int64_t> of_alias = alignment_of_alias(*m->children[0], [&](const Node& paren, const Scope* names) {
+            return alignas_of(paren, names, c, depth); });
+        if (!of_alias) return false;
+        if (*of_alias > 0) {
+            fs.packed = fs.packed || *of_alias < object_layout(fs.type, c).align;
+            fs.align_req = std::max(fs.align_req, static_cast<std::uint64_t>(*of_alias));
+        }
         if (m->kind == NodeKind::BitFieldDecl) {
-            if (md.align_req) return false;   // GNU's `aligned` on a bit-field
+            if (fs.align_req) return false;   // GNU's `aligned` on a bit-field
             // `[Type, Name, Width, Init?]`, or `[Type, Width]` unnamed —
             // whose width may be a NameRef (`int : N;`): the count tells.
             const bool named = m->children.size() >= 3 && m->children[1]
@@ -552,12 +568,6 @@ const Node* peel_ref_cv(const Node* t) {
     }
     return t;
 }
-
-struct SizeAlign {
-    std::int64_t size = -1;
-    std::int64_t align = -1;
-    std::int64_t scalar_size = -1;   // of an arithmetic type or an enumeration, or of such an element
-};
 
 // sizeof / alignof of a complete object type described by `ts` (a scalar
 // standalone: its own representation; a record: the engine's answer).
@@ -690,11 +700,107 @@ std::optional<std::int64_t> ast_sizeof_query(const Node& query, SymbolTable& st,
     } else if ((inferred = sizeof_expression_type(*operand, st, scope))) {
         operand = inferred.get();
     }
-    const std::int64_t value = query.keyword_id == KeywordId::Alignof
-        ? ast_alignof_asked(query, *operand, st, scope)
-        : ast_sizeof(*operand, st, scope);
-    if (value < 0) return std::nullopt;
-    return value;
+    if (query.keyword_id != KeywordId::Alignof) {
+        const std::int64_t value = ast_sizeof(*operand, st, scope);
+        return value < 0 ? std::nullopt : std::optional<std::int64_t>(value);
+    }
+    const std::int64_t natural = ast_alignof_asked(query, *operand, st, scope);
+    if (natural < 0) return std::nullopt;
+    return alignment_of_operand(*query.children[0], natural, st, scope, [&](const Node& paren, const Scope* names) {
+        Ctx c{st, st.target_info(), st.cxx_abi(), st.ast_layout_cache()};
+        return alignas_of(paren, names, c, 0);
+    });
+}
+
+const Node* name_with_alignment(const Node& declaration) {
+    const Node* name = declaration.kind == NodeKind::VarDecl ? ast_helpers::child_at(declaration, 1) : ast_helpers::alias_name_of(declaration);
+    while (name && name->kind == NodeKind::QualifiedName) name = name->children.empty() ? nullptr : name->children.back().get();
+    if (!name || name->kind != NodeKind::NameRef) return nullptr;
+    const bool asks = std::any_of(name->children.begin(), name->children.end(), [](const NodePtr& c) {
+        return c && c->kind == NodeKind::TokenKw && c->keyword_id == KeywordId::Alignas && !c->children.empty(); });
+    return asks ? name : nullptr;
+}
+
+const Declaration* aligned_alias(const Node& type) {
+    const Node* t = &type;
+    for (int hop = 0; t && hop < kMaxDepth; ++hop) {
+        if (t->kind == NodeKind::QualifiedType || t->kind == NodeKind::ArrayType || t->kind == NodeKind::ParenExpr
+            || t->kind == NodeKind::SubscriptExpr) {   // `alignof(T[3])` may be read as a subscript
+            t = ast_helpers::child_at(*t, 0);
+            continue;
+        }
+        if (t->replaces_template_param) return nullptr;
+        const Declaration* const d = pinned_decl(*t);
+        const Node* const target = d && d->ast_node ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
+        if (!target) return nullptr;
+        if (name_with_alignment(*d->ast_node)) return d;
+        t = target;
+    }
+    return nullptr;
+}
+
+namespace {
+
+// The strictest of the `alignas` that hang on `name`, 0 for none.
+std::optional<std::int64_t> strictest_on(const Node* name, const Scope* scope, const ReadAlignas& read) {
+    std::int64_t most = 0;
+    if (!name) return most;
+    for (const auto& c : name->children) {
+        if (!c || c->kind != NodeKind::TokenKw || c->keyword_id != KeywordId::Alignas || c->children.empty() || !c->children[0]) continue;
+        const std::optional<std::int64_t> a = read(*c->children[0], scope);
+        if (!a || *a < 0) return std::nullopt;
+        most = std::max(most, *a);
+    }
+    return most;
+}
+
+// The member declaration of `body` that declares `decl`, with its modifiers.
+const Node* member_with_modifiers(const Node& body, const Node* decl) {
+    for (const auto& child : body.children) {
+        const Node* m = child.get();
+        while (m && m != decl && m->kind == NodeKind::DeclModifierList) m = m->children.empty() ? nullptr : m->children.back().get();
+        if (m == decl) return child.get();
+        if (m && is_anonymous_member(*m))
+            if (const Node* const inner = member_with_modifiers(*m->children.front(), decl)) return inner;
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+std::optional<std::int64_t> alignment_of_alias(const Node& type, const ReadAlignas& read) {
+    const Declaration* const alias = aligned_alias(type);
+    return alias ? strictest_on(name_with_alignment(*alias->ast_node), alias->owning_scope, read) : 0;
+}
+
+std::optional<std::int64_t> alignment_of_operand(const Node& operand, std::int64_t natural, SymbolTable& st, const Scope* scope,
+                                                 const ReadAlignas& read) {
+    const Node* const op = ast_helpers::peel_parens(&operand);
+    const Declaration* const d = op->kind == NodeKind::MemberAccess ? member_access_field_decl(*op, st, scope, st.instance_registry())
+                                                                    : pinned_decl(*op);
+    const Node* const decl = d && d->kind == DeclKind::Variable ? d->ast_node : nullptr;
+    const bool has_type = decl && (decl->kind == NodeKind::VarDecl || decl->kind == NodeKind::ParamDecl || decl->kind == NodeKind::FieldDecl)
+        && !decl->children.empty() && decl->children[0];
+    const std::optional<std::int64_t> of_alias = alignment_of_alias(has_type ? *decl->children[0] : *op, read);
+    if (!of_alias) return std::nullopt;
+    if (*of_alias > 0) natural = *of_alias;
+    if (!has_type) return natural;
+    const Node* const cls = d->owning_scope && d->owning_scope->kind == ScopeKind::Class ? d->owning_scope->ast_node : nullptr;
+    const Node* body = cls && cls->kind == NodeKind::ClassBody ? cls : nullptr;
+    if (cls && !body)
+        for (const auto& c : cls->children)
+            if (c && c->kind == NodeKind::ClassBody) body = c.get();
+    if (!body) {
+        const std::optional<std::int64_t> own = strictest_on(name_with_alignment(*decl), d->owning_scope, read);
+        return own && *own == 0 ? natural : own;
+    }
+    const Node* const member = member_with_modifiers(*body, decl);
+    if (!member) return natural;
+    Ctx c{st, st.target_info(), st.cxx_abi(), st.ast_layout_cache()};
+    const MemberDecl m = peel_member_decl(member, d->owning_scope, c, 0);
+    if (m.alignas_unknown) return std::nullopt;
+    if (!m.is_static && (m.packed || cls->gnu_packed)) natural = 1;
+    return std::max(natural, m.align_req);
 }
 
 std::int64_t ast_sizeof(const Node& type, SymbolTable& st, const Scope* scope, AstLayoutRefusal* refusal) {

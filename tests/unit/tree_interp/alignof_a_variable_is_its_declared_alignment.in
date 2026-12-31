@@ -1,0 +1,24 @@
+// `alignof` of a variable or a data member is the alignment that its declaration asks for (#3479).
+#include <cstddef>
+typedef int A8 __attribute__((aligned(8)));
+typedef A8 AA; using A16 [[gnu::aligned(16)]] = AA; using C = const A8;
+typedef int A2 __attribute__((aligned(2)));
+alignas(32) int g; A16 h; extern A8 e; A8 e = 3;
+struct S { char c; A8 a; char d; C b = 4; }; struct R { char c; A2 a; }; struct B { alignas(16) int m; char n; }; struct D : B { char k; alignas(8) char z; };
+static_assert(alignof(A8) == 8 && alignof(AA) == 8 && alignof(A16) == 16 && alignof(C) == 8 && alignof(A2) == 2 && sizeof(A8) == 4);
+static_assert(alignof(g) == 32); static_assert(alignof(h) == 16); static_assert(alignof(e) == 8);
+static_assert(sizeof(S) == 24 && offsetof(S, a) == 8 && offsetof(S, b) == 16 && alignof(S) == 8);
+static_assert(sizeof(R) == 6 && alignof(R) == 2 && offsetof(R, a) == 2);
+static_assert(alignof(D::m) == 16 && alignof(D::k) == 1 && alignof(D::z) == 8);
+template <int N> struct Box { int v[N]; }; Box<alignof(g)> box; Box<alignof(h)> box2; Box<alignof(A16)> box3;
+static_assert(sizeof(box) == 128 && sizeof(box2) == 64 && sizeof(box3) == 64);
+template <class T> int al() { return alignof(T); }
+template <class T> struct W { char c; T t; };
+int main() {
+    D d; D& r = d; const D* p = &d; A8 loc = 1; static A16 st = 2; A8& ref = loc; decltype(loc) dl = 5;
+    int bad = 0;
+    if (alignof(d.m) != 16) bad |= 1; if (alignof(r.m) != 16) bad |= 2; if (alignof(p->z) != 8) bad |= 4; if (alignof((p->n)) != 1) bad |= 8;
+    if (alignof(loc) != 8) bad |= 16; if (alignof(st) != 16) bad |= 32;
+    if ((size_t)&loc % 8 || (size_t)&st % 16 || (size_t)&g % 32 || (size_t)&h % 16 || (size_t)&e % 8) bad |= 64;
+    return bad ? bad : 42;
+}

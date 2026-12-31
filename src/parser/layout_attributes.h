@@ -136,6 +136,8 @@ inline void read_layout_attributes(const Node& list, LayoutAttributes& out) {
         gnu = is_gnu_attribute_namespace(entries[1]->text);
         first = 3;
     }
+    // (A group that is not folded has empty places where words were joined.)
+    const auto behind = [&](std::size_t i) { do ++i; while (i < entries.size() && !entries[i]); return i < entries.size() ? entries[i].get() : nullptr; };
     for (std::size_t i = first; i < entries.size(); ++i) {
         const Node* const entry = entries[i].get();
         if (!entry) continue;
@@ -152,7 +154,7 @@ inline void read_layout_attributes(const Node& list, LayoutAttributes& out) {
         const std::string_view text = qualified ? name->children.back()->text : name->text;
         const Node* operands = entry->kind == NodeKind::CallExpr && entry->children.size() == 2 ? entry->children[1].get() : nullptr;
         // (No comma behind the name: whatever stands there is its operand.)
-        if (const Node* const next = i + 1 < entries.size() ? entries[i + 1].get() : nullptr;
+        if (const Node* const next = behind(i);
             next && !operands && next->kind != NodeKind::TokenPunct) operands = next;
         if (operands && operands->children.empty()) {   // `aligned()`, or an operand without its parentheses
             out.unmodelled = true;
@@ -160,8 +162,10 @@ inline void read_layout_attributes(const Node& list, LayoutAttributes& out) {
         }
         if (known && is_packed_attribute_name(text) && !operands) {
             out.packed = true;
-        // The operand in a group that is not folded is no expression yet: `struct [[gnu::aligned(32)]] S` has no layout.
-        } else if (!raw && known && (text == "aligned" || text == "__aligned__") && (!operands || operands->children.size() == 1)) {
+        // The operand in a group that is not folded is no expression yet: it is folded where it hangs, as that of `alignas`.
+        } else if (raw && known && (text == "aligned" || text == "__aligned__") && operands && operands->kind == NodeKind::ParenGroup) {
+            out.aligned.push_back(deep_copy(*operands));
+        } else if (known && (text == "aligned" || text == "__aligned__") && (!operands || (!raw && operands->children.size() == 1))) {
             auto paren = std::make_unique<Node>();
             paren->kind = NodeKind::ParenExpr;
             paren->start_loc = entry->start_loc;
@@ -184,10 +188,8 @@ inline void read_layout_attributes(const Node& list, LayoutAttributes& out) {
     }
 }
 
-// Hangs them on the class-key `key`, as the alignas-spec rule does with an `alignas`: the class-decl rule takes them from there.
-inline void add_layout_attributes(Node& key, LayoutAttributes attributes) {
-    key.gnu_packed = key.gnu_packed || attributes.packed;
-    key.unmodelled_layout_attribute = key.unmodelled_layout_attribute || attributes.unmodelled;
+// Hangs each operand of `aligned` on `at`, the name of a variable or of an alias, as an `alignas` with that operand.
+inline void add_aligned_attributes(Node& at, LayoutAttributes& attributes) {
     for (NodePtr& operand : attributes.aligned) {
         auto spec = std::make_unique<Node>();
         spec->kind = NodeKind::TokenKw;
@@ -196,9 +198,26 @@ inline void add_layout_attributes(Node& key, LayoutAttributes attributes) {
         spec->start_loc = operand->start_loc;
         spec->end_loc = operand->end_loc;
         spec->children.push_back(std::move(operand));
-        key.has_alignment_spec = true;
-        key.children.push_back(std::move(spec));
+        at.children.push_back(std::move(spec));
     }
+}
+
+// Hangs them on the class-key `key`, as the alignas-spec rule does with an `alignas`: the class-decl rule takes them from there.
+inline void add_layout_attributes(Node& key, LayoutAttributes attributes) {
+    key.gnu_packed = key.gnu_packed || attributes.packed;
+    key.unmodelled_layout_attribute = key.unmodelled_layout_attribute || attributes.unmodelled;
+    key.has_alignment_spec = key.has_alignment_spec || !attributes.aligned.empty();
+    add_aligned_attributes(key, attributes);
+}
+
+// The name that the variable declaration `decl`, bare or behind modifiers, declares; null for any other declaration.
+inline Node* declared_variable_name(Node& decl) {
+    Node* n = &decl;
+    while (n && n->kind == NodeKind::DeclModifierList) n = n->children.empty() ? nullptr : n->children.back().get();
+    if (!n || n->kind != NodeKind::VarDecl || n->children.size() < 2) return nullptr;
+    n = n->children[1].get();
+    while (n && n->kind == NodeKind::QualifiedName) n = n->children.empty() ? nullptr : n->children.back().get();
+    return n && n->kind == NodeKind::NameRef ? n : nullptr;
 }
 
 // #3007 — a `[[…]]` attribute-specifier the main fixpoint's

@@ -1,0 +1,14 @@
+// A pointer in a packed class may stand at an odd address; g++ does not pack a class with a reference (#3479).
+#include <cstring>
+#include <utility>
+struct Node { int v; };
+struct [[gnu::packed]] P { char c; Node* n; void (*f)(Node*); Node* arr[2]; int Node::* mp; const char* s; };
+void bump(Node* n) { n->v += 10; }
+struct [[gnu::packed]] Q { char a; P p; char b; };
+int main() {
+    Node x{1}, y{2}; Q q{'a', {'c', &x, bump, {&x, &y}, &Node::v, "text"}, 'b'};
+    Q w = q; Q z{'0', {'0', nullptr, nullptr, {nullptr, nullptr}, nullptr, nullptr}, '0'}; std::memcpy((void*)&z, (void*)&w, sizeof(Q));
+    z.p.f(z.p.n); z.p.f(z.p.arr[1]); z.p.arr[0] = z.p.arr[1]; z.p.arr[0]->*z.p.mp += 1; std::swap(z.a, z.b);
+    Node* h = new Node{3}; z.p.n = h; int hv = z.p.n->v; delete z.p.n;
+    return x.v == 11 && y.v == 13 && std::strcmp(z.p.s, "text") == 0 && z.a == 'b' && hv == 3 && sizeof(Q) == 3 + 5 * sizeof(void*) + sizeof(int Node::*) ? 42 : 50;
+}

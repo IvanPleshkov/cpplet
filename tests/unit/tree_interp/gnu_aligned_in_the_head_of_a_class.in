@@ -1,0 +1,3 @@
+// The layout attributes in the head of a class (#3479).
+struct [[gnu::aligned(32)]] S { int a; }; struct [[gnu::packed]] P { char c; int i; }; struct [[gnu::packed, gnu::aligned(2)]] Q { char c; int i; }; int main(){ return sizeof(S)==32&&alignof(S)==32&&sizeof(P)==5&&sizeof(Q)==6&&alignof(Q)==2 ? 42:50; }
+struct [[gnu::aligned(16+16)]] S4 { int a; };

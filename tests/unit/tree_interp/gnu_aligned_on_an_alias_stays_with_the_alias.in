@@ -1,0 +1,10 @@
+// GNU's `aligned` on an alias goes with the alias, not with the type: a template argument leaves it behind (#3479).
+typedef int A8 __attribute__((aligned(8)));
+template <class T> constexpr int al() { return alignof(T); }
+template <class T> struct W { char c; T t; };
+template <class T, int N> struct V { using P [[gnu::aligned(N)]] = T; char c; P p; typedef T Q __attribute__((aligned(N))); char d; Q q; };
+template <int N> struct [[gnu::aligned(N)]] X { char c; };
+template <class T> struct Y { alignas(16) T m; alignas(32) static inline T s; static int f() { return alignof(m) + alignof(s); } };
+int main() {
+    return (al<A8>() == 4) + 2 * (sizeof(W<A8>) == 8) + 4 * (sizeof(V<int, 16>) == 64) + 8 * (sizeof(X<32>) == 32) + 16 * (Y<char>::f() == 48) + 32 * (sizeof(V<int, 2>) == 12) == 59 ? 42 : 50;
+}

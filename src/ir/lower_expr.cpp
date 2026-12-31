@@ -3505,6 +3505,9 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 while (element->kind == TypeKind::Array && element->array.elem) element = element->array.elem;
                 if (element->kind == TypeKind::Int || element->kind == TypeKind::Float)
                     bytes = semantics::asked_alignment(n, sizeof_of_type(element), bytes);
+                bytes = semantics::alignment_of_operand(*n.children[0], bytes, st_, current_scope_, [this](const Node& paren, const Scope* s) {
+                    return read_alignas_in(paren, s); }).value_or(-1);
+                if (bytes < 0) return placeholder(n, "alignof: the alignment that the declaration asks for is unknown");
             }
             auto out = make_node(IrKind::IntConst, n);
             out->int_value = bytes;

@@ -1,5 +1,6 @@
 #include "parser/rules/all.h"
 #include "parser/rule_helpers.h"
+#include "parser/layout_attributes.h"
 
 using namespace rules;
 
@@ -33,8 +34,8 @@ public:
         if (!n || n->kind != NodeKind::NameRef) return {};
         // #3237 — `using Q [[maybe_unused]] = int;`: an alias-declaration
         // takes an attribute-specifier-seq between its identifier and the
-        // `=` ([dcl.pre]/1). It appertains to the alias and has no
-        // effect cpplet models, so it is consumed with the declaration.
+        // `=` ([dcl.pre]/1). It appertains to the alias and is consumed
+        // with the declaration; GNU's `aligned` hangs on the alias's name.
         // Adjacent specifiers merge into one first, a pair per firing, so
         // the peek window stays bounded however many there are (#3294).
         std::size_t eq_off = 2;
@@ -72,6 +73,29 @@ public:
         }
         const Node* s = peek(p, i, target_off + 1);
         if (!t) return {};
+        // `using T = int __attribute__((aligned(16)));`: of the alias, as one before the `=`.
+        if (s && s->kind == NodeKind::AttributeList && is_type_kind(t->kind)
+            && is_punct(peek(p, i, target_off + 2), PunctuatorId::Semicolon)) {
+            LayoutAttributes attributes;
+            read_layout_attributes(*s, attributes);
+            const std::size_t name_at = index_alive_offset(p, i, 1), type_at = index_alive_offset(p, i, target_off),
+                              semicolon_at = index_alive_offset(p, i, target_off + 2);
+            if (eq_off == 3) read_layout_attributes(*peek(p, i, 2), attributes);
+            add_aligned_attributes(*p.children[name_at], attributes);
+            auto rep = fresh(NodeKind::UsingAliasDecl, *k, *p.children[semicolon_at]);
+            rep->children.push_back(std::move(p.children[name_at]));
+            rep->children.push_back(std::move(p.children[type_at]));
+            return {semicolon_at + 1 - i, std::move(rep)};
+        }
+        const auto take_name = [&]() -> NodePtr {
+            NodePtr name = std::move(p.children[index_alive_offset(p, i, 1)]);
+            if (eq_off == 3) {
+                LayoutAttributes attributes;
+                read_layout_attributes(*p.children[index_alive_offset(p, i, 2)], attributes);
+                add_aligned_attributes(*name, attributes);
+            }
+            return name;
+        };
 
         // Post-`expr-stmt` shape — `[using, NameRef, =, ExprStmt(T)]`
         // with the `;` already absorbed into the ExprStmt. Fires
@@ -86,8 +110,7 @@ public:
             Node& es =
                 *p.children[index_alive_offset(p, i, target_off)];
             auto rep = fresh(NodeKind::UsingAliasDecl, *k, es);
-            rep->children.push_back(
-                std::move(p.children[index_alive_offset(p, i, 1)]));
+            rep->children.push_back(take_name());
             rep->children.push_back(std::move(es.children[0]));
             return {index_alive_offset(p, i, target_off) + 1 - i, std::move(rep)};
         }
@@ -133,7 +156,7 @@ public:
         }
 
         auto rep = fresh(NodeKind::UsingAliasDecl, *k, *s);
-        rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
+        rep->children.push_back(take_name());
         rep->children.push_back(std::move(type_owned));
         return {index_alive_offset(p, i, semi_off) + 1 - i, std::move(rep)};
     }

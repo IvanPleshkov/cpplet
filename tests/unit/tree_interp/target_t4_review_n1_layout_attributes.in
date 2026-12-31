@@ -1,8 +1,6 @@
-// #2300 T4 review N1, #3453 — the GNU layout attributes (`packed`, `aligned`, on a class or a member) change a record's
-// layout: `struct [[gnu::packed]] PK { char c; long long i; }` is 9 / 1 with `i` at 1. All but one are read since #3453
-// (parser/layout_attributes.h); `[[gnu::aligned(32)]]` in front of the name of a class is not, so that class has NO
-// layout, and its `sizeof` is a loud error, never a number that ignores the attribute. The static_asserts are g++'s and
-// clang's answers for the triples (tools/target-corpus-oracle.sh checks them).
+// #2300 T4 review N1, #3453, #3479 — the GNU layout attributes (`packed`, `aligned`, on a class or a member) change a
+// record's layout: `struct [[gnu::packed]] PK { char c; long long i; }` is 9 / 1 with `i` at 1. The static_asserts are
+// g++'s and clang's answers for the triples (tools/target-corpus-oracle.sh checks them).
 #if defined(__x86_64__)
 #define T4(x86_64, i386) (x86_64)
 #elif defined(__i386__)

@@ -145,21 +145,10 @@ public:
         // plain VarDecls (a coroutine's locals, a header declaration).
         // On anything else — a function, a class behind a modifier — it
         // says nothing cpplet models and is dropped.
-        Node* var = p.children[dec_idx].get();
-        while (var && var->kind == NodeKind::DeclModifierList) {
-            var = var->children.empty() ? nullptr : var->children.back().get();
-        }
-        if (var && var->kind == NodeKind::VarDecl && var->children.size() >= 2) {
-            Node* name = var->children[1].get();
-            while (name && name->kind == NodeKind::QualifiedName) {
-                name = name->children.empty() ? nullptr
-                                              : name->children.back().get();
-            }
-            if (name && name->kind == NodeKind::NameRef) {
-                NodePtr spec = std::move(p.children[i]);
-                spec->children.push_back(std::move(p.children[arg_idx]));
-                name->children.push_back(std::move(spec));
-            }
+        if (Node* const name = declared_variable_name(*p.children[dec_idx])) {
+            NodePtr spec = std::move(p.children[i]);
+            spec->children.push_back(std::move(p.children[arg_idx]));
+            name->children.push_back(std::move(spec));
         }
         return {dec_idx + 1 - i, std::move(p.children[dec_idx]), {}, {}};
     }

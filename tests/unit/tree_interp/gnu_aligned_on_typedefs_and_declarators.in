@@ -1,0 +1,8 @@
+// GNU's `aligned` on classes, enumerations, arrays and functions behind `typedef`, and on one of several declarators (#3479).
+struct alignas(8) K { char c; }; typedef K K32 __attribute__((aligned(32))); typedef struct { int a; } T1 __attribute__((aligned(16))); typedef enum { E1 } T2 __attribute__((aligned(8)));
+typedef double D4 __attribute__((aligned(4))); typedef char Buf[10] __attribute__((aligned(16))); typedef int (*Fn)(int) __attribute__((unused)); typedef int U __attribute__((unused));
+struct S1 { char c; K32 k; }; struct S2 { char c; T1 k; }; struct S3 { char c; T2 k; }; struct S4 { char c; D4 d; }; struct S5 { char c; Buf b; };
+int a1 __attribute__((aligned(16))), a2; int b1, b2 __attribute__((aligned(16)));
+int id(int x) { return x; }
+int main() { int l1 __attribute__((aligned(64))) = 1, l2 = 2; Fn f = id; U u = 3; l2 += 16;
+  return (sizeof(S1) == 64) + 2 * (sizeof(S2) == 32) + 4 * (sizeof(S3) == 16) + 8 * (sizeof(S4) == 12) + 16 * (sizeof(S5) == 32) + 32 * (alignof(a1) == 16 && alignof(b2) == 16 && alignof(l1) == 64 && l2 == 18 && f(u) == 3 && alignof(b1) == 4) + 64 * (alignof(a2) == 4) == 127 ? 42 : 50; }

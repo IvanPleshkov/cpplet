@@ -1,0 +1,3 @@
+// The operand of `aligned` hangs where an `alignas` would (#3479).
+typedef int T __attribute__((aligned(16))); using U [[gnu::aligned(8)]] = int; using V = int __attribute__((aligned(4))); struct [[gnu::aligned(32)]] S { int a; }; typedef struct { char c; } __attribute__((aligned(8))) W;
+int x __attribute__((aligned(32))), y; struct [[gnu::packed, gnu::aligned(16 + 16)]] Q { [[gnu::aligned(8)]] int m; };

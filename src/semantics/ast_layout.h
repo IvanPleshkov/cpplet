@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 
@@ -127,6 +128,21 @@ std::optional<std::int64_t> read_alignas(const Node& paren,
     }
     return best;
 }
+
+// The name that `declaration`, of a variable or of an alias, gives when its `alignas` or GNU's `aligned` hang there. Null for none.
+const Node* name_with_alignment(const Node& declaration);
+// The alias with GNU's `aligned` that the type `type` names, by itself or through `const`, arrays and other aliases. Null for none:
+// a template argument leaves the attribute behind.
+const Declaration* aligned_alias(const Node& type);
+
+// Reads one parenthesised operand list of `alignas` with the names of `scope`: `read_alignas` with the answers of the describer.
+using ReadAlignas = std::function<std::optional<std::int64_t>(const Node& paren, const Scope* scope)>;
+// The alignment that `aligned_alias` gives to `type`: 0 for none, nullopt when its operand has no value.
+std::optional<std::int64_t> alignment_of_alias(const Node& type, const ReadAlignas& read);
+// [expr.alignof] — what `alignof(operand)` is when `natural` is the alignment of the type of `operand`. A variable or a data member
+// (`x`, `s.m`, `S::m`) answers with the alignment that its declaration asks for, an alias with that of its attribute.
+std::optional<std::int64_t> alignment_of_operand(const Node& operand, std::int64_t natural, SymbolTable& st, const Scope* scope,
+                                                 const ReadAlignas& read);
 
 // Chase a class Declaration to one that carries a body scope (a forward
 // declaration shares the definition's `by_name` bucket with

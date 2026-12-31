@@ -89,7 +89,8 @@ void Block::set_prov(std::uint64_t off, std::uint64_t p) {
     if (p == 0 && prov.empty()) return;
     if (prov.empty()) prov.assign((size + prov_stride - 1) / prov_stride, 0);
     const std::uint64_t k = off / prov_stride;
-    if (k < prov.size()) prov[k] = p;
+    // A misaligned pointer, a member of a packed class, has no place here: its address says what it points into.
+    if (k * prov_stride == off && k < prov.size()) prov[k] = p;
 }
 
 std::uint64_t Block::prov_at(std::uint64_t off) const {

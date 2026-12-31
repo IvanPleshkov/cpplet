@@ -1436,6 +1436,10 @@ private:
     // can be stated: a VarDecl's hang on its declarator's name
     // (alignas-spec rule), a data member's sit in its DeclModifierList.
     std::int64_t declared_alignment(const Node& decl);
+    // `alignas_value` with the names of `scope`; nullopt when it cannot be stated.
+    std::optional<std::int64_t> read_alignas_in(const Node& paren, const Scope* scope);
+    // `semantics::alignment_of_alias` with the constants of the IR: 0 for none, -1 when it cannot be stated.
+    std::int64_t alignment_of_alias(const Node& type);
 
     static const Node* find_classbody(const Node& cd);
 

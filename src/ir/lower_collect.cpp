@@ -901,6 +901,12 @@ void Lowerer::flatten_one_class(Class* cls) {
                         f.align_req = member_refused ? -1 : member_align;
                         f.no_unique_address = no_unique_addr;
                         f.packed = member_packed;
+                        // Its type is an alias with GNU's `aligned`, which may lower the alignment.
+                        if (const std::int64_t v = alignment_of_alias(*m->children[0]); v != 0) {
+                            flatten_for_layout(f.type);
+                            f.packed = f.packed || (v > 0 && v < type_byte_align(module_->target, f.type));
+                            f.align_req = v < 0 || f.align_req < 0 ? -1 : std::max(f.align_req, v);
+                        }
                         f.anon_anchor = anon_cur;
                         f.type_ast = m->children[0].get();
                         // `const C a[2]` is an array of const elements.
@@ -1628,18 +1634,35 @@ std::int64_t Lowerer::alignas_value(const Node& paren) {
     return v ? *v : -1;
 }
 
+std::optional<std::int64_t> Lowerer::read_alignas_in(const Node& paren, const Scope* scope) {
+    Scope* const saved = std::exchange(current_scope_, scope ? const_cast<Scope*>(scope) : current_scope_);
+    const std::int64_t v = alignas_value(paren);
+    current_scope_ = saved;
+    return v < 0 ? std::nullopt : std::optional<std::int64_t>(v);
+}
+
+std::int64_t Lowerer::alignment_of_alias(const Node& type) {
+    return semantics::alignment_of_alias(type, [this](const Node& paren, const Scope* s) { return read_alignas_in(paren, s); }).value_or(-1);
+}
+
 std::int64_t Lowerer::declared_alignment(const Node& decl) {
     const Node* n = &decl;
+    std::int64_t strictest = 0;
+    if (n->kind == NodeKind::VarDecl && !n->children.empty() && n->children[0]) strictest = std::max<std::int64_t>(0, alignment_of_alias(*n->children[0]));
     if (n->kind == NodeKind::VarDecl) {
         n = n->children.size() >= 2 ? n->children[1].get() : nullptr;
         while (n && n->kind == NodeKind::QualifiedName) {
             n = n->children.empty() ? nullptr : n->children.back().get();
         }
-        if (!n || n->kind != NodeKind::NameRef) return 0;
+        if (!n || n->kind != NodeKind::NameRef) return strictest;
     }
-    std::int64_t strictest = 0;
     for (std::size_t k = 0; k < n->children.size(); ++k) {
         const Node* kw = n->children[k].get();
+        if (kw && kw->kind == NodeKind::AttributeList) {   // of a static data member
+            LayoutAttributes attributes;
+            read_layout_attributes(*kw, attributes);
+            for (const NodePtr& operand : attributes.aligned) strictest = std::max(strictest, alignas_value(*operand));
+        }
         if (!kw || kw->kind != NodeKind::TokenKw
             || kw->keyword_id != KeywordId::Alignas) {
             continue;
