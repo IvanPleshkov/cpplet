@@ -11433,7 +11433,7 @@ bool is_run_time_variable(const Node& var) {
         const Node* const target = ast_helpers::alias_target_of(*d->ast_node);
         if (!target) {
             const Node* const def = d->ast_node->kind == NodeKind::TemplateDecl && !d->ast_node->children.empty()
-                ? d->ast_node->children.back().get() : d->ast_node;
+                ? d->ast_node->children.back().get() : d->ast_node.get();
             return def && (def->kind == NodeKind::ClassDecl || (def->kind == NodeKind::EnumDecl && !is_const));
         }
         t = target;
