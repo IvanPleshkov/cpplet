@@ -195,7 +195,7 @@ const Node* unconverted_template_argument(const Node& tid, SymbolTable& st, cons
 // measured or named with `::`, or a variable template that is named - if two partial specializations match its arguments and
 // none is more specialized than the others ([temp.spec.partial.match]/1.3). `declared`: `n` declares an object and does not
 // define it. A type that is only named, `CT<char, int>* p`, needs no definition. Null: none, or not known.
-inline constexpr const char* kAmbiguousSpecialization =
+inline constexpr char kAmbiguousSpecialization[] =
     "ambiguous partial specializations: none of those that match these arguments is more specialized than the others";
 const Node* ambiguous_specialization_in(const Node& n, SymbolTable& st, const Scope* scope, bool declared = false);
 // The same for a type that has to be complete.

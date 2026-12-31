@@ -585,7 +585,8 @@ bool assignment_provably_ill_formed(SymbolTable& st, const Node& e, const Scope*
 
 // A selected call's braced argument is provably ill-formed (including
 // narrowing). Null means valid or not yet decidable; shared with SFINAE.
-inline constexpr const char* kNoConstructorForList = "no viable constructor for the initializer list";
+// An array and not a `const char*`, because it is compared by its address: each file may have its own copy of a literal.
+inline constexpr char kNoConstructorForList[] = "no viable constructor for the initializer list";
 const char* call_braced_initialization_error(SymbolTable& st,
                                              const Node& call, Scope* scope);
 

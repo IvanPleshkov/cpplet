@@ -56,7 +56,8 @@ bool class_lacks_default_init(const Declaration& cls, const Declaration& initial
 // Why `T x;` and `new T` are ill-formed: a const object is left without a value ([dcl.init.general]/8),
 // or a class has no default constructor, or a deleted one ([class.default.ctor]/2; one that is private
 // is not judged). Null where that is not proved. `const_rule` false: `const` is ignored, as in `new T()`.
-inline constexpr const char* kNoDefaultConstructor = "default-initialization of a class without a default constructor";
-inline constexpr const char* kDeletedDefaultConstructor = "default-initialization calls a deleted default constructor";
+// An array and not a `const char*`, because it is compared by its address: each file may have its own copy of a literal.
+inline constexpr char kNoDefaultConstructor[] = "default-initialization of a class without a default constructor";
+inline constexpr char kDeletedDefaultConstructor[] = "default-initialization calls a deleted default constructor";
 const char* default_initialization_error(const Node& type, bool const_rule, SymbolTable& st, const Scope* scope);
 }  // namespace semantics

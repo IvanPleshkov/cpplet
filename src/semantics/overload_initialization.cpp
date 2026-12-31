@@ -1788,8 +1788,9 @@ bool list_exceeds_elements(const Node& list, const Node& body, SymbolTable& st, 
 
 // The constructor of a class that arguments of these types select ([over.match.ctor]), the implicit
 // copy and move constructors among the candidates. `Unknown`: the ranker does not model them all.
-constexpr const char* kNarrowsInBraces = "narrowing conversion in a braced argument";
-constexpr const char* kDeletedElementCopy = "the constructor that copies a braced argument is deleted";
+// An array and not a `const char*`, because it is compared by its address: each file may have its own copy of a literal.
+constexpr char kNarrowsInBraces[] = "narrowing conversion in a braced argument";
+constexpr char kDeletedElementCopy[] = "the constructor that copies a braced argument is deleted";
 
 // [dcl.init.string]: an array of characters from a literal of their kind, which is not longer. A literal without a prefix
 // initializes one of `char`, `signed char` or `unsigned char`, and `u8"a"` one of `char8_t` too.
