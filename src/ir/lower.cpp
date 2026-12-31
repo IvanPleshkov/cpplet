@@ -205,9 +205,10 @@ TypePtr glvalue_arms_object_type(TypePtr a, TypePtr b) {
     if (a->kind == TypeKind::Int && b->kind == TypeKind::Int
         && (a->int_.field_bits || b->int_.field_bits)
         && a->int_.kind == b->int_.kind && a->enum_of == b->enum_of
-        && a->int_.has_enum_promotion == b->int_.has_enum_promotion
-        && (!a->int_.has_enum_promotion
-            || a->int_.enum_promotion == b->int_.enum_promotion)) {
+        && (a->enum_of
+            || (a->int_.has_enum_promotion == b->int_.has_enum_promotion
+                && (!a->int_.has_enum_promotion
+                    || a->int_.enum_promotion == b->int_.enum_promotion)))) {
         if (!a->int_.field_bits) return a;
         if (!b->int_.field_bits) return b;
         return a->int_.field_bits >= b->int_.field_bits ? a : b;

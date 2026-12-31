@@ -1,0 +1,49 @@
+// A scoped enumeration converts to no other type by itself ([conv.prom], [conv.integral]), and of the built-in operators
+// it has the comparison of two values of one enumeration ([expr.rel], [expr.eq]). Each marked line was accepted (#3447).
+enum class E { a, b };
+enum class F { c };
+enum U { u, w };
+int taken(int) { return 1; }
+
+template <class T> void in_an_instance(T e, F f) {
+    bool same = e == f;      // two enumerations
+    int sum = e + 1;         // an operand
+    if (e) sum = 1;          // a condition
+    bool yes = e;            // an initializer
+    double number = e;
+    sum = e;                 // an assignment
+    taken(e);                // an argument
+    ++e;
+    int array[2] = {};
+    array[e] = 1;            // a subscript
+    T made = 1;              // no `{1}`
+    switch (e) { case 0: break; default: break; }
+}
+
+int main() {
+    E e = E::a;
+    F f = F::c;
+    U number = u;
+    int n = 0;
+    bool b = true;
+    b = E::a == F::c;
+    b = e < f;
+    b = e == 0;
+    b = !e;
+    b = b && e;
+    n = -n + e;
+    n = e | E::b;
+    n = 1 << e;
+    n = e ? 1 : 2;
+    n = b ? e : 0;
+    n += e;
+    e++;
+    number++;
+    while (e) break;
+    for (; e;) break;
+    do {} while (e);
+    bool direct(e);
+    switch (e) { case F::c: break; default: break; }
+    in_an_instance(e, f);
+    return 42;
+}

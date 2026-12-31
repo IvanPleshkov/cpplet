@@ -270,9 +270,10 @@ public:
     TypePtr bit_field_t(::target::IntKind k, std::uint8_t bits);
     // The same for a bit-field of ENUMERATION type: [conv.prom]/5 last
     // sentence — it promotes as its enumeration does (`promoted`, the
-    // enumeration's own promotion), not by its width.
+    // enumeration's own promotion), not by its width. A value read from it is
+    // one of the enumeration `tag` (`Type::enum_of`).
     TypePtr enum_bit_field_t(::target::IntKind k, std::uint8_t bits,
-                             ::target::IntKind promoted);
+                             ::target::IntKind promoted, const void* tag);
     // [conv.prom]/3 — an unscoped enumeration without a fixed type stored
     // in `storage` that promotes to `promoted` (`IntPayload::
     // enum_promotion`). `storage == promoted` is just `int_t(storage)`.

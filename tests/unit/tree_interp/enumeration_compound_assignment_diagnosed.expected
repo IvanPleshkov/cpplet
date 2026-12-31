@@ -1,0 +1,5 @@
+<unknown>:10:5: error: no viable conversion from 'int' to 'Color'
+<unknown>:11:5: error: no viable conversion from 'int' to 'Color'
+<unknown>:13:5: error: no viable conversion from 'int' to 'Color'
+<unknown>:15:5: error: no viable conversion from 'int' to 'Small'
+<unknown>:5:34: error: no viable conversion from 'int' to 'Color'

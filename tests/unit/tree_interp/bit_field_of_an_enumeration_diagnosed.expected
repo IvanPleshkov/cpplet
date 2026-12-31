@@ -1,0 +1,5 @@
+<unknown>:15:11: error: no viable conversion from 'int' to 'U'
+<unknown>:16:11: error: no viable conversion from 'U' to 'F'
+<unknown>:17:11: error: no viable conversion from 'F' to 'U'
+<unknown>:18:13: error: no viable conversion from 'E' to 'int'
+<unknown>:19:11: error: no viable conversion from 'E' to 'unsigned int'

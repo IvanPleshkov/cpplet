@@ -1,0 +1,44 @@
+// A value read from a bit-field of an enumeration has the enumeration's type ([class.bit]/4, [conv.prom]/5): overloads,
+// `? :`, `auto` and the promotion see it, a fixed underlying type and `bool` included.
+enum U { a, b, c, big = 200 };
+enum F : unsigned char { p, q, r };
+enum class B : bool { no, yes };
+
+struct S {
+    U u : 9;
+    F f : 3;
+    B y : 1;
+    int i : 5;
+    unsigned n : 3;
+    U whole;
+};
+
+int k(U) { return 1; }
+int k(int) { return 2; }
+int k(unsigned) { return 3; }
+int k(F) { return 4; }
+int k(B) { return 5; }
+
+template<class T>
+int size(T) { return sizeof(T); }
+
+int main() {
+    S s{a, p, B::no, 3, 2, b};
+    bool t = true;
+    if (k(s.u) != 1 || k(s.f) != 4 || k(s.y) != 5 || k(s.i) != 2 || k(s.n) != 3) return 50;
+    if (k(+s.n) != 2 || k(+s.f) != 2 || k(t ? s.u : s.whole) != 1 || k(t ? s.f : q) != 4) return 51;
+    if (k(t ? s.f : 2) != 2 || size(s.f) != 1 || size(s.f + s.f) != 4) return 52;
+    s.u = big, s.f = r, s.y = B::yes;
+    if (s.u != 200 || s.f + 40 != 42 || s.y != B::yes) return 53;
+    (t ? s.u : s.whole) = c;
+    (t ? s.whole : s.u) = a;
+    if (s.u != c || s.whole != a) return 54;
+    const auto z = s.f;
+    if (k(z) != 4 || z != r) return 55;
+    S w = s;
+    w.f = q;
+    s = w;
+    if (s.f != q || (s.u | b) != 3 || ~s.f != -2) return 56;
+    const auto captured = [e = s.u, &s] { return k(e) * 10 + k(s.f); };
+    return captured() == 14 ? 42 : 57;
+}

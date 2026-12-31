@@ -900,7 +900,7 @@ bool is_unscoped_enumeration(const TypePtr& t) {
 
 // Not provably two enumerations: the tags are the declarations, and one
 // enumeration may have several (an opaque one, the member of an instance).
-static bool maybe_same_enumeration(TypePtr a, TypePtr b) {
+bool maybe_same_enumeration(TypePtr a, TypePtr b) {
     if (a->enum_of == b->enum_of) return true;
     if (!a->enum_of || !b->enum_of) return false;
     const Node* an = ast_helpers::enum_decl_parts(*static_cast<const Node*>(a->enum_of)).name;

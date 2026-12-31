@@ -3714,6 +3714,12 @@ TypePtr Lowerer::functional_cast_conversion_dst(TypePtr operand_t,
 IrNodePtr Lowerer::finish_scalar_functional_cast(IrNodePtr inner,
                                                  TypePtr target,
                                                  const Node& n) {
+    IrNodePtr out = convert_in_functional_cast(std::move(inner), target, n);
+    if (out) out->from_cast = true;
+    return out;
+}
+
+IrNodePtr Lowerer::convert_in_functional_cast(IrNodePtr inner, TypePtr target, const Node& n) {
     inner = read_scalar_referent(std::move(inner), n);
     if (inner->type && inner->type->kind == TypeKind::Reference) {
         // A non-scalar referent (a class operand no conversion

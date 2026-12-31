@@ -1,0 +1,3 @@
+<unknown>:17:9: error: no viable conversion from 'E' to 'bool'
+<unknown>:18:9: error: invalid operands of the types 'E' and 'int': a scoped enumeration is only compared, with a value of its own type
+<unknown>:19:9: error: the operands of `? :` have the types 'E' and 'int'

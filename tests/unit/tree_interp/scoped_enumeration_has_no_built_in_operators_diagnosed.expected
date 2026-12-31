@@ -1,0 +1,29 @@
+<unknown>:29:9: error: invalid operands of the types 'E' and 'F': a scoped enumeration is only compared, with a value of its own type
+<unknown>:30:9: error: invalid operands of the types 'E' and 'F': a scoped enumeration is only compared, with a value of its own type
+<unknown>:31:9: error: invalid operands of the types 'E' and 'int': a scoped enumeration is only compared, with a value of its own type
+<unknown>:32:9: error: invalid operand of the type 'E': no built-in operator takes a scoped enumeration
+<unknown>:33:9: error: invalid operands of the types 'bool' and 'E': a scoped enumeration is only compared, with a value of its own type
+<unknown>:34:9: error: invalid operands of the types 'int' and 'E': a scoped enumeration is only compared, with a value of its own type
+<unknown>:35:9: error: invalid operands of the types 'E' and 'E': a scoped enumeration is only compared, with a value of its own type
+<unknown>:36:9: error: invalid operands of the types 'int' and 'E': a scoped enumeration is only compared, with a value of its own type
+<unknown>:37:9: error: no viable conversion from 'E' to 'bool'
+<unknown>:38:9: error: the operands of `? :` have the types 'E' and 'int'
+<unknown>:39:5: error: invalid operands of the types 'int' and 'E': a scoped enumeration is only compared, with a value of its own type
+<unknown>:40:5: error: invalid operand of the type 'E': no built-in operator takes a scoped enumeration
+<unknown>:41:5: error: invalid operand of the type 'U': no built-in operator takes this enumeration
+<unknown>:42:12: error: no viable conversion from 'E' to 'bool'
+<unknown>:43:12: error: no viable conversion from 'E' to 'bool'
+<unknown>:44:18: error: no viable conversion from 'E' to 'bool'
+<unknown>:45:5: error: no viable conversion from 'E' to 'bool'
+<unknown>:46:23: error: invalid operands of the types 'E' and 'F': a scoped enumeration is only compared, with a value of its own type
+<unknown>:9:17: error: invalid operands of the types 'E' and 'F': a scoped enumeration is only compared, with a value of its own type
+<unknown>:10:15: error: invalid operands of the types 'E' and 'int': a scoped enumeration is only compared, with a value of its own type
+<unknown>:11:9: error: no viable conversion from 'E' to 'bool'
+<unknown>:12:5: error: no viable conversion from 'E' to 'bool'
+<unknown>:13:5: error: no viable conversion from 'E' to 'double'
+<unknown>:14:5: error: no viable conversion from 'E' to 'int'
+<unknown>:15:5: error: no viable conversion from 'E' to 'int'
+<unknown>:16:5: error: invalid operand of the type 'E': no built-in operator takes a scoped enumeration
+<unknown>:18:11: error: a subscript of the type 'E' is no integer
+<unknown>:19:5: error: no viable conversion from 'int' to 'E'
+<unknown>:20:23: error: invalid operands of the types 'E' and 'int': a scoped enumeration is only compared, with a value of its own type

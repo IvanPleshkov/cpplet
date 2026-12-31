@@ -2387,6 +2387,13 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                                   == NodeKind::EnumDecl) {
                     edecl = t.children.back()->resolved_decl;
                 }
+                // `VC::S` with `using VC = V<char>;` is pinned to the member of the template, whose `enum class S : T`
+                // has no underlying type: the member of the instance is meant.
+                if (edecl && t.kind == NodeKind::QualifiedName && !enum_ir_type(*edecl->ast_node)) {
+                    const Declaration* const of_instance = class_decl_for_type(t, st_, current_scope_, &reg_);
+                    if (of_instance && of_instance->ast_node && of_instance->ast_node->kind == NodeKind::EnumDecl)
+                        edecl = of_instance;
+                }
                 if (edecl) {
                     // The ONE answer to "what integral type is this
                     // enum" (fold_constants.h): the written enum-base

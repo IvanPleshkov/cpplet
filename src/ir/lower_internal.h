@@ -7104,6 +7104,7 @@ private:
     IrNodePtr finish_scalar_functional_cast(IrNodePtr inner,
                                             TypePtr target,
                                             const Node& n);
+    IrNodePtr convert_in_functional_cast(IrNodePtr inner, TypePtr target, const Node& n);
     // #698 / #2160 — the destination a CLASS operand of a functional
     // cast `T(x)` to scalar `T` converts to through its conversion
     // function ([over.match.conv]/1: an exact one even if explicit, one

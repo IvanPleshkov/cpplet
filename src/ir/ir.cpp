@@ -81,9 +81,9 @@ TypePtr TypeArena::bit_field_t(::target::IntKind k, std::uint8_t bits) {
 }
 
 TypePtr TypeArena::enum_bit_field_t(::target::IntKind k, std::uint8_t bits,
-                                    ::target::IntKind promoted) {
+                                    ::target::IntKind promoted, const void* tag) {
     if (k == ::target::IntKind::Bool) return int_t(k);
-    return intern_int(owned_, k, bits, true, promoted);
+    return intern_int(owned_, k, bits, true, promoted, tag);
 }
 
 TypePtr TypeArena::unfixed_enum_t(::target::IntKind storage,

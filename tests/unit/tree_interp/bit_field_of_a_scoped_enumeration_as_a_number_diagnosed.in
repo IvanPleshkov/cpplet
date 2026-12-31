@@ -1,0 +1,21 @@
+// A bit-field of a scoped enumeration is no operand, no condition and has no common type with a number.
+enum U { a, b };
+enum F : unsigned char { p, q };
+enum class E { x, y };
+
+struct S {
+    U u : 3;
+    F f : 3;
+    E e : 3;
+    unsigned n : 3;
+};
+
+int main() {
+    S s{a, p, E::x, 1};
+    bool t = true;
+    int i = 0;
+    if (s.e) return 1;  // error
+    i = s.e + 1;        // error
+    i = t ? s.e : 1;    // error
+    return s.n + s.u + s.f;
+}

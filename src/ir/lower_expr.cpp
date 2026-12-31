@@ -3030,12 +3030,11 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             // promotes by (g++ and clang: `(c ? s.a : s.b) - 5` over
             // `unsigned a : 3, b : 4` is unsigned arithmetic), so has that
             // of one and a throw (#3208). The store and the read go through
-            // the selected arm's place, which keeps that arm's own width. An
-            // enumeration bit-field keeps its decorated type.
+            // the selected arm's place, which keeps that arm's own width.
             const auto of_bit_fields = [&](TypePtr t) {
-                const bool plain = t && t->kind == TypeKind::Int && t->int_.field_bits && !t->enum_of
-                                   && !t->int_.has_enum_promotion;
-                return plain ? module_->types.int_t(t->int_.kind) : t;
+                if (!t || t->kind != TypeKind::Int || !t->int_.field_bits) return t;
+                if (t->enum_of) return enum_ir_type(*static_cast<const Node*>(t->enum_of));
+                return t->int_.has_enum_promotion ? t : module_->types.int_t(t->int_.kind);
             };
             // #1853 — [expr.cond]/2.1: with exactly one throw arm the
             // result has the type and value category of the OTHER
@@ -3196,7 +3195,10 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 // change needs no node, the int64 payload already
                 // round-trips.
                 report_invalid_composite_pointer(n, tt, et);
-                if (tt != et && is_arith_type(tt) && is_arith_type(et)) {
+                if (tt && et && tt != et && tt->enum_of && tt->enum_of == et->enum_of) {
+                    // A bit-field of an enumeration, and a value of it.
+                    out->type = of_bit_fields(tt);
+                } else if (tt != et && is_arith_type(tt) && is_arith_type(et)) {
                     const TypePtr common =
                         usual_arith_type(module_->types,
                                          module_->target.info, tt, et);

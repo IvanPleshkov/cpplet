@@ -1,0 +1,45 @@
+// A bit-field of a scoped enumeration takes a value of its enumeration by assignment, in every place that assigns
+// ([class.bit]/4): the bits are read as an `int`, the member has its declared type.
+enum class Op : unsigned char { none, add, sub, stop };
+enum class Color { red, green, blue };
+
+struct Word {
+    Op op : 3;
+    Color color : 3;
+    Op whole : 8;
+    Word() { op = Op::add, color = Color::blue, whole = Op::stop; }
+    void set(Op o) { op = o; this->color = Color::green; }
+};
+
+template<class E>
+struct Packed {
+    E value : 4;
+    E next(E e) { return value = e; }
+};
+
+union Both {
+    Color color : 3;
+    int all;
+};
+
+int main() {
+    Word w;
+    if (w.op != Op::add || w.color != Color::blue || w.whole != Op::stop) return 50;
+    w.set(Op::sub);
+    if (w.op != Op::sub || w.color != Color::green) return 51;
+    Word* const p = &w;
+    p->op = p->whole = Op::none;
+    p->color = w.op == Op::none ? Color::red : Color::blue;
+    if (w.op != Op::none || w.whole != Op::none || w.color != Color::red) return 52;
+    Packed<Color> c{Color::red};
+    if (c.next(Color::blue) != Color::blue || c.value != Color::blue) return 53;
+    Both b{};
+    b.color = Color::green;
+    if (b.color != Color::green) return 54;
+    const auto change = [&w](Op o) { w.op = o; };
+    change(Op::stop);
+    if (w.op != Op::stop) return 55;
+    Op copy = w.op;
+    w.whole = copy;
+    return w.whole == Op::stop ? 42 : 56;
+}

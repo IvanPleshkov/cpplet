@@ -1,0 +1,59 @@
+// What a scoped enumeration can do: be compared with a value of its own type, be cast, be initialized from `{1}`, choose a
+// case. The other half of `scoped_enumeration_has_no_built_in_operators_diagnosed`: none of this is refused.
+#include <bit>
+#include <compare>
+#include <cstddef>
+#include <cstring>
+#include <type_traits>
+enum class E : int { a, b, c };
+enum class C : unsigned char { x, y };
+enum class Flags { none = 0, one = 1, two = 2 };
+constexpr Flags operator|(Flags a, Flags b) { return static_cast<Flags>(static_cast<int>(a) | static_cast<int>(b)); }
+constexpr Flags& operator|=(Flags& a, Flags b) { return a = a | b; }
+constexpr bool operator!(Flags f) { return f == Flags::none; }
+constexpr E& operator++(E& e) { return e = static_cast<E>(static_cast<int>(e) + 1); }
+
+template <class T> int number(T e) {
+    if constexpr (std::is_enum_v<T>) return static_cast<int>(e);
+    else return e + 1;
+}
+template <class T> struct Never { int f(T e) { return e + 1; } int g(T) { return 7; } };
+
+template <class T> int all(T e) {
+    int r = 0;
+    r += reinterpret_cast<int&>(e) + 1;
+    r += *reinterpret_cast<int*>(&e) * 2;
+    r += (int&)e + 1;
+    r += (int)(reinterpret_cast<int&>(e) + 1);
+    r += std::bit_cast<int>(e) + 1;
+    if (reinterpret_cast<int&>(e)) ++r;
+    if (static_cast<bool>(e)) ++r;
+    if (bool(e)) ++r;
+    r += bool{static_cast<bool>(e)} ? 1 : 0;
+    reinterpret_cast<int&>(e) = 2;
+    r += (e == T::c) * 10;
+    T x{1}; T y = T{2}; T z = T(1); T q = static_cast<T>(2); T n[2]{T{1}, T(2)};
+    r += (x == z) + (y == q) + (n[0] == x) + (n[1] == y);
+    unsigned char bytes[sizeof(T)]; std::memcpy(bytes, &e, sizeof e);
+    r += number(bytes[__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__ ? sizeof(T) - 1 : 0]) - 1;
+    r += static_cast<int>(static_cast<E>(C::y)) + static_cast<int>(static_cast<C>(e));
+    const long l = static_cast<long>(e); const double d = static_cast<double>(e); r += (int)l + (int)d;
+    switch (e) { case T::a: r += 100; break; case static_cast<T>(2): r += 1000; break; default: break; }
+    const T* p = &e; r += *p == T::c; r += e >= T::b; r += (e <=> T::b) > 0;
+    r += static_cast<int>(true ? e : T::a);
+    struct Z { T m = T::b; T k{1}; T s : 4 = T::c; } zz; r += (zz.m == zz.k) + (zz.s == e);
+    return r;
+}
+
+int main() {
+    if (all(E::b) != 1044) return 50;
+    std::byte b{3}; b = b | std::byte{4}; b <<= 1;
+    if (std::to_integer<int>(b) != 14) return 51;
+    Flags f = Flags::one; f |= Flags::two;
+    if (static_cast<int>(f) != 3 || !f) return 52;
+    E e = E::a; ++e; ++e;
+    if (e != E::c) return 53;
+    if (number(e) != 2 || number(4) != 5) return 54;
+    if (Never<E>{}.g(e) != 7) return 55;
+    return 42;
+}

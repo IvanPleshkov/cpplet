@@ -17,11 +17,18 @@
 // The same walk finds the call of a deleted operator function (#1377): `-a`,
 // `a[i]`, `a + b` are resolved like a call by name, but only that one is
 // refused where it is lowered.
+//
+// And a scoped enumeration (#3447): it converts to no other type, and the built-in
+// operators but the comparison of two values of one enumeration take none
+// ([conv.prom], [conv.integral]). The value of a cast has the type of the cast here,
+// so a value that still has the enumeration's type was not cast.
 #include "ir/callable_select.h"
+#include "ir/exception_rules.h"
 #include "ir/ir.h"
 #include "ir/lower.h"
 #include "ir/lower_internal.h"
 #include "parser/ast.h"
+#include "semantics/ast_helpers.h"
 
 #include <cstddef>
 #include <functional>
@@ -115,6 +122,126 @@ struct ClassSlotCheck {
         file(at, "a non-const lvalue reference cannot bind a bit-field ([dcl.init.ref]/5, [class.bit]/3)", true);
     }
 
+    // ---- enumerations ------------------------------------------------
+
+    static TypePtr number_type(TypePtr t) {
+        if (t && t->kind == TypeKind::Reference) t = t->pointee;
+        return t && !t->member_of && (t->kind == TypeKind::Int || t->kind == TypeKind::Bool || t->kind == TypeKind::Float)
+            ? t : nullptr;
+    }
+    // The type of the arithmetic or enumeration value `v`, null where it is another or not known.
+    static TypePtr number_of(const IrNode* v) {
+        return v && v->kind != IrKind::Placeholder ? number_type(v->type) : nullptr;
+    }
+    static bool scoped(TypePtr t) { return t && t->enum_of && !callable_select::is_unscoped_enumeration(t); }
+    static std::string named(TypePtr t) {
+        const ::Node* const name = t->enum_of ? ast_helpers::enum_decl_parts(*static_cast<const ::Node*>(t->enum_of)).name : nullptr;
+        return "'" + (name ? std::string(name->text) : type_name(t)) + "'";
+    }
+
+    // `value` becomes an object of the type `slot`. `known`: the place takes no `{1}`, which names a value of an enumeration.
+    void check_number(const IrNode& at, TypePtr slot, const IrNode* value, bool known = false) {
+        const TypePtr to = number_type(slot), from = number_of(value);
+        if (!to || !from || callable_select::maybe_same_enumeration(from, to) || !(scoped(from) || (known && to->enum_of))) return;
+        file(at, "no viable conversion from " + named(from) + " to " + named(to), true);
+    }
+    static bool initialized_without_braces(const Variable& v) {
+        const ::Node* const d = v.ast_back;
+        return d && d->kind == NodeKind::VarDecl && d->children.size() > 2 && d->children[2]
+            && d->children[2]->kind != NodeKind::InitList;
+    }
+    // `e = 1;` and `new (p) E(1)`, not `e = {1};` nor `new (p) E{1}`.
+    static bool assigned_without_braces(const IrNode& n) {
+        const ::Node* const a = n.ast_back;
+        if (!a) return false;
+        return std::none_of(a->children.begin(), a->children.end(), [](const NodePtr& c) {
+            return c && (c->kind == NodeKind::InitList || c->kind == NodeKind::Block); });
+    }
+    void check_condition(const IrNode& n) {
+        const IrNode* const e = n.children.empty() ? nullptr : n.children[n.kind == IrKind::For ? 1 : 0].get();
+        if (const TypePtr t = number_of(e); scoped(t)) file(*e, "no viable conversion from " + named(t) + " to 'bool'", true);
+    }
+    void check_operator(const IrNode& n) {
+        const TypePtr l = number_of(n.children[0].get());
+        if (n.kind == IrKind::UnaryOp) {
+            const bool steps = n.un_op == UnOp::PreInc || n.un_op == UnOp::PreDec || n.un_op == UnOp::PostInc || n.un_op == UnOp::PostDec;
+            if (l && n.un_op != UnOp::AddrOf && n.un_op != UnOp::Deref && (scoped(l) || (steps && l->enum_of)))
+                file(n, "invalid operand of the type " + named(l) + ": no built-in operator takes " + (scoped(l) ? "a scoped " : "this ")
+                    + "enumeration", true);
+            return;
+        }
+        const TypePtr r = number_of(n.children[1].get());
+        const bool compares = n.bin_op == BinOp::Eq || n.bin_op == BinOp::Ne || n.bin_op == BinOp::Lt || n.bin_op == BinOp::Le
+            || n.bin_op == BinOp::Gt || n.bin_op == BinOp::Ge;
+        if (compares ? !l || !r || !(scoped(l) || scoped(r)) || callable_select::maybe_same_enumeration(l, r)
+                     : !scoped(l) && !scoped(r)) return;
+        const auto say = [](TypePtr t) { return t ? named(t) : std::string("this type"); };
+        file(n, "invalid operands of the types " + say(l) + " and " + say(r)
+            + ": a scoped enumeration is only compared, with a value of its own type", true);
+    }
+    // `e += 1` is `e = e + 1`, a number that no enumeration takes ([expr.assign]/6). True: said.
+    bool check_compound(const IrNode& n) {
+        const ::Node* const a = n.ast_back;
+        if (!a || a->kind != NodeKind::BinaryOp || a->punct_id == PunctuatorId::Assign || n.children.size() != 2) return false;
+        const TypePtr to = number_of(n.children[0].get());
+        const IrNode* value = n.children[1].get();
+        while (value && value->kind == IrKind::Convert && !value->from_cast && value->children.size() == 1)
+            value = value->children[0].get();
+        if (!to || !to->enum_of || !value || value->kind != IrKind::BinaryOp || value->ast_back != a) return false;
+        const TypePtr from = number_of(value);
+        if (!from || from->enum_of) return false;
+        file(n, "no viable conversion from " + named(from) + " to " + named(to), true);
+        return true;
+    }
+    void check_enumerations(const IrNode& n) {
+        const auto child = [&](std::size_t i) { return i < n.children.size() ? n.children[i].get() : nullptr; };
+        switch (n.kind) {
+        case IrKind::BinaryOp:
+            if (n.children.size() == 2) check_operator(n);
+            break;
+        case IrKind::UnaryOp:
+            if (n.children.size() == 1) check_operator(n);
+            break;
+        case IrKind::If: case IrKind::While: case IrKind::DoWhile: case IrKind::For:
+            if (n.children.size() > 1) check_condition(n);
+            break;
+        case IrKind::Ternary: {
+            if (n.children.size() != 3) break;
+            check_condition(n);
+            const TypePtr a = number_of(child(1)), b = number_of(child(2));
+            if (a && b && (scoped(a) || scoped(b)) && !callable_select::maybe_same_enumeration(a, b))
+                file(n, "the operands of `? :` have the types " + named(a) + " and " + named(b), true);
+            break;
+        }
+        case IrKind::Subscript:
+            if (const TypePtr t = number_of(child(1)); scoped(t))
+                file(*child(1), "a subscript of the type " + named(t) + " is no integer", true);
+            break;
+        case IrKind::VarDecl: case IrKind::Materialize:
+            if (n.var_ref) check_number(n, n.var_ref->type, child(0), n.kind == IrKind::VarDecl && initialized_without_braces(*n.var_ref));
+            break;
+        case IrKind::Assign:
+            if (check_compound(n)) break;
+            check_number(n, number_of(child(0)), child(1),
+                         !n.ctor_init_storage && fn && !fn->is_constructor && assigned_without_braces(n));
+            break;
+        case IrKind::Convert:
+            // One that no cast has written.
+            if (!n.from_cast) check_number(n, n.type, child(0));
+            break;
+        case IrKind::Return:
+            check_number(n, fn ? fn->return_type : nullptr, child(0), true);
+            break;
+        case IrKind::Call: case IrKind::VirtualCall:
+            for (std::size_t i = 0; n.callee && n.callee->intrinsic == Intrinsic::None && i < n.children.size()
+                     && i < n.callee->params.size(); ++i)
+                if (n.callee->params[i]) check_number(n, n.callee->params[i]->type, child(i), true);
+            break;
+        default:
+            break;
+        }
+    }
+
     void file(const IrNode& at, std::string text, bool unless_reported = false) {
         Module::UntypedSite site;
         site.line = at.start_loc.line;
@@ -136,6 +263,12 @@ struct ClassSlotCheck {
     }
 
     void walk(const IrNode& n) {
+        check_enumerations(n);
+        // The arms of an `if constexpr` whose condition has no value here: one of them is discarded.
+        if (n.kind == IrKind::If && n.bool_value) {
+            if (!n.children.empty() && n.children[0]) walk(*n.children[0]);
+            return;
+        }
         // A defaulted `auto operator<=>` is given a guessed category as its
         // return type (derive_comparison_ops.cpp): no proof.
         if (n.kind == IrKind::Return && !n.children.empty()

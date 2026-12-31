@@ -616,6 +616,8 @@ struct ScalarConversionQuery {
 };
 // An unscoped enumeration converts to every arithmetic type, a scoped one to none.
 bool is_unscoped_enumeration(const TypePtr& t);
+// Not provably two enumerations.
+bool maybe_same_enumeration(TypePtr a, TypePtr b);
 
 int second_standard_conversion_rank(const ::target::TargetInfo& ti,
                                     const TypePtr& from, const TypePtr& to);

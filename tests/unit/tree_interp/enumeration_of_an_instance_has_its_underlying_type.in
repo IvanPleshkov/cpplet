@@ -1,0 +1,36 @@
+// `VC::S` with `using VC = V<char>;` and `enum class S : T` was a type of four bytes that holds an `int`: the name led to
+// the member of the template, whose underlying type is not known. It is the member of the instance.
+template <class T> struct V { enum class S : T { s = 3 }; enum R : T { r = 1 }; };
+using VC = V<char>; using VL = V<long long>;
+struct H { VC::S s; }; struct H2 { VC::R r; }; struct H3 { VL::S s; };
+int f(int) { return 1; } int f(VC::S) { return 2; }
+int more();
+int main() {
+    VC::S v{};
+    VL::S big = static_cast<VL::S>(1LL << 40);
+    if (sizeof(H) != 1 || sizeof(v) != 1 || sizeof(VC::S) != 1) return 50;
+    if (sizeof(H3) != 8 || static_cast<long long>(big) != 1LL << 40) return 51;
+    if (sizeof(H2) != 1) return 52;
+    VC::S arr[3];
+    if (sizeof(arr) != 3) return 53;
+    if (f(v) != 2) return 54;
+    return more();
+}
+
+template <class T> struct P { enum class S : T { s = 3 }; enum class I : int { i = 1 }; struct N { enum class M : T { m = 1 }; }; };
+template <class T> struct P<T*> { enum class S : short { s = 4 }; enum class I : char { i = 2 }; struct N { enum class M : long long { m = 1 }; }; };
+template <> struct P<void> { enum class S : long long { s = 5 }; enum class I : short { i = 7 }; };
+using PC = P<char>; using PP = P<int*>; using PV = P<void>; using NC = P<char>::N; typedef P<int*> TP;
+template <class X> struct Al { using type = P<X>; };
+struct A { PC::S s; }; struct B { PP::S s; PP::I i; }; struct D { NC::M m; }; struct E { PP::N::M m; }; struct F { TP::I i; };
+struct G { Al<int*>::type::I i; }; struct K { PV::I i; };
+template <class X> int size() { using W = P<X>; typename W::S x{}; typename W::I y{}; return sizeof(x) * 10 + sizeof(y); }
+
+int more() {
+    if (sizeof(A) != 1 || sizeof(B) != 4 || sizeof(K) != 2) return 58;
+    if (sizeof(D) != 1 || sizeof(E) != 8 || sizeof(F) != 1 || sizeof(G) != 1) return 59;
+    if (size<char>() != 14 || size<int*>() != 21 || size<void>() != 82) return 60;
+    if (static_cast<int>(PC::S::s) != 3 || static_cast<int>(PP::S::s) != 4 || static_cast<int>(PV::S::s) != 5) return 61;
+    PP::I arr[3];
+    return sizeof arr == 3 ? 42 : 62;
+}

@@ -1,0 +1,41 @@
+// `E{1}` makes a value of an enumeration with a fixed underlying type out of a number ([dcl.init.list]/3.8), also where
+// the object is made by a placement new, in a template and in an aggregate.
+#include <new>
+enum class E { a, b };
+enum F : char { p, q };
+
+struct S {
+    E e;
+    F f;
+};
+struct M {
+    E e{1};
+    F f{1};
+    M() {}
+};
+
+template<class T>
+T* make(void* at) { return ::new (at) T{1}; }
+
+int main() {
+    alignas(E) char bytes[sizeof(E)];
+    if (*new (bytes) E{1} != E::b) return 50;
+    F f;
+    if (*new (&f) F{1} != q) return 51;
+    E e;
+    if (*make<E>(&e) != E::b || *make<F>(&f) != q) return 52;
+    e = {E::a};
+    if (e != E::a) return 53;
+    e = E{1};
+    if (e != E::b) return 54;
+    E two[2];
+    new (two) E[2]{E{1}, E::a};
+    if (two[0] != E::b || two[1] != E::a) return 55;
+    S s;
+    new (&s) S{E{1}, F{1}};
+    if (s.e != E::b || s.f != q) return 56;
+    s = {E::a, p};
+    if (s.e != E::a || s.f != p) return 57;
+    M m;
+    return m.e == E::b && m.f == q ? 42 : 58;
+}

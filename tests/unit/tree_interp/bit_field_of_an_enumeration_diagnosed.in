@@ -1,0 +1,21 @@
+// A bit-field of an enumeration takes no number and no other enumeration, and one of a scoped enumeration converts to none.
+enum U { a, b };
+enum F : unsigned char { p, q };
+enum class E { x, y };
+
+struct S {
+    U u : 3;
+    F f : 3;
+    E e : 3;
+    unsigned n : 3;
+};
+
+int main() {
+    S s{a, p, E::x, 1};
+    s.u = 1;            // error
+    s.f = s.u;          // error
+    U v = s.f;          // error
+    int i = s.e;        // error
+    s.n = s.e;          // error
+    return s.n + s.u + s.f;
+}

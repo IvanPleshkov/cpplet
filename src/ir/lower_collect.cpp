@@ -1757,13 +1757,14 @@ TypePtr Lowerer::narrow_to_bit_field(TypePtr declared, const Node& width,
     // type carries one, else its underlying type's promotion (/4).
     if (declared->int_.has_enum_promotion) {
         return module_->types.enum_bit_field_t(declared->int_.kind, fb,
-                                               declared->int_.enum_promotion);
+                                               declared->int_.enum_promotion, declared->enum_of);
     }
-    if (declared_ast && enum_named_by(*declared_ast)) {
+    if (declared->enum_of || (declared_ast && enum_named_by(*declared_ast))) {
         return module_->types.enum_bit_field_t(
             declared->int_.kind, fb,
             semantics::promoted_int_kind(declared->int_.kind,
-                                         module_->target.info));
+                                         module_->target.info),
+            declared->enum_of);
     }
     return module_->types.bit_field_t(declared->int_.kind, fb);
 }

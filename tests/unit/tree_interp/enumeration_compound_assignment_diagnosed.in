@@ -1,0 +1,21 @@
+// `e += 1` is `e = e + 1`, and no enumeration takes a number. Each of these was computed and stored.
+enum Color { red = 1, green = 2 };
+enum Small : unsigned char { one = 1 };
+struct Pixel { Color c; };
+template <class T> T next(T x) { x += 1; return x; }
+enum Flags { none, first, second };
+Flags& operator|=(Flags& a, Flags b) { return a = Flags(a | b); }
+int main() {
+    Color c = red;
+    c += 1;
+    c |= green;
+    Pixel p{red};
+    p.c <<= 1;
+    Small s = one;
+    s -= 1;
+    Flags f = first;
+    f |= second;
+    int i = 1;
+    i += green;
+    return next(red) + next(2);
+}
