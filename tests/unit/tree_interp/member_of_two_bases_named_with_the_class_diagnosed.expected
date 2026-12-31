@@ -1,0 +1,4 @@
+<unknown>:11:8: error: member 'm' found in multiple base classes of different types
+<unknown>:12:16: error: member 'e' found in multiple base classes of different types
+<unknown>:13:16: error: member 'k' found in multiple base classes of different types
+<unknown>:14:8: error: member 'T' found in multiple base classes of different types

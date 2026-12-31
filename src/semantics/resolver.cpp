@@ -1,11 +1,13 @@
 #include "semantics/value_category.h"
 #include "semantics/requirement_parameters.h"
 #include "semantics/resolver.h"
+#include "diagnostics/diagnostics.h"
 
 #include "parser/ast.h"
 #include "parser/rule_helpers.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/canonical_name.h"
+#include "semantics/declaration_identity.h"
 #include "semantics/deduce.h"
 #include "semantics/lower_lambdas.h"
 #include "semantics/fold_variable_templates.h"
@@ -2584,6 +2586,89 @@ struct RequiresParameters {
 };
 thread_local RequiresParameters g_requires_parameters;
 
+// Where a name of two entities is reported, null but in the first walk over the program.
+thread_local Diagnostics* g_ambiguous_names = nullptr;
+
+// Do the declarations `a` and `b` of one name in two namespaces certainly declare two entities, and no overload?
+bool are_two_entities(const Declaration& a, const Declaration& b, SymbolTable& st) {
+    const auto of = [](const Declaration& d, NodeKind x, NodeKind y) { return d.ast_node && (d.ast_node->kind == x || d.ast_node->kind == y); };
+    const auto is_class = [&](const Declaration& d) { return d.kind == DeclKind::Type && of(d, NodeKind::ClassDecl, NodeKind::EnumDecl); };
+    const auto is_type = [](const Declaration& d) { return d.kind == DeclKind::Type || d.kind == DeclKind::TypeAlias; };
+    if (a.kind == DeclKind::Function && b.kind == DeclKind::Function) return false;
+    if (a.kind == DeclKind::Namespace && b.kind == DeclKind::Namespace)
+        return a.introduced_scope && b.introduced_scope && a.introduced_scope != b.introduced_scope;
+    if (is_type(a) != is_type(b)) return !is_type(a) && !a.has_c_language_linkage && !b.has_c_language_linkage;
+    if (!is_type(a)) return !a.has_c_language_linkage && !b.has_c_language_linkage;
+    // The headers of `std` declare more than those of another library: `#include <vector>` shows `std::plus` here, and a
+    // program with a `plus` of its own is valid there.
+    const auto of_std = [&](const Scope* s) {
+        while (s && s->parent && s->parent->kind != ScopeKind::Global) s = s->parent;
+        const auto* const named = st.root().find_direct("std");
+        return named && std::any_of(named->begin(), named->end(), [&](const Declaration* d) {
+            return d && d->kind == DeclKind::Namespace && d->introduced_scope == s; });
+    };
+    if (of_std(a.owning_scope) != of_std(b.owning_scope)) return false;
+    if (is_class(a) && is_class(b)) return true;
+    if (a.is_template || b.is_template) return a.is_template != b.is_template;
+    const auto denoted = [&](const Declaration& d) {
+        const Node* const target = d.ast_node ? ast_helpers::alias_target_of(*d.ast_node) : nullptr;
+        if (target) return deep_copy(*target);
+        NodePtr name = is_class(d) ? std::make_unique<Node>() : nullptr;
+        if (name) {
+            name->kind = NodeKind::NameRef;
+            name->text = d.name;
+            name->resolved_decl = &d;
+        }
+        return name;
+    };
+    const NodePtr x = denoted(a), y = denoted(b);
+    return x && y && types_certainly_differ(*x, {a.ast_node, nullptr, a.owning_scope}, *y, {b.ast_node, nullptr, b.owning_scope}, st);
+}
+
+void report_ambiguous_name(const Node& name, std::string why) {
+    DiagnosticLocation at;
+    at.line = static_cast<std::uint32_t>(name.start_loc.line);
+    at.column = static_cast<std::uint32_t>(name.start_loc.column);
+    if (!g_ambiguous_names->has_error_at(at)) g_ambiguous_names->error(at, std::move(why));
+}
+
+// `D::f`, for that `req` finds more than one member: is it one of two bases of `D` ([class.member.lookup]/6)?
+void report_member_of_two_bases(const Node& name, const LookupRequest& req, SymbolTable& st) {
+    LookupRequest of = req;
+    of.path.pop_back();
+    if (name.kind != NodeKind::NameRef || of.path.empty()) return;
+    const LookupResult named = lookup(st, of);
+    const Declaration* const cls = named.candidates.size() == 1 ? named.candidates.front() : nullptr;
+    if (!cls || cls->kind != DeclKind::Type || cls->is_template || cls->is_dependent || !cls->introduced_scope
+        || scope_inside_template(cls->introduced_scope)) return;
+    if (const auto* own = cls->introduced_scope->find_direct(name.text)) if (!own->empty()) return;
+    std::vector<Declaration*> found;
+    bool ambiguous = false, undecided = false;
+    collect_class_base_members(cls, name.text, found, ambiguous, &undecided);
+    if (ambiguous && !undecided && found.size() > 1)
+        report_ambiguous_name(name, "member '" + std::string(name.text) + "' found in multiple base classes of different types");
+}
+
+// [namespace.udir]/6: `found` for the use `name` are declarations of two namespaces, and of two entities.
+// Before `::` only namespaces and types are found ([basic.lookup.qual]/1).
+void report_two_entities(const Node& name, const std::vector<const Declaration*>& found, bool before_scope_operator, SymbolTable& st) {
+    if (found.size() < 2 || name.tu_order == 0) return;
+    std::vector<const Declaration*> seen;
+    for (const Declaration* d : found) {
+        if (!d || !d->owning_scope || !d->ast_node || !scope_pred::is_namespace_like(d->owning_scope) || d->is_dependent
+            || d->is_specialization || d->is_compiler_builtin) return;
+        if (before_scope_operator && d->kind != DeclKind::Type && d->kind != DeclKind::TypeAlias && d->kind != DeclKind::Namespace)
+            continue;
+        if (d->ast_node->tu_order != 0 && d->ast_node->tu_order < name.tu_order) seen.push_back(d);
+    }
+    for (std::size_t i = 0; i < seen.size(); ++i)
+        for (std::size_t k = 0; k < i; ++k) {
+            if (seen[i]->owning_scope == seen[k]->owning_scope || !are_two_entities(*seen[i], *seen[k], st)) continue;
+            report_ambiguous_name(name, "reference to '" + std::string(name.text) + "' is ambiguous: two namespaces declare it");
+            return;
+        }
+}
+
 void mark_walk(SymbolTable& st, Node& node, Scope* current,
                NodeKind parent_kind, std::size_t index_in_parent,
                const Node* parent_node = nullptr,
@@ -2824,6 +2909,8 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                 res = lookup_visible_at(st, outer, node.tu_order);
             }
         }
+        if (g_ambiguous_names && !defining && !wrong_scope_for_this_name && !res.is_ambiguous)
+            report_two_entities(node, res.candidates, parent_kind == NodeKind::QualifiedName, st);
         // `two<char>` with the class template `two` of the base `base<int>`, which has no instance yet: it is named by its
         // class now, or `decltype(x)::type` with `two<char> x;` would be asked for a class that nobody knows.
         if (!res.found_any() && !res.is_ambiguous && !defining && !wrong_scope_for_this_name && !node.is_dependent
@@ -3201,6 +3288,10 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                 }
             }
             LookupResult res = lookup(st, req);
+            if (g_ambiguous_names && node.kind == NodeKind::QualifiedName && node.children.back()) {
+                if (res.is_ambiguous) report_member_of_two_bases(*node.children.back(), req, st);
+                else report_two_entities(*node.children.back(), res.candidates, false, st);
+            }
             const Declaration* picked = nullptr;
             if (res.found_any() && !res.is_ambiguous) {
                 if (res.candidates.size() == 1) {
@@ -3573,8 +3664,10 @@ void resolve_ambiguous(SymbolTable& st, Node& root) {
     walk(st, root, &st.root());
 }
 
-void mark_dependent_names(SymbolTable& st, Node& root) {
+void mark_dependent_names(SymbolTable& st, Node& root, Diagnostics* ambiguous_names) {
+    g_ambiguous_names = ambiguous_names;
     mark_walk(st, root, &st.root(), NodeKind::Root, 0);
+    g_ambiguous_names = nullptr;
     // Instantiation/alias expansion can supply the evidence missing in
     // PRE. Resolve through the same chain reassociation walk (#2402).
     const NamesBound bound;

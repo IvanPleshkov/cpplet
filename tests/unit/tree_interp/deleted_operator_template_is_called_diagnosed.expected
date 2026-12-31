@@ -1,0 +1,5 @@
+<unknown>:15:5: error: call to deleted function 'S::operator()<int>'
+<unknown>:16:5: error: call to deleted member function 'S::named<int>'
+<unknown>:12:5: error: call to deleted function 'S::operator<int>'
+<unknown>:13:5: error: call to deleted function 'S::operator==<int>'
+<unknown>:14:5: error: call to deleted function 'S::operator[]<int>'

@@ -1,0 +1,42 @@
+// A using-directive shows the names of a namespace beside those of the file ([namespace.udir]/6): two entities with one
+// name, that are not both functions, are ambiguous. The first one found was taken for a class, a template or a concept,
+// silently, and a variable stopped the program at run time. Every line marked `error` is one.
+namespace a {
+    struct Class { static const int v = 1; };
+    template <class T> struct Template { T v; };
+    template <class T> concept Concept = true;
+    template <class T> constexpr int variable_template = 1;
+    using Alias = int;
+    int variable = 1;
+    enum { enumerator = 1 };
+    int mixed = 1;
+}
+struct Class { static const int v = 2; };
+template <class T> struct Template { T v; };
+template <class T> concept Concept = false;
+template <class T> constexpr int variable_template = 2;
+using Alias = long;
+int variable = 2;
+enum { enumerator = 2 };
+int mixed() { return 2; }
+using namespace a;
+namespace b { int variable = 3; }
+namespace c { using namespace a; using namespace b; }
+
+template <class T> int in_a_template(T) {
+    Class q;                                      // error
+    return variable;                              // error
+}
+int main() {
+    Class object;                                 // error
+    int s = Class::v;                             // error
+    Template<int> t;                              // error
+    bool k = Concept<int>;                        // error
+    int w = variable_template<int>;               // error
+    Alias n = 1;                                  // error
+    variable = 5;                                 // error
+    int e = enumerator;                           // error
+    mixed();                                      // error
+    int q = c::variable;                          // error
+    return 42;
+}

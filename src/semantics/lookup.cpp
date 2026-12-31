@@ -3397,6 +3397,19 @@ LookupResult lookup(const SymbolTable& st, const LookupRequest& req) {
             first_ambiguous = false;
         }
     }
+    // `::x::v`: the `x` of the file hides that of a namespace a using-directive names ([namespace.qual]/2).
+    std::vector<Declaration*> of_the_file;
+    if (req.global_qualified && first && first->size() > 1) {
+        std::vector<Declaration*> storage;
+        if (const auto* own = qualified_direct_members(req.from_scope, req.path[0], storage, tu))
+            for (Declaration* d : *own)
+                if (visible_in_tu(d, tu) && visible_before(req.from_scope, d, tu, req.declared_before_order)
+                    && d->kind != DeclKind::Function && d->kind != DeclKind::Variable) of_the_file.push_back(d);
+        if (!of_the_file.empty()) {
+            first = &of_the_file;
+            first_ambiguous = false;
+        }
+    }
     if (!first) {
         if (scratch.excluded_dependent_base) {
             WalkScratch full;
@@ -3623,6 +3636,22 @@ LookupResult lookup_declared_before(const SymbolTable& st,
     return all.found_any() ? all : res;
 }
 
+// Beside what is declared at `at_order`: `v` of a namespace that declares it only behind. (Functions are for the
+// overload resolution, that knows which declarations are of one function.)
+static void drop_later_of_other_namespaces(std::vector<const Declaration*>& found, std::uint32_t at_order) {
+    if (found.size() < 2) return;
+    const auto is_later = [&](const Declaration* d) {
+        return d && d->ast_node && !d->is_compiler_builtin && scope_pred::is_namespace_like(d->owning_scope)
+            && point_of_declaration(d) >= at_order;
+    };
+    const std::vector<const Declaration*> all = found;
+    found.erase(std::remove_if(found.begin(), found.end(), [&](const Declaration* d) {
+        return is_later(d) && d->kind != DeclKind::Function
+            && std::none_of(all.begin(), all.end(), [&](const Declaration* o) {
+                   return o && o->owning_scope == d->owning_scope && !is_later(o); });
+    }), found.end());
+}
+
 // #1601 r2 — [basic.lookup.unqual]/1 + [basic.scope.pdecl]: see
 // lookup.h. The position rule is `drop_declarations_after`'s (#682,
 // overload_candidates.cpp): only a namespace-scope declaration with a stamped
@@ -3653,7 +3682,10 @@ LookupResult lookup_visible_at(const SymbolTable& st,
                 return cur;                       // exempt → keep
             }
             const std::uint32_t pos = point_of_declaration(d);
-            if (pos == 0 || pos < at_order) return cur;  // visible
+            if (pos == 0 || pos < at_order) {            // visible
+                drop_later_of_other_namespaces(cur.candidates, at_order);
+                return cur;
+            }
             if (home && home != d->owning_scope) return res;
             home = d->owning_scope;
         }

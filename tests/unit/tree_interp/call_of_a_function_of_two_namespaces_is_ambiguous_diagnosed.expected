@@ -1,0 +1,6 @@
+<unknown>:23:5: error: call to function 'found_by_argument' is ambiguous (no candidate has the best argument conversions)
+<unknown>:25:5: error: call to function 'none' is ambiguous (no candidate has the best argument conversions)
+<unknown>:26:5: error: call to function 'one' is ambiguous (no candidate has the best argument conversions)
+<unknown>:27:5: error: call to function 'of' is ambiguous (no candidate has the best argument conversions)
+<unknown>:28:5: error: call to function 'given' is ambiguous (no candidate has the best argument conversions)
+<unknown>:31:5: error: call to function 'again' is ambiguous (no candidate has the best argument conversions)

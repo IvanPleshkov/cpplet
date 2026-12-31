@@ -1,0 +1,50 @@
+// The valid forms next to `conversion_functions_of_two_bases_are_ambiguous_diagnosed`.
+struct M { int v; };
+struct B1 { operator M() const { return M{1}; } operator int() const { return 1; } };
+struct B2 { operator M() const { return M{2}; } operator int() const { return 2; } };
+struct Own : B1, B2 {
+    operator M() const { return M{42}; }
+    operator int() const { return 41; }
+};
+struct ByObject {
+    operator M() const { return M{1}; }
+    operator M() { return M{42}; }
+    operator int() const { return 1; }
+    operator int() { return 41; }
+};
+struct L : virtual Own {};
+struct R : virtual Own {};
+struct Once : L, R {};
+struct D;
+struct Taken {
+    int v;
+    Taken(int x) : v(x) {}
+    Taken(D& d);
+};
+struct T1 { operator Taken() const { return Taken{1}; } };
+struct T2 { operator Taken() const { return Taken{2}; } };
+struct D : T1, T2 {};
+Taken::Taken(D&) : v(42) {}
+template <class T> struct Box { T v; };
+template <class T> struct From { operator Box<T>() const { return Box<T>{42}; } };
+struct Both : From<int>, From<long> {};
+
+int main() {
+    Own own;
+    M a = own;
+    if (a.v != 42 || own + 1 != 42) return 50;
+    ByObject object;
+    M b = object;
+    if (b.v != 42 || object + 1 != 42) return 51;
+    Once once;
+    M c = once;
+    if (c.v != 42 || once + 1 != 42) return 52;
+    D d;
+    Taken t = d;                                  // the constructor
+    if (t.v != 42) return 53;
+    Both both;
+    Box<int> i = both;
+    Box<long> l = both;
+    if (i.v != 42 || l.v != 42) return 54;
+    return 42;
+}

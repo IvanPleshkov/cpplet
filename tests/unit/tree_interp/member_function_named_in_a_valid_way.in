@@ -1,0 +1,39 @@
+// The valid forms next to `member_function_without_a_call_diagnosed`. `s.s` of a static function is its address: the
+// program stopped there.
+struct S {
+    int v = 42;
+    int f() { return v; }
+    int o() const { return v; }
+    int o(int x) { return x; }
+    static int s() { return 42; }
+    static int t(int x) { return x; }
+    template <class T> int m() { return sizeof(T); }
+    int inside() {
+        int (*p)() = s;
+        return (f)() == 42 && (this->f)() == 42 ? p() : 0;
+    }
+};
+int made = 0;
+S make() { ++made; return S{}; }
+int take(int (*p)(int)) { return p(42); }
+template <class T> concept HasData = requires (T t) { t.f; };
+struct Data { int f = 1; };
+
+int main() {
+    S s;
+    S* p = &s;
+    if ((s.f)() != 42 || (p->f)() != 42) return 50;
+    auto a = s.s;
+    int (*b)() = p->s;
+    int (&c)() = s.s;
+    if (a() != 42 || b() != 42 || c() != 42) return 51;
+    if (take(make().t) != 42 || made != 1) return 52;
+    if (s.m<int>() != 4) return 53;
+    int (S::*d)() = &S::f;
+    int (S::*e)() const = &S::o;
+    int (S::*f)(int) = &S::o;
+    if ((s.*d)() != 42 || (s.*e)() != 42 || (s.*f)(42) != 42) return 54;
+    if (s.inside() != 42) return 55;
+    if (!HasData<Data> || HasData<S>) return 56;
+    return 42;
+}

@@ -6947,6 +6947,20 @@ bool Lowerer::yield_one_type(const std::vector<Function*>& fns, const Node* scal
 }
 
 // Contract in lower_internal.h.
+bool Lowerer::report_tied_class_conversion(const Class& from, const Class& to, Function& a, Function& b, bool src_const,
+                                           int src_category, const Node& src) {
+    if (!same_implicit_object(a, b, src_const, src_category) || !yield_one_type({&a, &b}) || source_is_volatile(src)
+        || callable_select::class_declares_conversion_template(&from) || callable_select::class_declares_ctor_template(&to)
+        || std::any_of(to.methods.begin(), to.methods.end(), [&](const Function* m) {
+               return m && m->is_constructor && m->params.size() > 1 && !callable_select::is_copy_or_move_ctor(*m, &to); }))
+        return false;
+    if (deleted_call_reported_.insert(NodeKey{&src}).second)
+        report_lowering_error(diag_loc(src), "conversion from '" + std::string(from.name) + "' to '" + std::string(to.name)
+            + "' is ambiguous: more than one conversion function is equally good ([over.match.best])");
+    return true;
+}
+
+// Contract in lower_internal.h.
 Function* Lowerer::conversion_to_reference(const Class* from, TypePtr to, const Node* declared,
                                            const Node& e, ConvInit init, const IrNode* object) {
     if (!from || !to || to->kind != TypeKind::Reference || !to->pointee || source_is_volatile(e)

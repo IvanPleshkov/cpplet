@@ -1,0 +1,10 @@
+// #3495: `a(arr)` is ambiguous: the conversion of the array to a pointer has the rank of an exact match
+// ([over.ics.rank]/3.2.1), and neither template is more specialized. An instance of one of them that another
+// call had made, `a<int>(int*)` for `a(p)`, was called then, for each argument that it takes.
+template <class T, int N> int a(T (&)[N]) { return N; }
+template <class T> int a(T*) { return -1; }
+int main() {
+    int arr[4];
+    int* p = arr;
+    return a(p) + a(arr) + 10;
+}

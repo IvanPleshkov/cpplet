@@ -3492,7 +3492,10 @@ bool candidates_tie(SymbolTable& st, const std::vector<CallCandidate>& functions
                     const Scope* scope, const std::function<bool(const CallCandidate&)>& refused,
                     const ObjectArg* receiver, const std::function<bool(const Declaration*)>& barred,
                     RankedCandidates* ranked) {
-    if (functions.size() < (ranked || barred ? 1 : 2) || args.empty()) return false;
+    if (functions.size() < (ranked || barred ? 1 : 2)) return false;
+    // Without an argument each function that can be called is as good as the next.
+    if (args.empty() && (ranked || barred || std::any_of(functions.begin(), functions.end(), [](const CallCandidate& c) {
+            return !c.decl || c.decl->is_template || c.decl->is_specialization; }))) return false;
     std::vector<const Node*> integral;
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::optional<TypeShape> shape = arg_types[i]

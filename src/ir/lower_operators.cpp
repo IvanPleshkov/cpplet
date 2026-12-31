@@ -5236,9 +5236,19 @@ IrNodePtr Lowerer::lower_member_access(const Node& n) {
             cls, field_ast.text, n)) {
         return sequence_discarded(std::move(obj_ir), std::move(sv), n);
     }
-    // Could be a bare method-reference like `obj.foo` outside a
-    // call. We don't model first-class function references in IR
-    // yet; defer.
+    // `s.f` that is not called: the address of a static function, an error for another ([expr.ref]/7.3).
+    std::vector<Function*> named;
+    for (Function* m : cls->methods)
+        if (m && !m->is_constructor && !m->is_destructor && m->name == field_ast.text) named.push_back(m);
+    if (named.size() == 1 && named.front()->is_static) {
+        auto address = make_node(IrKind::FuncAddr, n);
+        address->callee = prefer_definition_over_declaration(named.front());
+        address->type = module_->types.pointer_to(function_type_of(module_->types, *address->callee));
+        return sequence_discarded(std::move(obj_ir), std::move(address), n);
+    }
+    if (!named.empty() && std::none_of(named.begin(), named.end(), [](const Function* m) { return m->is_static; }))
+        report_lowering_error(diag_loc(field_ast), "invalid use of the non-static member function '"
+            + std::string(field_ast.text) + "'");
     return placeholder(n, "member is not a data field");
 }
 

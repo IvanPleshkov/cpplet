@@ -1,0 +1,27 @@
+// A call without arguments has no conversion that orders two functions. Each marked call took the first
+// function, silently for a static member, or stopped the program.
+int f() { return 1; }
+int f(int = 1) { return 2; }
+int g(int = 1) { return 1; }
+int g(long = 1) { return 2; }
+int h() { return 1; }
+int h(...) { return 2; }
+struct S {
+    static int s() { return 1; }
+    static int s(int = 1) { return 2; }
+};
+
+int plain() { return 1; }
+template <class... T> int plain(T...) { return 2; }
+struct Object {
+    int m() const { return 1; }
+    int m(int = 1) { return 2; }
+};
+int main() {
+    f();                                          // error
+    g();                                          // error
+    h();                                          // error
+    S::s();                                       // error
+    Object o;
+    return plain() + o.m();
+}

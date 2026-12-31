@@ -1,0 +1,6 @@
+// #1765: `f` of the unnamed namespace of the other file (aux_unnamed_namespace_function.cpp) is not visible here, nor is `h` of this one there: no call is ambiguous.
+int f() { return 40; }
+int g();
+namespace { int h() { return 1; } }
+int k() { return h(); }
+int main() { return f() + g() != 45 ? 50 : k() != 1 ? 51 : 42; }

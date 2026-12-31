@@ -5734,6 +5734,9 @@ private:
     // Conversion functions that give one type, cv aside, `scalar` when it is given: none of them is
     // better by what it returns, a constraint or a ref-qualifier. False when it is not known.
     bool yield_one_type(const std::vector<Function*>& fns, const Node* scalar = nullptr);
+    // `M m = d;` where `a` and `b` of the class `from` are equally good and no constructor of `to` may be better: an error.
+    bool report_tied_class_conversion(const Class& from, const Class& to, Function& a, Function& b, bool src_const,
+                                      int src_category, const Node& src);
 
     // `static_cast<const T&>(e)`, `static_cast<T&&>(e)`, `n`, with a class `T` that is not
     // the class of `e` nor a base or a derived class of it, and no function that gives a
@@ -7574,7 +7577,9 @@ private:
             callable_select::pick_scalar_conversion(q);
         // An object of the type `dst` itself, `int i = e;`: each function is a candidate, whatever
         // reference it returns ([over.match.conv]/1).
-        if (p.unproven && dst_bt && declares_a_value(dst_decl) && yield_one_type(p.tied, dst_bt))
+        // Nor does it matter for an operand, `d + 1`, where all return one type.
+        if (p.unproven && (dst_decl ? dst_bt && declares_a_value(dst_decl) && yield_one_type(p.tied, dst_bt)
+                                    : yield_one_type(p.tied)))
             p.unproven = false;
         if (p.fn && p.rank == callable_select::kScalarConvExact) return p;
         // A template specialisation yields `dst` exactly: ask for it,
@@ -7823,7 +7828,8 @@ private:
                       "the source's value category"
                     : "' to a scalar type: more than one conversion "
                       "function is equally good ([over.match.best])";
-                if (!deleted_call_reported_.count(NodeKey{&src})) {
+                if (!deleted_call_reported_.count(NodeKey{&src})
+                    && !(operand && deleted_call_reported_.count(NodeKey{operand}))) {
                     deleted_call_reported_.insert(NodeKey{&src});
                     report_lowering_error(diag_loc(src), msg);
                 }
@@ -8062,6 +8068,9 @@ private:
                 }
             }
             op_fn = pick_by_implicit_object(yielding, src_const, src_category);
+            for (Function* m : yielding)
+                if (m != op_fn && report_tied_class_conversion(*cls, *dst_cls, *op_fn, *m, src_const, src_category, src))
+                    return placeholder(src, "ambiguous conversion to a class");
         } else if (dst->kind == TypeKind::Reference && dst->pointee
                    && dst->pointee->kind == TypeKind::Struct
                    && dst->pointee->class_def

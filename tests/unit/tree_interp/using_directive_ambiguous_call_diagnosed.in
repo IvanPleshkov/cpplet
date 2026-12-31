@@ -1,0 +1,14 @@
+// #1765, #1503: two functions of one signature, one of them found through a using-directive (an unnamed namespace has one of its own), are two candidates and none is better ([namespace.udir]/6).
+namespace a { int f() { return 42; } int g(int) { return 1; } int h(int, double) { return 1; } }
+namespace b { int f() { return 1; } int k(int) { return 1; } }
+int f() { return 3; }
+int g(int) { return 3; }
+int amb() { return 1; }
+namespace { int amb() { return 2; } int one(char) { return 1; } }
+namespace c { using namespace a; namespace d { using namespace b; int r() { return f(); } } }   // error
+namespace e { inline namespace v1 { int m(int) { return 1; } } int m(int) { return 2; } int r() { return m(1); } }   // error
+int in_block() { using namespace a; return f(); }           // error
+int argument() { using namespace a; return g(1); }          // error
+int converted() { using namespace a; return g('a'); }       // error: both promote
+int unnamed() { return amb(); }                             // error
+int main() { return in_block() + argument() + unnamed() + converted() + c::d::r() + e::r() + e::m(1); }   // (e::m is ambiguous, too: a qualified name is not judged)

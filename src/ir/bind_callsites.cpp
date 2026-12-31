@@ -1897,49 +1897,17 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
         bool rescue_decided = false;
         std::vector<Function*> viable_fns;
         if (res.found_any() && !res.is_ambiguous) {
-            // w118 r4 (#2136) — an instance of a function template one
-            // of whose requests the instantiator REFUSED as having no
-            // identity (`materialize_one reject no-identity` — e.g. a
-            // `decltype` default nothing could answer) is not a rescue
-            // target: the refused request's call is left unpinned and
-            // reaches this by-name lookup, which cannot tell it from
-            // any other unpinned call of the template, and binding it
-            // to the instance ANOTHER call created ran `g<int, int>` on
-            // an `N::S` silently. The loud `Placeholder "call target
-            // unresolved"` stands instead. Templates with no refusal
-            // keep the historical rescue.
-            //
-            // #2585 — the same holds for a call the RESOLVER pinned to
-            // the function template's PRIMARY: it saw the call, ran
-            // deduction against it, and selected no specialization
-            // (a successful pick pins the instance itself). Every
-            // specialization of that template this lookup finds was
-            // made for SOME OTHER call — `cnt(a)` with an undeducible
-            // `int a[sq(3)]` bound to the `cnt<7>` that `cnt(b)`
-            // created, silently returning 7 for 9. Its arguments were
-            // never deduced for this call, so it is no rescue target
-            // either; the call stays the loud "call target unresolved".
-            const InstanceRegistry* reg = st_.instance_registry();
-            const Declaration* pinned_primary =
-                (resolved && resolved->is_template) ? resolved : nullptr;
-            const auto is_instance_of_found_template =
-                [&res, reg, pinned_primary](const Declaration* d) {
-                    if (pinned_primary && d && d->is_specialization
-                        && d->specialization_of == pinned_primary) {
-                        return true;
-                    }
-                    if (!reg || !d || !d->is_specialization
-                        || !d->specialization_of
-                        || !d->specialization_of->template_decl_node
-                        || !reg->had_refused_no_identity(
-                               d->specialization_of->template_decl_node)) {
-                        return false;
-                    }
-                    for (const Declaration* o : res.candidates) {
-                        if (o == d->specialization_of) return true;
-                    }
-                    return false;
-                };
+            // An instance of a function template of the set was made for
+            // ANOTHER call: the resolver pins the instance that it has
+            // deduced for this one. `g<int, int>` ran on an `N::S` whose own
+            // request had no identity (#2136), `cnt<7>` of `cnt(b)` for an
+            // array of nine that no bound was deduced for (#2585), `a<int>` of
+            // `a(p)` for an array that ties between two templates (#3495).
+            // Such a call stays the loud "call target unresolved".
+            const auto is_instance_of_found_template = [&res](const Declaration* d) {
+                return d->is_specialization && d->specialization_of
+                    && std::find(res.candidates.begin(), res.candidates.end(), d->specialization_of) != res.candidates.end();
+            };
             for (const Declaration* d : res.candidates) {
                 if (d && d->ast_node && arity_ok(d)
                     && !is_instance_of_found_template(d)) {

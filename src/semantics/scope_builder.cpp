@@ -3933,6 +3933,7 @@ void register_var_decl(SymbolTable& st, const Node& vd, Scope* parent,
                                             parent, &vd);
     decl->location = vd.start_loc;
     decl->is_extern_decl = at_namespace_scope && is_pure_extern_decl;
+    decl->has_c_language_linkage = at_namespace_scope && g_c_language_linkage;
     if (internal_const && decl->ns_name_tus) {
         decl->tu_local_index = vd.tu_index;
         st.unnote_tu_declares(decl);

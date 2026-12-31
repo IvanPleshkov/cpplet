@@ -1,0 +1,12 @@
+<unknown>:27:5: error: reference to 'Class' is ambiguous: two namespaces declare it
+<unknown>:28:12: error: reference to 'variable' is ambiguous: two namespaces declare it
+<unknown>:31:5: error: reference to 'Class' is ambiguous: two namespaces declare it
+<unknown>:32:13: error: reference to 'Class' is ambiguous: two namespaces declare it
+<unknown>:33:5: error: reference to 'Template' is ambiguous: two namespaces declare it
+<unknown>:34:14: error: reference to 'Concept' is ambiguous: two namespaces declare it
+<unknown>:35:13: error: reference to 'variable_template' is ambiguous: two namespaces declare it
+<unknown>:36:5: error: reference to 'Alias' is ambiguous: two namespaces declare it
+<unknown>:37:5: error: reference to 'variable' is ambiguous: two namespaces declare it
+<unknown>:38:13: error: reference to 'enumerator' is ambiguous: two namespaces declare it
+<unknown>:39:5: error: reference to 'mixed' is ambiguous: two namespaces declare it
+<unknown>:40:16: error: reference to 'variable' is ambiguous: two namespaces declare it

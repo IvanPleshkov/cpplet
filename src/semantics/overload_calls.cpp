@@ -894,6 +894,32 @@ bool collect_call_candidates(SymbolTable& st, const Node& callee,
 
 static void request_classes_of_called_member(const Declaration& called, SymbolTable& st, const Scope* s);
 
+// May the call be refused as an ambiguous one? A call in a template that is not instantiated, or in a requirement, is not.
+static bool ambiguity_may_be_noted(const PickProbe& probe) {
+    return !probe.undecided && unviable_verdict_wanted() && !g_template_body_depth && !g_requirement_depth
+        && !g_verdict_mute_depth;
+}
+
+// Is it proven that none of the functions that `callee` names is the best one for the arguments?
+static bool no_function_is_best(const Node& callee, const CallCandidates& cc, const Node* template_arguments,
+                                const PickProbe& probe, SymbolTable& st, const Scope* scope) {
+    if (probe.viable < 2 || template_arguments || probe.arg_types.size() != cc.args_v.size()) return false;
+    for (const NodePtr& t : probe.arg_types) if (!t || tree_has_dependent_name_ref(*t)) return false;
+    return call_ties(st, cc.functions, &callee, cc.args_v, probe.arg_types, scope, [&](const Declaration* d) {
+        return deduction_provably_fails(st, *d, cc.args_v, probe.arg_types, scope)
+            || candidate_refused_by_proof(st, d, cc.args_v, probe.arg_types, cc.res.candidates, scope); });
+}
+
+// Are two of the templates that partial ordering has proven to be no better than each other of two namespaces? In one
+// they may still be declarations of one template.
+static bool templates_of_two_namespaces_tie(const PickProbe& probe) {
+    if (!probe.ambiguous || probe.tied_templates.empty()) return false;
+    const Scope* const first = function_namespace_owner(probe.tied_templates.front());
+    return first && std::any_of(probe.tied_templates.begin(), probe.tied_templates.end(), [&](const Declaration* d) {
+        const Scope* const other = function_namespace_owner(d);
+        return other && other != first; });
+}
+
 void resolve_callee(SymbolTable& st,
                      InstanceRegistry& registry,
                      Diagnostics& diagnostics,
@@ -1032,6 +1058,9 @@ void resolve_callee(SymbolTable& st,
         if (object_converts_to_nothing(res.candidates, st, scope)) {
             note_sole_candidate_unviable(callee, callee_spelling(callee), args_v,
                                          functions, nullptr, probe, st, scope);
+            if (object_known && probe.ambiguous && ambiguity_may_be_noted(probe))
+                record_or_stamp_unviable(callee, callee, "call of the object '" + callee_spelling(callee) + "' is ambiguous"
+                                         " (the object and the arguments rank no 'operator()' best)");
         }
     } else {
         // #1394 — the missing `else`. Nothing was picked: either the
@@ -1045,10 +1074,10 @@ void resolve_callee(SymbolTable& st,
         // VARIABLE, and the receiver is not one of `args_v`, so the
         // arity and the argument list the probe recorded describe a
         // different call than the one being judged.
-        if ((probe.reference_ambiguity
-             || (qualified_free_set && probe.ambiguous && probe.namespace_ambiguity)) && !probe.undecided
-            && unviable_verdict_wanted() && !g_template_body_depth
-            && !g_requirement_depth && !g_verdict_mute_depth) {
+        if (ambiguity_may_be_noted(probe)
+            && (probe.reference_ambiguity || (qualified_free_set && probe.ambiguous && probe.namespace_ambiguity)
+                || templates_of_two_namespaces_tie(probe)
+                || no_function_is_best(callee, cc, tpl_args, probe, st, scope))) {
             std::string arg_spelling;
             if (verdict_arg_list(args_v, probe.arg_types, arg_spelling, st.target_info())) {
                 record_or_stamp_unviable(callee, callee,

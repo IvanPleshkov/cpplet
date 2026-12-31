@@ -262,8 +262,21 @@ struct ClassSlotCheck {
         module.deferred_error_sites.push_back(std::move(site));
     }
 
+    // `auto x = S::f;`: a non-static member function is named for a call or for `&S::f` alone ([expr.prim.id.general]/3),
+    // whose value has the type of a pointer to a member (not that of an instance, `&S::f<int>`). The operator of a closure
+    // stands for its conversion.
+    void check_function_name(const IrNode& n) {
+        const Function* const f = n.kind == IrKind::FuncAddr ? n.callee : nullptr;
+        if (!f || !f->owning_class || f->is_static || f->is_constructor || f->name.find('<') != std::string_view::npos
+            || !f->ast_back || !n.type
+            || n.type->kind != TypeKind::Pointer || n.type->member_of || f->name.substr(0, 8) == "operator"
+            || ast_helpers::has_explicit_object_parameter(*f->ast_back)) return;
+        file(n, "invalid use of the non-static member function '" + std::string(f->name) + "'");
+    }
+
     void walk(const IrNode& n) {
         check_enumerations(n);
+        check_function_name(n);
         // The arms of an `if constexpr` whose condition has no value here: one of them is discarded.
         if (n.kind == IrKind::If && n.bool_value) {
             if (!n.children.empty() && n.children[0]) walk(*n.children[0]);
@@ -277,7 +290,9 @@ struct ClassSlotCheck {
             check(n, fn->return_type, n.children[0].get());
         }
         if (n.kind == IrKind::Call && n.callee) {
-            if (n.callee->name.substr(0, 8) == "operator" && callable_select::is_deleted_function(n.callee))
+            // An instance is called `S::operator+=<int>`.
+            if (n.callee->name.find("operator") != std::string_view::npos
+                && callable_select::is_deleted_function(n.callee))
                 file(n, "call to deleted function '" + std::string(n.callee->name) + "'", true);
             const std::size_t count = n.callee->params.size();
             for (std::size_t i = 0; i < n.children.size() && i < count; ++i) {

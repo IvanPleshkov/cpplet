@@ -2,6 +2,7 @@
 
 #include <cstddef>
 
+class Diagnostics;
 class SymbolTable;
 struct Node;
 class InstanceRegistry;
@@ -20,8 +21,9 @@ void resolve_ambiguous(SymbolTable& st, Node& root);
 // every `NameRef` (or `QualifiedName` whose first part is a
 // TemplateParam) that lookup resolves to a declaration with
 // `is_dependent`. Substitution / instantiation use this marker to
-// find what to rewrite without re-doing lookups.
-void mark_dependent_names(SymbolTable& st, Node& root);
+// find what to rewrite without re-doing lookups. With `ambiguous_names` a name
+// that using-directives find in two namespaces as two entities is an error.
+void mark_dependent_names(SymbolTable& st, Node& root, Diagnostics* ambiguous_names = nullptr);
 
 // Slice 2.5 — run `mark_dependent_names` on the TU root AND every
 // non-pruned instance body in `registry`. `materialize_one` already

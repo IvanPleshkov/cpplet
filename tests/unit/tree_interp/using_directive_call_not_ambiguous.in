@@ -1,0 +1,30 @@
+// #1765: valid neighbours: a function that hides the other, one that a declaration names, one that is declared twice, one with a better parameter, a qualified name.
+namespace a { int f() { return 42; } int g(int) { return 1; } int h(int) { return 5; } int p(int) { return 7; } int q(); }
+namespace b { using namespace a; int f() { return 3; } int own() { return f(); } }          // b::f hides a::f
+int g(double) { return 3; }
+int h(int);
+int k(int); int k(int);
+int k(int x) { return x; }
+namespace { int only() { return 6; } int z(int); int z(int x) { return x + 1; } }
+int f() { return 9; }
+int block() { using a::f; return f(); }                      // hides ::f
+int local() { using namespace a; int f(); return f(); }      // the declaration in the block hides both
+int better() { using namespace a; return g(1); }
+int named() { using namespace a; return a::p(1) + ::f(); }
+namespace a { int late() { return q() + f(); } int q() { return 1; } }
+namespace c { inline namespace v1 { int s(int); } int v1::s(int x) { return x * 2; } int r() { return s(2); } }
+namespace d { using a::p; using a::p; int r() { return p(1); } }
+namespace e { using namespace d; using namespace a; int r() { return p(1); } }   // one function by two ways
+extern "C" { int cc(int); } namespace m { extern "C" int cc(int); } using namespace m;
+int twice() { return cc(3); }                                // one function: "C" linkage
+extern "C" int cc(int x) { return x; }
+int main() {
+    if (b::own() != 3) return 50;
+    if (block() != 42 || local() != 9) return 51;
+    if (better() != 1 || named() != 16) return 52;
+    if (k(4) != 4 || only() != 6 || z(1) != 2) return 53;
+    if (a::late() != 43 || c::r() != 4) return 54;
+    if (d::r() != 7 || e::r() != 7) return 55;
+    if (twice() != 3) return 56;
+    return 42;
+}

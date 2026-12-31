@@ -1,0 +1,29 @@
+// #2771 — two bases that have the same conversion function: neither is better ([over.match.best]/2). The function of the
+// first base was called, silently.
+struct M { int v; };
+struct B1 { operator M() const { return M{1}; } operator int() const { return 1; } };
+struct B2 { operator M() const { return M{2}; } operator int() const { return 2; } };
+struct D : B1, B2 {};
+struct Two {
+    operator M() const { return M{1}; }
+    operator const M&() const { static M m{2}; return m; }
+};
+int take(M m) { return m.v; }
+M give(const D& d) {
+    return d;                                     // error
+}
+int main() {
+    D d;
+    Two two;
+    M a = d;                                      // error
+    M b(d);                                       // error
+    take(d);                                      // error
+    static_cast<M>(d);                            // error
+    M c = two;                                    // error
+    int sum = d + 1;                              // error
+    bool same = d == 1;                           // error
+    int array[3] = {};
+    array[d] = 1;                                 // error
+    sum += d;                                     // error
+    return 42;
+}

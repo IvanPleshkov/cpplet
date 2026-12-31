@@ -1,0 +1,6 @@
+<unknown>:8:84: error: call to 'f' is ambiguous
+<unknown>:9:106: error: call to 'm' is ambiguous
+<unknown>:10:44: error: call to 'f' is ambiguous
+<unknown>:11:44: error: call to 'g' is ambiguous
+<unknown>:12:45: error: call to 'g' is ambiguous
+<unknown>:13:24: error: call to 'amb' is ambiguous

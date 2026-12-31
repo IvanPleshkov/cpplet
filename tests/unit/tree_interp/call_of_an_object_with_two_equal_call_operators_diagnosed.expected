@@ -1,0 +1,1 @@
+<unknown>:9:12: error: call of the object 'n' is ambiguous (the object and the arguments rank no 'operator()' best)

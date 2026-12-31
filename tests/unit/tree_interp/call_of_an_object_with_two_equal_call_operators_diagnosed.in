@@ -1,0 +1,10 @@
+// #3495: the object is better for `operator()(double)`, the argument for `operator()(int) const`: no function is the
+// best one ([over.match.best]). The other one was called, `n(1)` was 2.
+struct N {
+    int operator()(int) const { return 1; }
+    int operator()(double) { return 2; }
+};
+int main() {
+    N n;
+    return n(1);
+}

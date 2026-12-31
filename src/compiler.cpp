@@ -1481,7 +1481,7 @@ std::optional<int> Compiler::run_once(Stage stop) {
         diagnostics_.emit_to(std::cerr);
         return 1;
     }
-    STEP("mark_dependent_names", mark_dependent_names(st, *root));
+    STEP("mark_dependent_names", mark_dependent_names(st, *root, &diagnostics_));
     STEP("name_anonymous_unions", name_anonymous_unions(st, *root));
     STEP("name_inherited_classes", name_inherited_classes(st, *root));
     STEP("validate_dependent_base_names", validate_dependent_base_names(st, diagnostics_, *root));

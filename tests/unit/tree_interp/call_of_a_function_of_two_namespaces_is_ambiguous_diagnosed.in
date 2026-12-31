@@ -1,0 +1,33 @@
+// #1765 — a using-directive shows the functions of a namespace beside those of the file, and two with one signature are
+// ambiguous ([over.match.best]/2). A call without arguments took the first one silently.
+namespace a {
+    int none() { return 1; }
+    int one(int) { return 1; }
+    template <class T> int of(T) { return 1; }
+    template <class T> int given() { return 1; }
+    struct X {};
+    int found_by_argument(X) { return 1; }
+}
+int none() { return 2; }
+int one(int) { return 2; }
+template <class T> int of(T) { return 2; }
+template <class T> int given() { return 2; }
+int found_by_argument(a::X) { return 2; }
+namespace b {
+    int again() { return 1; }
+    namespace c { int again() { return 2; } }
+    using namespace c;
+}
+int main() {
+    a::X x;
+    found_by_argument(x);                         // error
+    using namespace a;
+    none();                                       // error
+    one(1);                                       // error
+    of(1);                                        // error
+    given<int>();                                 // error
+    using namespace b;
+    using namespace b::c;
+    again();                                      // error
+    return b::again();
+}

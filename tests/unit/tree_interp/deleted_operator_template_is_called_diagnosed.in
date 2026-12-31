@@ -1,0 +1,19 @@
+// #3447 item 3 — the instance of a deleted member template was called like another function, and had no body.
+struct S {
+    template <class T> S& operator+=(T) = delete;
+    template <class T> bool operator==(T) const = delete;
+    template <class T> int operator[](T) = delete;
+    template <class T> int operator()(T) = delete;
+    template <class T> int named(T) = delete;
+    int operator-=(int) { return 1; }
+};
+int main() {
+    S s;
+    s += 1;                                       // error
+    s == 1;                                       // error
+    s[1];                                         // error
+    s(1);                                         // error
+    s.named(1);                                   // error
+    s -= 1;
+    return 42;
+}

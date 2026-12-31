@@ -212,23 +212,6 @@ public:
     }
     bool arguments_are_final() const { return arguments_are_final_; }
 
-    // w118 r4 (#2136) — the templates with a request `materialize_one`
-    // REFUSED as having no identity (`reject no-identity`: an argument
-    // no contract can spell, e.g. a `decltype` default nothing could
-    // answer). The call that raised such a request is left unpinned,
-    // and bind_callsites' by-name rescue must not bind it — or any
-    // other unpinned call of that template — to an instance some
-    // OTHER call created (`g(N::S{})` running `g<int, int>`).
-    void note_refused_no_identity(const Node* template_decl) {
-        refused_no_identity_.push_back(template_decl);
-    }
-    bool had_refused_no_identity(const Node* template_decl) const {
-        for (const Node* t : refused_no_identity_) {
-            if (t == template_decl) return true;
-        }
-        return false;
-    }
-
     // #1049 A7 — every key this registry filed, interned. Read-only
     // for consumers: only `add` interns, so a probe for a key that was
     // never registered cannot create one.
@@ -264,7 +247,6 @@ private:
     std::vector<DeferredRequest> deferred_requests_;
     bool argument_without_verdict_ = false;
     bool arguments_are_final_ = false;
-    std::vector<const Node*> refused_no_identity_;
 };
 
 // CB-212: build a `canonical::PreSpellHook` that reduces alias-

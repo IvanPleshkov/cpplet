@@ -1229,7 +1229,6 @@ Instance* materialize_one(const Node& template_decl,
         }
     }
     if (reject_no_identity) {
-        registry.note_refused_no_identity(&template_decl);
         if (std::getenv("CPPLET_DBG_CHAIN")) {
             std::string key;
             if (!spell_canonical(template_decl, mapping, st, pack_mapping,
@@ -1325,7 +1324,6 @@ Instance* materialize_one(const Node& template_decl,
             *spec_pick_wait = true;
             return nullptr;
         }
-        registry.note_refused_no_identity(&template_decl);
         if (std::getenv("CPPLET_DBG_CHAIN")) {
             std::fprintf(stderr,
                           "[DBG-CHAIN] materialize_one reject no-identity"

@@ -1,0 +1,38 @@
+// #3498 item 4 — a non-static member function is named to call it, or in `&S::f` ([expr.prim.id.general]/3,
+// [expr.ref]/7.3). `auto x = S::f;` gave a pointer to a function, `if (s.f)` stopped the program at run time.
+struct S {
+    int f() { return 1; }
+    int o() { return 1; }
+    int o(int) { return 2; }
+    static int s() { return 3; }
+    int inside() {
+        auto x = f;                               // error
+        auto y = &f;                              // error
+        return 0;
+    }
+};
+template <class T> struct Holder {
+    T v{};
+    bool empty() const { return true; }
+};
+int take(int (*p)()) { return p(); }
+template <class T> int in_a_template(T t) {
+    if (t.f) return 1;                            // error
+    return 0;
+}
+int main() {
+    S s;
+    S* p = &s;
+    Holder<int> h;
+    auto a = s.f;                                 // error
+    auto b = S::f;                                // error
+    int c = s.f;                                  // error
+    auto d = &p->f;                               // error
+    auto& e = s.f;                                // error
+    s.f;                                          // error
+    take(S::f);                                   // error
+    auto g = s.o;                                 // error
+    if (h.empty) return 1;                        // error
+    in_a_template(s);
+    return 42;
+}

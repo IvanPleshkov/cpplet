@@ -1,0 +1,16 @@
+// A name that two bases declare is ambiguous in the class, whatever the two are ([class.member.lookup]/6). `d.m()` was
+// refused, `D::m()` called the function that takes the arguments and `D::e` was the enumerator of the first base.
+struct B1 { static int m() { return 1; } enum { e = 1 }; static const int k = 1; using T = int; static int same; };
+struct B2 { static int m(int) { return 2; } enum { e = 2 }; static const int k = 2; using T = long; };
+struct D : B1, B2 {};
+struct L : B1 {};
+struct R : B1 {};
+struct Both : L, R {};            // twice one static member: no ambiguity
+int B1::same = 1;
+int main() {
+    D::m();                                       // error
+    int e = D::e;                                 // error
+    int k = D::k;                                 // error
+    D::T t = 1;                                   // error
+    return Both::same + Both::e + Both::m() + D::same;
+}

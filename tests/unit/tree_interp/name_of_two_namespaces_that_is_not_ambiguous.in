@@ -1,0 +1,54 @@
+// The valid forms next to `name_of_two_namespaces_is_ambiguous_diagnosed`: one entity by two ways, a name that is hidden,
+// declared later or written with its namespace, and functions that the arguments tell apart.
+namespace a {
+    int v = 1;
+    int once = 7;
+    int f(int) { return 1; }
+    template <class T> int g(T) { return 1; }
+    struct T { int v = 1; };
+    using Number = unsigned long;
+    typedef T Same;
+    namespace inner { int w = 8; }
+    class Friends { friend class Hidden; };
+}
+namespace b { using a::once; using namespace a; namespace again = a::inner; }
+using namespace a;
+using namespace b;
+int before() { return v; }                        // the `v` of the file is declared below
+int v = 2;
+int f(long) { return 2; }
+template <class T> int g(T*) { return 2; }
+struct T { int v = 2; };
+typedef unsigned long Number;
+using Same = a::T;
+struct Hidden { int v = 9; };
+namespace inner { int w = 3; }
+namespace c {
+    using namespace a;
+    struct T { int v = 4; };
+    int v = 5;
+    int own() { T t; return t.v * 10 + v; }
+}
+struct Member { int v = 6; int get() { return v; } };
+
+int main() {
+    if (before() != 1) return 50;
+    if (::v != 2 || a::v != 1) return 51;
+    if (once != 7) return 52;
+    if (f(1) != 1 || f(1L) != 2) return 53;
+    int x = 0;
+    if (g(x) != 1 || g(&x) != 2) return 54;
+    if (::T{}.v != 2 || a::T{}.v != 1) return 55;
+    Number n = 3;
+    Same same;
+    if (n != 3 || same.v != 1) return 56;
+    if (Hidden{}.v != 9) return 57;
+    if (::inner::w != 3 || a::inner::w != 8 || again::w != 8) return 58;
+    if (c::own() != 45) return 59;
+    if (Member{}.get() != 6) return 60;
+    {
+        int v = 11;
+        if (v != 11) return 61;
+    }
+    return 42;
+}
