@@ -2227,8 +2227,8 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
             if (!os) return false;
             if (const auto* extra = os->find_direct_inline_children(leaf)) {
                 for (const Declaration* x : *extra) {
-                    if (std::find(cc.functions.begin(), cc.functions.end(), x)
-                        == cc.functions.end()) {
+                    if (std::find(cc.functions.begin(), cc.functions.end(), x) == cc.functions.end()
+                        && !(x && head->kind == NodeKind::NameRef && is_object_declared_after(*x, *head))) {
                         return false;
                     }
                 }

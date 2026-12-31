@@ -12,9 +12,9 @@
 #include "utility"
 #include "type_traits"
 #include "__functional_base"
+#include "span"
 
 namespace std {
-template<class T, size_t Extent> class span;
 template<class CharT, class Traits> class basic_string_view;
 }
 
@@ -1680,11 +1680,13 @@ template<class V> using __base_concept_t = conditional_t<random_access_range<V>,
     conditional_t<bidirectional_range<V>, bidirectional_iterator_tag,
         conditional_t<forward_range<V>, forward_iterator_tag, input_iterator_tag>>>;
 
-// `n` elements from `i` on, as `views::counted` gives them.
-template<class I> using __counted_t = conditional_t<random_access_iterator<I>, subrange<I>,
-    subrange<counted_iterator<I>, default_sentinel_t, subrange_kind::sized>>;
+// `n` elements from `i` on, as `views::counted` gives them ([range.counted]/2): a span of contiguous elements.
+template<class I> using __counted_t = conditional_t<contiguous_iterator<I>, span<remove_reference_t<iter_reference_t<I>>>,
+    conditional_t<random_access_iterator<I>, subrange<I>,
+        subrange<counted_iterator<I>, default_sentinel_t, subrange_kind::sized>>>;
 template<class I> constexpr __counted_t<I> __counted(I i, iter_difference_t<I> n) {
-    if constexpr (random_access_iterator<I>) return __counted_t<I>(i, i + n);
+    if constexpr (contiguous_iterator<I>) return __counted_t<I>(std::to_address(i), static_cast<size_t>(n));
+    else if constexpr (random_access_iterator<I>) return __counted_t<I>(i, i + n);
     else return __counted_t<I>(counted_iterator<I>(std::move(i), n), default_sentinel);
 }
 
@@ -3137,10 +3139,8 @@ inline constexpr __iota_fn iota{};
 // https://en.cppreference.com/w/cpp/ranges/repeat_view
 inline constexpr __repeat_fn repeat{};
 // https://en.cppreference.com/w/cpp/ranges/counted
-// Spec: `counted(it, n)` returns `subrange(it, it+n)` for random-
-// access iterators; for input/forward iterators it returns
-// `counted_iterator(it, n)` — cpplet's simplified shape supports
-// only the random-access case via direct iterator arithmetic.
+// `counted(it, n)`: a `span` for a contiguous iterator, `subrange(it, it + n)` for another random access iterator, a
+// `subrange` of `counted_iterator` and `default_sentinel` for the rest.
 inline constexpr __counted_fn counted{};
 // https://en.cppreference.com/w/cpp/ranges/filter_view
 inline constexpr __filter_fn filter{};

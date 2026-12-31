@@ -1,0 +1,57 @@
+// [range.counted]/2: `n` contiguous elements are a `span`, and <ranges> alone brings `std::span`.
+#include <ranges>
+#include <deque>
+#include <list>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+template <class T, class U> constexpr bool same = std::is_same_v<T, U>;
+
+int sum(std::span<const int> s) { int r = 0; for (int x : s) r = r * 10 + x; return r; }
+
+constexpr int at_compile_time() {
+    int a[4] = {1, 2, 3, 4};
+    auto c = std::views::counted(a + 1, 2);
+    return c[0] * 10 + c.back();
+}
+static_assert(at_compile_time() == 23);
+
+int main() {
+    int a[4] = {1, 2, 3, 4};
+    std::span<int> all(a);
+    if (all.size() != 4) return 50;
+    auto c = std::views::counted(a, 3);
+    static_assert(same<decltype(c), std::span<int>>);
+    if (sum(c.subspan(1)) != 23) return 51;
+    c[0] = 7;
+    if (a[0] != 7) return 52;
+
+    const int k[2] = {5, 6};
+    static_assert(same<decltype(std::views::counted(k, 2)), std::span<const int>>);
+    if (sum(std::views::counted(k, 2)) != 56) return 53;
+
+    std::vector<int> v{1, 2, 3, 4, 5};
+    static_assert(same<decltype(std::views::counted(v.begin(), 2)), std::span<int>>);
+    static_assert(same<decltype(std::views::counted(v.cbegin(), 2)), std::span<const int>>);
+    if (sum(std::views::counted(v.begin() + 1, 3)) != 234) return 54;
+    std::string s = "abc";
+    static_assert(same<decltype(std::views::counted(s.begin(), 2)), std::span<char>>);
+
+    // Not contiguous: a subrange as before.
+    std::deque<int> d{1, 2, 3};
+    auto cd = std::views::counted(d.begin(), 2);
+    static_assert(same<decltype(cd), std::ranges::subrange<std::deque<int>::iterator>>);
+    if (cd.size() != 2 || cd[1] != 2) return 55;
+    std::list<int> l{1, 2, 3};
+    auto cl = std::views::counted(l.begin(), 2);
+    static_assert(same<decltype(cl), std::ranges::subrange<std::counted_iterator<std::list<int>::iterator>, std::default_sentinel_t>>);
+    int r = 0;
+    for (int x : cl) r = r * 10 + x;
+    if (r != 12) return 56;
+    std::vector<bool> b{true, false, true};
+    auto cb = std::views::counted(b.begin(), 2);
+    static_assert(!same<decltype(cb), std::span<bool>>);
+    if (!cb[0] || cb[1]) return 57;
+    return 42;
+}

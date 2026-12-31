@@ -310,6 +310,9 @@ const Declaration* resolve_class_decl(const Node& t,
                                        const Scope* from);
 const Declaration* resolve_templateid_instance(const Node& tid, const target::TargetInfo& ti);
 
+// Is `d` an object of a namespace declared after `name`?
+bool is_object_declared_after(const Declaration& d, const Node& name);
+
 // Is `t` a function type, spelled as one or through an alias?
 bool names_function_type(const Node& t, SymbolTable& st, const Scope* scope);
 

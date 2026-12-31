@@ -1,0 +1,46 @@
+// #3464: `begin` of the library is an object of an inline namespace, declared after a deleted function template of the same
+// name. The requirements above the object name the functions alone, and those that are found by the arguments
+// ([temp.dep.candidate]); the object judged its argument by the constraints of its `operator()` in no requirement.
+#include <ranges>
+namespace lib {
+void begin(auto&) = delete;
+template <class T> concept has_member = requires(T& t) { { t.begin() }; };
+template <class T> concept has_function = !has_member<T> && requires(T& t) { begin(t); };
+struct Begin {
+    template <class T> requires has_member<T> || has_function<T>
+    constexpr int* operator()(T&& t) const {
+        if constexpr (has_member<T>) return t.begin();
+        else return begin(t);
+    }
+};
+inline namespace objects { inline constexpr Begin begin{}; }
+template <class T> concept range = requires(T& t) { objects::begin(t); };
+template <class T> concept qualified_range = requires(T& t) { lib::objects::begin(t); };
+}
+
+namespace user {
+struct Member { int d[2] = {5, 6}; int* begin() { return d; } };
+struct Function { int d[2] = {7, 8}; };
+int* begin(Function& f) { return f.d; }
+int* end(Function& f) { return f.d + 2; }
+struct None {};
+}
+
+void end(auto&) = delete;
+template <class T> concept has_end = requires(T& t) { end(t); };
+template <class T> int* call_end(T& t) { return end(t); }
+struct End { template <class T> int* operator()(T&&) const { return nullptr; } };
+inline namespace objects { inline constexpr End end{}; }
+
+int main() {
+    if (!lib::range<user::Member> || !lib::range<user::Function> || lib::range<user::None> || lib::range<int>) return 50;
+    if (!lib::qualified_range<user::Member> || !lib::qualified_range<user::Function> || lib::qualified_range<user::None>) return 51;
+    user::Member m;
+    user::Function f;
+    if (*lib::objects::begin(m) != 5 || *lib::objects::begin(f) != 7) return 52;
+    if (has_end<user::None> || !has_end<user::Function> || call_end(f) != f.d + 2) return 53;
+    if (!std::ranges::range<user::Function&> || std::ranges::range<user::None&> || std::ranges::range<user::Member&>) return 54;
+    int sum = 0;
+    for (int* i = std::ranges::begin(f); i != std::ranges::end(f); ++i) sum += *i;
+    return sum == 15 ? 42 : 55;
+}

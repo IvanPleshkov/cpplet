@@ -600,6 +600,12 @@ static LookupResult members_behind_member_type(const Node& callee, SymbolTable& 
     return out;
 }
 
+bool is_object_declared_after(const Declaration& d, const Node& name) {
+    return d.kind == DeclKind::Variable && d.owning_scope
+        && (d.owning_scope->kind == ScopeKind::Namespace || d.owning_scope->kind == ScopeKind::Global)
+        && d.ast_node && d.ast_node->tu_order && name.tu_order && d.ast_node->tu_order > name.tu_order;
+}
+
 bool collect_call_candidates(SymbolTable& st, const Node& callee,
                              Scope* scope, const Node& args,
                              const InstanceRegistry* registry,
@@ -770,15 +776,7 @@ bool collect_call_candidates(SymbolTable& st, const Node& callee,
             // (which a const / constexpr CPO object did, since every
             // ADL-merged non-member is "not viable" for a const object
             // argument).
-            if (path.size() == 1 && d && d->kind == DeclKind::Variable
-                && d->owning_scope
-                && (d->owning_scope->kind == ScopeKind::Namespace
-                    || d->owning_scope->kind == ScopeKind::Global)
-                && d->ast_node && d->ast_node->tu_order
-                && lookup_name->tu_order
-                && d->ast_node->tu_order > lookup_name->tu_order) {
-                continue;
-            }
+            if (path.size() == 1 && d && is_object_declared_after(*d, *lookup_name)) continue;
             if (collect_object_call_operators(st, *d, scope, functions,
                                               registry)) {
                 went_callable_object = true;
