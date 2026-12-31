@@ -98,6 +98,23 @@ struct ClassSlotCheck {
               "conversion function)");
     }
 
+    // `P p(s.a)` with `P(int&)` and a bit-field `a`: the reference was given a temporary with the value, and what
+    // is written through it is lost. A function called by its name is refused where it is lowered (`bind_ref`).
+    void check_bit_field(const Function& callee, std::size_t i, const IrNode* arg) {
+        const Variable* const p = i < callee.params.size() ? callee.params[i].get() : nullptr;
+        if (!arg || !p || !p->type || p->type->kind != TypeKind::Reference || p->type->ref_is_rvalue) return;
+        const auto inner = [&](IrKind kind) { return arg->kind == kind && !arg->children.empty() && arg->children[0]; };
+        if (!inner(IrKind::UnaryOp) || arg->un_op != UnOp::AddrOf) return;
+        arg = arg->children[0].get();
+        if (!inner(IrKind::Materialize)) return;
+        const IrNode& at = *arg;
+        arg = arg->children[0].get();
+        while (inner(IrKind::Convert)) arg = arg->children[0].get();
+        if (!inner(IrKind::LValueToRValue) || !Lowerer::is_bit_field_for_nonconst_parameter(*arg->children[0], callee, i))
+            return;
+        file(at, "a non-const lvalue reference cannot bind a bit-field ([dcl.init.ref]/5, [class.bit]/3)", true);
+    }
+
     void file(const IrNode& at, std::string text, bool unless_reported = false) {
         Module::UntypedSite site;
         site.line = at.start_loc.line;
@@ -133,8 +150,11 @@ struct ClassSlotCheck {
             for (std::size_t i = 0; i < n.children.size() && i < count; ++i) {
                 const Variable* p = n.callee->params[i].get();
                 if (p) check(n, p->type, n.children[i].get());
+                check_bit_field(*n.callee, i, n.children[i].get());
             }
         }
+        if (n.kind == IrKind::Construct && n.callee)
+            for (std::size_t i = 0; i < n.children.size(); ++i) check_bit_field(*n.callee, i + 1, n.children[i].get());
         for (const auto& c : n.children) if (c) walk(*c);
         for (const auto& c : n.cleanup) if (c) walk(*c);
     }

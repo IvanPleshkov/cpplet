@@ -1,0 +1,29 @@
+// #2246, the valid neighbours: a constructor template is the default constructor where its constraint is satisfied.
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <tuple>
+#include <type_traits>
+#include <variant>
+struct Few { int k; template <class... A> requires (sizeof...(A) < 3) Few(A...) : k(1) {} };
+struct Any { int k; template <class... A> Any(A...) : k(2) {} };
+struct Int { int k; template <class T = int> requires (sizeof(T) == 4) Int() : k(3) {} };
+struct Enabled { int k; template <class T = int, std::enable_if_t<sizeof(T) == 4, int> = 0> Enabled() : k(4) {} };
+struct Some { int k; template <class... A> requires (sizeof...(A) > 0) Some(A...) : k(5) {} };
+struct Both { int k; template <class... A> requires (sizeof...(A) > 0) Both(A...) : k(6) {} Both() : k(7) {} };
+template <class T> struct Trailing { int k; template <class U = T> Trailing() requires (sizeof(U) == 1) : k(10) {} Trailing(int) : k(11) {} };
+
+int main() {
+    Few a; Any b; Int c; Enabled d; Some e(1); Both f; Trailing<char> h; Trailing<int> i(0);
+    if (a.k != 1 || b.k != 2 || c.k != 3 || d.k != 4 || e.k != 5 || f.k != 7 || h.k != 10 || i.k != 11) return 50;
+    if (std::is_default_constructible_v<Some> || !std::is_default_constructible_v<Few> || !std::is_default_constructible_v<Both>) return 51;
+    if (std::is_default_constructible_v<Trailing<int>> || !std::is_default_constructible_v<Trailing<char>>) return 52;
+    std::tuple<> j; std::tuple<int, char> k; std::optional<int> l; std::variant<int, char> m; std::unique_ptr<int> n;
+    std::function<int()> o; std::pair<int, std::tuple<int>> p; std::map<int, std::tuple<int, std::optional<long>>> q; std::string r;
+    (void)j;
+    q[1];
+    if (std::get<0>(k) != 0 || l || m.index() != 0 || n || o || p.first != 0 || q.size() != 1 || !r.empty()) return 53;
+    return 42;
+}

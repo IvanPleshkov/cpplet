@@ -866,7 +866,7 @@ IrNodePtr Lowerer::pass_arg(IrNodePtr arg, TypePtr param_t, const Node& src,
         }
     }
     if (param_t && param_t->kind == TypeKind::Reference) {
-        const Node* decl_t = spelled_param_type(callee, param_index);
+        const Node* decl_t = param_type_node(callee, param_index);
         return bind_ref(std::move(arg), param_t, src, RefBind::Initialise, decl_t);
     }
     if (param_t && param_t->kind == TypeKind::Struct && param_t->class_def) {

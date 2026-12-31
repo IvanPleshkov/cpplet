@@ -1,0 +1,68 @@
+// #1977, #2037: valid neighbours of object_from_a_scalar_diagnosed.
+#include <functional>
+#include <initializer_list>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <variant>
+#include <vector>
+struct FromInt { int k; FromInt(int x) : k(x) {} };
+struct FromPointer { int k; FromPointer(const char*) : k(1) {} FromPointer(std::nullptr_t) : k(2) {} };
+struct FromBool { int k; FromBool(bool b) : k(b) {} };
+struct Explicit { int k; explicit Explicit(int x) : k(x) {} explicit Explicit(int* p) : k(*p) {} };
+struct Default { int k; Default(int x, int y = 2) : k(x + y) {} };
+struct Any { int k; template <class T> Any(T) : k(sizeof(T)) {} };
+struct Only { int k; template <class T> requires (sizeof(T) == 1) Only(T) : k(1) {} Only(double) : k(2) {} };
+struct Ellipsis { int k; Ellipsis(...) : k(3) {} };
+struct Reference { int k; Reference(const long& x) : k(x) {} };
+struct Aggregate { int a; int b; };
+template <class T> struct Box { T v; Box(T x) : v(x) {} };
+template <class T> Box(T*) -> Box<T*>;
+enum Colour { red = 4 }; enum class Scoped { one = 1 };
+struct FromScoped { int k; FromScoped(Scoped s) : k(static_cast<int>(s)) {} };
+struct FromFunction { int k; FromFunction(int (*f)(int)) : k(f(1)) {} };
+struct FromMember { int k; FromMember(int Aggregate::* m) : k(m != nullptr) {} };
+struct Inherits : FromInt { using FromInt::FromInt; };
+struct Base { int k = 9; }; struct Derived : Base { Derived(int) {} };
+struct FromRvalue { int k; FromRvalue(int&& x) : k(x) {} };
+FromRvalue moved(int&& x) { return x; }                    // the name is an rvalue here ([expr.prim.id.unqual]/4)
+struct Text { char c[4]; };
+int twice(int x) { return 2 * x; }
+int by_value(FromInt x) { return x.k; }
+FromInt returned() { return 'a'; }
+struct Holder { FromInt a = 5; Explicit b; FromBool c = true; Holder() : b(6) {} };
+int main() {
+    FromInt a = 1, b = 'b', c = red, d = 2.0, e(3), f = true;
+    if (a.k + b.k + c.k + d.k + e.k + f.k != 1 + 98 + 4 + 2 + 3 + 1) return 50;
+    FromPointer g = "x", h = nullptr, i = 0 ? "a" : "b";
+    char buffer[3] = "ab"; FromPointer j = buffer;
+    if (g.k != 1 || h.k != 2 || i.k != 1 || j.k != 1) return 51;
+    int n = 7; FromBool k = 3, l = &n, m = nullptr == &n;
+    if (k.k != 1 || l.k != 1 || m.k != 0) return 52;
+    Explicit o(4), p(&n), q{5};
+    if (o.k != 4 || p.k != 7 || q.k != 5) return 53;
+    Default r = 1; Any s = 'c', t = 1L; Only u = 'x', v = 1.5; Ellipsis w = 3; Reference x = 4;
+    if (r.k != 3 || s.k != 1 || t.k != sizeof(long) || u.k != 1 || v.k != 2 || w.k != 3 || x.k != 4) return 54;
+    Box<int> y = 3; Box<const char*> z = "s"; Box deduced = &n; Box<long> converted = 5;
+    if (y.v != 3 || *z.v != 's' || deduced.v != &n || converted.v != 5) return 55;
+    FromScoped s1 = Scoped::one; FromFunction s2 = twice, s3 = &twice, s4 = +[](int v) { return v; }; FromMember s5 = &Aggregate::a;
+    if (s1.k != 1 || s2.k != 2 || s3.k != 2 || s4.k != 1 || s5.k != 1) return 56;
+    Inherits s6 = 8; Derived s7 = 1;
+    if (s6.k != 8 || s7.k != 9) return 57;
+    if (by_value(4) != 4 || returned().k != 97) return 58;
+    Holder holder;
+    if (holder.a.k != 5 || holder.b.k != 6 || holder.c.k != 1) return 59;
+    std::string t1 = "abc"; std::string_view t2 = "de"; std::optional<int> t3 = 4; std::optional<std::string> t4 = "x";
+    std::variant<int, std::string> t5 = "y", t6 = 5; std::function<int(int)> t7 = twice, t8 = nullptr;
+    std::unique_ptr<int> t9 = nullptr, t10(new int(3)); std::shared_ptr<int> t11(new int(4)), t12 = nullptr;
+    std::vector<int> t13(3); std::optional<double> t14 = 1; std::optional<int> t15 = std::nullopt;
+    if (t1 != "abc" || t2 != "de" || *t3 != 4 || *t4 != "x" || t5.index() != 1 || t6.index() != 0) return 60;
+    if (t7(2) != 4 || t8 || t9 || *t10 != 3 || *t11 != 4 || t12 || t13.size() != 3 || *t14 != 1 || t15) return 61;
+    Aggregate t16(1, 2), t17(3), *t18 = new Aggregate(4);
+    if (t16.b != 2 || t17.a != 3 || t18->a != 4 || t18->b) return 62;
+    delete t18;
+    Text t19("abc");
+    if (moved(5).k != 5 || t19.c[2] != 'c') return 63;
+    return 42;
+}

@@ -2019,16 +2019,20 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 // the fields out in capture order). Both the by-ref
                 // `Reference` test below and the #1045 ownership
                 // funnel read it; it used to be open-coded twice.
-                auto own_field_type_at =
-                    [&](std::size_t idx) -> TypePtr {
+                auto own_field_at =
+                    [&](std::size_t idx) -> const std::remove_reference_t<decltype(cls->fields[0])>* {
                     std::size_t k = 0;
                     for (std::size_t i = 0; i < cls->fields.size(); ++i) {
                         if (i < cls->field_origin.size()
                             && cls->field_origin[i] != cls) continue;
-                        if (k == idx) return cls->fields[i].type;
+                        if (k == idx) return &cls->fields[i];
                         ++k;
                     }
                     return nullptr;
+                };
+                auto own_field_type_at = [&](std::size_t idx) -> TypePtr {
+                    const auto* const field = own_field_at(idx);
+                    return field ? field->type : nullptr;
                 };
                 // #1045 — the capture half of D2 (docs/design/
                 // by-value-param-ownership.md). The closure object is
@@ -2342,8 +2346,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                                 out->children.push_back(
                                     bind_ref(std::move(init_ir),
                                               ref_t, n, RefBind::Initialise,
-                                              /*`&v = e`: a deduced `auto&`,
-                                                no spelled type*/ nullptr));
+                                              own_field_at(out->children.size())->type_ast));
                                 ++filled;
                                 continue;
                             }

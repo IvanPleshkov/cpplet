@@ -1,0 +1,8 @@
+<unknown>:6:24: error: type 'int' cannot be used prior to '::' because it has no members
+<unknown>:14:24: error: type 'long int' cannot be used prior to '::' because it has no members
+<unknown>:15:42: error: type 'long int' cannot be used prior to '::' because it has no members
+<unknown>:11:42: error: type 'char' cannot be used prior to '::' because it has no members
+<unknown>:18:47: error: 'Empty' has no member 'value'
+<unknown>:21:45: error: type 'float' cannot be used prior to '::' because it has no members
+<unknown>:22:42: error: type 'bool' cannot be used prior to '::' because it has no members
+<unknown>:10:39: error: type 'double' cannot be used prior to '::' because it has no members

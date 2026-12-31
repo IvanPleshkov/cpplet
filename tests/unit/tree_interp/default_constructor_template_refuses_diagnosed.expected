@@ -1,0 +1,8 @@
+<unknown>:18:5: error: default-initialization of a class without a default constructor
+<unknown>:20:5: error: default-initialization of a class without a default constructor
+<unknown>:21:5: error: default-initialization calls an implicitly deleted default constructor
+<unknown>:22:5: error: default-initialization calls an implicitly deleted default constructor
+<unknown>:23:15: error: default-initialization of a class without a default constructor
+<unknown>:14:5: error: default-initialization of a class without a default constructor
+<unknown>:19:11: error: default-initialization of a class without a default constructor
+<unknown>:24:23: error: default-initialization of a class without a default constructor

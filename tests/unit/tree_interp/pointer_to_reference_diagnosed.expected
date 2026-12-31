@@ -1,0 +1,10 @@
+<unknown>:11:1: error: the type 'int&*' cannot be formed
+<unknown>:12:11: error: the type 'int&*' cannot be formed
+<unknown>:13:17: error: the type 'int&*' cannot be formed
+<unknown>:14:1: error: the type 'void&' cannot be formed
+<unknown>:15:1: error: the type 'int() const*' cannot be formed
+<unknown>:16:15: error: the type 'int&*' cannot be formed
+<unknown>:19:5: error: the type 'int&*' cannot be formed
+<unknown>:20:5: error: the type 'int&[1]' cannot be formed
+<unknown>:21:5: error: the type 'int&*' of a member of 'Holder<int&>' cannot be formed
+<unknown>:22:5: error: the type 'int&[2]' of a member of 'Pair<int&>' cannot be formed

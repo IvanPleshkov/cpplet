@@ -1,0 +1,10 @@
+// #2540 in a template: the error is that of the instance that is used, `copy<V<long>>` is right.
+template <class T> struct V { T t; };
+template <class U> long copy(U& u) { V<long>& r = u; return r.t; }
+template <class U> long unused(U& u) { V<long>& r = u; return r.t; }
+int main() {
+    V<long> good{1};
+    V<int> bad{1};
+    if (sizeof(good) == 1) return static_cast<int>(unused(good));
+    return static_cast<int>(copy(good) + copy(bad));
+}

@@ -1,0 +1,180 @@
+// What a reference and a pointer may be initialised from (#2498, #2540, #2566): the valid neighbours of
+// reference_to_unrelated_object_diagnosed and pointer_conversion_diagnosed.
+#include <cstdlib>
+#include <map>
+#include <memory>
+#include <sstream>
+#include <string>
+#include <vector>
+struct Node {
+    Node* next = nullptr;
+    int v = 0;
+    Node* self() { return this; }
+    const Node* self() const { return this; }
+    Node& ref() { return *this; }
+    const Node& ref() const { return *this; }
+};
+template <class D> struct Crtp {
+    D& d() { return static_cast<D&>(*this); }
+    D* p() { return static_cast<D*>(this); }
+    Crtp& me() { return *this; }
+};
+struct X : Crtp<X> {
+    int v = 3;
+    Crtp<X>& base() { return *this; }
+    const Crtp<X>* basep() const { return this; }
+};
+class Priv : Node {   // private, but used by a member and by a friend
+public:
+    Node& n() { return *this; }
+    Node* np() { return this; }
+    friend int peek(Priv& p) { Node& q = p; Node* r = &p; return q.v + r->v; }
+    void set(int x) { v = x; }
+};
+struct VB { int b = 1; };
+struct D1 : virtual VB {};
+struct D2 : virtual VB {};
+struct DD : D1, D2 {
+    VB& vb() { return *this; }
+    VB* vp() { return this; }
+};
+template <class T> struct V {
+    T t;
+    V(T x) : t(x) {}
+    template <class U> V(const V<U>& o) : t(o.t) {}
+};
+struct Conv {
+    X x;
+    int i = 5;
+    operator X&() { return x; }
+    operator const Node&() const { static Node n; return n; }
+    operator int*() { return &i; }
+};
+template <class T> struct It {
+    T* p;
+    operator It<const T>() const { return It<const T>{p}; }
+};
+struct F;
+F* opaque(F* f) { return f; }
+F& opaque(F& f) { return f; }
+int f1(int x) { return x; }
+int f2(int x) noexcept { return x + 1; }
+int over(int) { return 1; }
+int over(long) { return 2; }
+using Fn = int(int);
+Fn* pick(bool b) { return b ? f1 : f2; }
+Fn& pickr() { return f1; }
+int (*closure())(int) { return [](int x) { return x; }; }
+struct Arr {
+    int a[3] = {1, 2, 3};
+    const int (&g() const)[3] { return a; }
+    int (&g())[3] { return a; }
+    const int* b() const { return a; }
+};
+struct Members {
+    const Node& n;
+    const int* p;
+    int (&arr)[3];
+    int& r;
+    Members(Priv& o, int* q, int (&a)[3]) : n(o.n()), p(q), arr(a), r(*q) {}
+};
+X&& moved(X&& x) { return static_cast<X&&>(x); }
+int main() {
+    int x = 1;
+    int* px = &x;
+    const int cx = 2;
+    Node a;
+    a.v = 5;
+    Node* const& self = a.self();
+    const Node* const& cself = a.self();
+    const Node& cr = a.ref();
+    if (self->v + cself->v + cr.v != 15) return 50;
+    X y;
+    if (y.d().v + y.p()->v + y.base().d().v != 9 || y.basep() != &y.me()) return 51;
+    Priv p;
+    p.set(4);
+    if (p.n().v != 4 || p.np()->v != 4 || peek(p) != 8) return 52;
+    DD dd;
+    VB& vb = dd;
+    const VB* vp = &dd;
+    if (vb.b + vp->b + dd.vb().b + dd.vp()->b != 4) return 53;
+    V<int> vi(4);
+    const V<long>& converted = vi;   // through the constructor template
+    V<long>&& made = V<int>(3);
+    if (converted.t + made.t != 7) return 54;
+    Conv c;
+    X& cx1 = c;
+    const Crtp<X>& cx2 = c.x;
+    const Node& cn = static_cast<const Conv&>(c);
+    int* ci = c;
+    const int* cci = c;
+    if (cx1.v != 3 || &cx2 != &c.x || cn.v != 0 || *ci + *cci != 10) return 55;
+    It<int> it{px};
+    const It<const int>& cit = it;
+    if (*cit.p != 1) return 56;
+    F* f = nullptr;
+    if (opaque(f) != nullptr) return 57;
+    int (*g)(int) = f2;
+    int (*ov)(long) = over;
+    int (&ovr)(int) = over;
+    int (*const& gg)(int) = f2;
+    int (*const& lf)(int) = [](int q) { return q; };
+    if (pick(false)(1) + g(1) + ov(1) + ovr(1) + gg(1) + pickr()(1) + closure()(1) + lf(1) != 12) return 58;
+    int z[2][3] = {{1, 2, 3}, {4, 5, 6}};
+    int (*row)[3] = z;
+    const int (*crow)[3] = z;
+    int (&rz)[2][3] = z;
+    const int (&crz)[2][3] = z;
+    int (&unbounded)[] = z[1];
+    if (row[1][0] + crow[1][1] + rz[0][0] + crz[0][1] + unbounded[2] != 18) return 59;
+    const int* const* pp = &px;
+    int* const* pp2 = &px;
+    const int* const& cpr = px;
+    const void* const& vpr = px;
+    volatile int* vpx = px;
+    if (**pp + **pp2 + *cpr + *vpx != 4 || vpr != px) return 60;
+    int Node::*mp = &Node::v;
+    int Priv::*np = nullptr;
+    const int Node::*cmp = mp;
+    if (a.*mp + a.*cmp != 10 || np) return 61;
+    const double& dr = x;
+    const long& lr = 'a';
+    int&& rr = static_cast<long>(4);
+    const bool& br = px;
+    if (dr != 1 || lr != 97 || rr != 4 || !br) return 62;
+    int* n1 = 0;
+    int* n2 = NULL;
+    const void* n3{nullptr};
+    int* t1 = x ? px : nullptr;
+    const int* t2 = x ? px : &cx;
+    const int& t3 = x ? x : cx;
+    if (n1 || n2 || n3 || *t1 != 1 || *t2 != 1 || t3 != 1) return 63;
+    Node** nwp = new Node*(&a);
+    const Node** cwp = new const Node*(&a);
+    void** vwp = new void*(&a);
+    if ((*nwp)->v != 5 || (*cwp)->v != 5 || !*vwp) return 64;
+    delete nwp;
+    delete cwp;
+    delete vwp;
+    Arr arr;
+    const Arr carr;
+    if (arr.g()[1] + carr.g()[1] + *carr.b() != 5) return 65;
+    Members m(p, px, arr.a);
+    if (m.n.v != 4 || *m.p != 1 || m.arr[2] != 3 || &m.r != px) return 66;
+    if (moved(X()).v != 3) return 67;
+    std::ostringstream ss;
+    std::ostream& os = ss;   // the base is a specialization of a template
+    const std::ios_base& ios = ss;
+    os << 42;
+    if (ss.str() != "42" || &ios != &ss) return 68;
+    std::map<int, std::string> table{{1, "one"}};
+    const std::pair<const int, std::string>& entry = *table.begin();
+    const std::pair<int, std::string>& copied = *table.begin();
+    if (&entry != &*table.begin() || copied.second != "one") return 69;
+    const std::shared_ptr<const Node>& shared = std::make_shared<Node>();
+    std::vector<int>::const_iterator first = std::vector<int>::iterator();
+    const std::string& text = "abc";
+    if (shared->v != 0 || first != std::vector<int>::const_iterator() || text.size() != 3) return 70;
+    for (int q : std::vector<int>{1, 2}) x += q;
+    return x == 4 ? 42 : 71;
+}

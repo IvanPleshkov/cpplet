@@ -1,0 +1,12 @@
+// A temporary of a class without a copy constructor as the operand of a requirement; a reference is bound to no object that an
+// `explicit` constructor makes ([over.match.ref]).
+struct Fixed { int n = 5; Fixed() = default; Fixed(const Fixed&) = delete; };
+struct Explicit { int n; template <class T> explicit Explicit(T t) : n(t.n) {} };
+struct Any { int n; template <class T> Any(T t) : n(t.n) {} };
+template <class T, class U> concept Casts = requires (U (*u)()) { static_cast<T>(u()); };
+template <class T, class U> concept Takes = requires (U (*u)(), void (*f)(T)) { f(u()); };
+static_assert(Casts<const Any&, Fixed> && Casts<Any&&, Fixed> && Casts<Any, Fixed> && Casts<Explicit, Fixed>);
+static_assert(!Casts<Any&, Fixed> && !Casts<const Explicit&, Fixed> && !Casts<Explicit&&, Fixed> && !Casts<const volatile Any&, Fixed>);
+static_assert(!Takes<Any&, Fixed> && !Takes<const Explicit&, Fixed> && !Takes<Explicit, Fixed> && !Takes<Explicit&&, Fixed>);
+static_assert(!Takes<Any, Fixed&> && !Takes<const Any&, Fixed&&> && !Casts<const Any&, Fixed&&>);
+int main() { return 42; }

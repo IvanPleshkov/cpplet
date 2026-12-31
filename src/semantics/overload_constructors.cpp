@@ -4694,7 +4694,12 @@ bool function_is_nothrow(const Node& function, SymbolTable& st,
 static std::optional<bool> probe_construct_reference(
         const Node& target, const std::vector<const Node*>& args,
         SymbolTable& st, const Scope* scope, bool require_trivial,
-        bool require_nothrow, bool copy_init, bool* undecided) {
+        bool require_nothrow, bool copy_init, bool* undecided, bool* unread) {
+    // A pair that no rule here was read for: the answer that `probe_construct` gives is one about an object.
+    const auto open = [unread]() -> std::optional<bool> {
+        if (unread) *unread = true;
+        return std::nullopt;
+    };
     auto hop = [](const Node* t) {
         for (int i = 0; t && i < 16; ++i) {
             const Node* next = value_category::alias_hop_through_pin(t);
@@ -4724,33 +4729,33 @@ static std::optional<bool> probe_construct_reference(
     const Node* ref = hop(&target);
     if (!ref || ref->kind != NodeKind::ReferenceType
         || ref->children.empty() || !ref->children[0]) {
-        return std::nullopt;
+        return open();
     }
     // An unstamped ReferenceType is undefined (the ReferenceType
     // landmine): no answer, never a guess.
     if (ref->punct_id != PunctuatorId::Amp
         && ref->punct_id != PunctuatorId::LogicalAnd) {
-        return std::nullopt;
+        return open();
     }
     if (args.size() != 1) return false;
     const Node* u = args[0] ? hop(args[0]) : nullptr;
-    if (!u) return std::nullopt;
+    if (!u) return open();
     bool src_lvalue = false;
     if (u->kind == NodeKind::ReferenceType) {
-        if (u->children.empty() || !u->children[0]) return std::nullopt;
+        if (u->children.empty() || !u->children[0]) return open();
         if (u->punct_id == PunctuatorId::Amp) src_lvalue = true;
-        else if (u->punct_id != PunctuatorId::LogicalAnd) return std::nullopt;
+        else if (u->punct_id != PunctuatorId::LogicalAnd) return open();
         u = u->children[0].get();
     }
     const Node* referent = ref->children[0].get();
     unsigned cv1 = 0, cv2 = 0;
     const Node* t1 = peel_cv(referent, cv1);
     const Node* t2 = peel_cv(u, cv2);
-    if (!t1 || !t2) return std::nullopt;
+    if (!t1 || !t2) return open();
     // A collapsed reference ([dcl.ref]/6) is not read here.
     if (t1->kind == NodeKind::ReferenceType
         || t2->kind == NodeKind::ReferenceType) {
-        return std::nullopt;
+        return open();
     }
     if (t1->kind == NodeKind::ArrayType && t2->kind == NodeKind::ArrayType) {
         const auto binds = array_reference_binds(*ref, *u, src_lvalue ? refbind::Category::LValue : refbind::Category::XValue,
@@ -4767,7 +4772,7 @@ static std::optional<bool> probe_construct_reference(
     };
     const Declaration* c2 =
         name_shaped(t2) ? probe_resolve_class_decl(*t2, st, scope) : nullptr;
-    if (name_shaped(t2) && !c2) return std::nullopt;
+    if (name_shaped(t2) && !c2) return open();
     const bool src_class = c2 && c2->ast_node
         && c2->ast_node->kind == NodeKind::ClassDecl;
 
@@ -4783,7 +4788,7 @@ static std::optional<bool> probe_construct_reference(
         if (t1->kind == NodeKind::FunctionType) {
             // A conversion function yielding a function lvalue is not
             // read here.
-            if (src_class) return std::nullopt;
+            if (src_class) return open();
             return false;
         }
         // A function source, an object referent: only a temporary of
@@ -4796,7 +4801,7 @@ static std::optional<bool> probe_construct_reference(
     Rel rel = Rel::Unrelated;
     const Declaration* c1 =
         name_shaped(t1) ? probe_resolve_class_decl(*t1, st, scope) : nullptr;
-    if (name_shaped(t1) && !c1) return std::nullopt;
+    if (name_shaped(t1) && !c1) return open();
     if (c1 || c2) {
         // Reference-related ([dcl.init.ref]/4): the same class or
         // enumeration, or the referent a base class of the source's.
@@ -4804,26 +4809,23 @@ static std::optional<bool> probe_construct_reference(
         if (c1 && c2 && c1 == c2) {
             // Two spellings of a class template the registry does not
             // hold yet name its primary: not one type for sure.
-            if (c1->is_template) return std::nullopt;
+            if (c1->is_template) return open();
             related = true;
-        } else if (c1 && c2 && is_derived_from(c2, c1)) {
+        } else if (c1 && c2 && derives_from(c2, c1, st)) {
             // An inaccessible or ambiguous base is not judged here.
-            if (!semantics::derived_to_base_convertible(c2, c1)) {
-                return std::nullopt;
-            }
+            if (concrete_base_relation(c2, c1, st) != BaseRelation::Convertible) return open();
             related = true;
         } else if (c1 && c2) {
-            // Unrelated only where the source's whole base graph is
-            // read: a base recorded as a template's primary (CB-211) may
-            // be the referent's specialisation.
+            // Unrelated only where the source's whole base graph is read (a base may be recorded as the primary
+            // of its template, CB-211).
             std::vector<const Declaration*> work{c2};
             std::unordered_set<const Declaration*> seen;
             while (!work.empty()) {
                 const Declaration* c = work.back();
                 work.pop_back();
-                if (!c || c->is_template) return std::nullopt;
+                if (!c || c->is_template) return open();
                 if (!seen.insert(c).second) continue;
-                for (const Declaration* b : c->bases) work.push_back(b);
+                for (const Declaration* b : concrete_member_bases(c, st, st.instance_registry())) work.push_back(b);
             }
         }
         if (related) {
@@ -4837,7 +4839,7 @@ static std::optional<bool> probe_construct_reference(
             rel = Rel::RelatedNotCompatible;
             break;
         case RefBinding::Unrelated: rel = Rel::Unrelated; break;
-        case RefBinding::Unknown: return std::nullopt;
+        case RefBinding::Unknown: return open();
         }
     }
 
@@ -4897,6 +4899,26 @@ static std::optional<bool> probe_construct_reference(
     return std::nullopt;
 }
 
+// With `using V = void;` `void*` for `V*`: the ranks of pointers compare what is written behind the `*`.
+void expose_pointees(NodePtr& type, SymbolTable& st, const Scope* scope) {
+    NodePtr* at = &type;
+    for (int hops = 0; *at && hops < 32; ++hops) {
+        const NodeKind kind = (*at)->kind;
+        if (kind == NodeKind::PointerType || kind == NodeKind::ReferenceType || kind == NodeKind::QualifiedType
+            || kind == NodeKind::ArrayType) {
+            if ((*at)->children.empty()) return;
+            at = &(*at)->children[0];
+            continue;
+        }
+        if (kind != NodeKind::NameRef && kind != NodeKind::QualifiedName && kind != NodeKind::TemplateId) return;
+        const Node* const named = peel_type_alias_chain(at->get(), st, scope, st.instance_registry());
+        if (!named || named == at->get()
+            || (named->kind != NodeKind::BuiltinType && named->kind != NodeKind::QualifiedType && named->kind != NodeKind::PointerType
+                && named->kind != NodeKind::ArrayType && named->kind != NodeKind::FunctionType)) return;
+        *at = deep_copy(*named);
+    }
+}
+
 // The type that a probe is asked for, without alias templates and, with `using R = int&`,
 // `int&` for `const R&` and `const R` ([dcl.ref]/1, /6).
 void reduce_probe_type(NodePtr& type, SymbolTable& st, const Scope* scope) {
@@ -4904,6 +4926,7 @@ void reduce_probe_type(NodePtr& type, SymbolTable& st, const Scope* scope) {
     reduce_inferred_alias_ids(type, st);
     if (!type) return;
     if (NodePtr collapsed = collapsed_reference_argument(*type, st, scope)) type = std::move(collapsed);
+    expose_pointees(type, st, scope);
 }
 
 bool can_construct_type(const Node& target_type,
@@ -4912,8 +4935,9 @@ bool can_construct_type(const Node& target_type,
                         const Scope* scope,
                         bool require_trivial,
                         bool require_nothrow,
-                        bool copy_init, bool* undecided) {
+                        bool copy_init, bool* undecided, bool* unread) {
     if (undecided) *undecided = false;
+    if (unread) *unread = false;
     NodePtr target = deep_copy(target_type);
     reduce_probe_type(target, st, scope);
     std::vector<NodePtr> owned;
@@ -4952,7 +4976,7 @@ bool can_construct_type(const Node& target_type,
         cls && verdict_is_closure_class(cls) && closure_not_made_from(*cls, arguments, st, scope)) return false;
     if (const std::optional<bool> bound = probe_construct_reference(
             *target, arguments, st, scope, require_trivial, require_nothrow,
-            copy_init, undecided)) {
+            copy_init, undecided, unread)) {
         return *bound;
     }
     return probe_construct(*target, arguments, st, scope,

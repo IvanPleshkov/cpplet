@@ -949,6 +949,12 @@ public:
             const target::Target& tgt, std::string_view input_path = {})
         : st_(st), diag_(diag), reg_(reg), target_(tgt), input_path_(input_path) {}
 
+    // Is `value` a bit-field, and the parameter `i` of `f` a reference `T&` to a type that is not const?
+    static bool is_bit_field_for_nonconst_parameter(const IrNode& value, const Function& f, std::size_t i) {
+        return designates_bit_field(value)
+            && declared_reference_constness(param_type_node(&f, i)) == RefConst::NonConst;
+    }
+
     // `only`: the bodies of these functions and of what they reach, and no others (`lower_reached_bodies`).
     std::unique_ptr<Module> lower(const Node& root, const std::vector<const Node*>* only = nullptr) {
         module_ = std::make_unique<Module>(target_);
@@ -6476,6 +6482,10 @@ private:
         return nullptr;
     }
     // The declared type node of a VarDecl / ParamDecl (its first child).
+    // The type of a parameter where an instance has the one that was substituted or deduced.
+    static const Node* param_type_node(const Function* f, std::size_t i) {
+        return f && i < f->params.size() && f->params[i] ? declared_type_node(f->params[i]->ast_back) : nullptr;
+    }
     static const Node* declared_type_node(const Node* decl) {
         if (!decl || decl->children.empty()) return nullptr;
         if (decl->kind != NodeKind::VarDecl && decl->kind != NodeKind::ParamDecl)
@@ -6496,8 +6506,8 @@ private:
     // whatever its type.
     enum class RefBind { Initialise, SameObject };
 
-    // `dest_type_ast` — the reference's declared type as spelled in user
-    // source (`spelled_*_type`), or null: read only by the bit-field
+    // `dest_type_ast` — the reference's declared type, in an instance the
+    // substituted or deduced one, or null: read only by the bit-field
     // refusal below. REQUIRED at every call, so a new caller decides it:
     // a site with no spelled type passes `nullptr` with a comment saying
     // why, and the refusal then never fires there.
@@ -6670,15 +6680,10 @@ private:
         // bit-field ([dcl.init.ref]/5: only a reference to a const
         // non-volatile type, or an rvalue reference, gets the temporary
         // 5.4.2 makes; a bit-field has no address, [class.bit]/3). Refused
-        // here as the ill-formed program it is — but ONLY on a reference
-        // type spelled in non-template user source (`dest_type_ast`, the
-        // `spelled_*_type` helpers) that positively reads non-const
-        // (`declared_reference_constness`). A deduced or instantiated type
-        // is not trusted: deduction drops the const of a const object's
-        // bit-field (#2549), so `tref(cs.a)` would read as `unsigned&`;
-        // such a binding, and any without a spelled type, takes the
-        // temporary below (the ill-formed deduced shapes stay accepted:
-        // #2550).
+        // here as the ill-formed program it is, where the type of the
+        // reference (`dest_type_ast`) positively reads non-const
+        // (`declared_reference_constness`); any other binding takes the
+        // temporary below.
         if (how == RefBind::Initialise && (is_lv || ref_glv)
             && designates_bit_field(*expr) && ref_type
             && ref_type->kind == TypeKind::Reference

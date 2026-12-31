@@ -1,0 +1,7 @@
+struct Fixed { int n = 5; Fixed() = default; Fixed(const Fixed&) = delete; };
+struct Explicit { int n; template <class T> explicit Explicit(T t) : n(t.n) {} };
+struct Any { int n; template <class T> Any(T t) : n(t.n) {} };
+int main() {
+ static_cast<const Explicit&>(Fixed());
+ static_cast<Any&>(Fixed());
+ return 42; }

@@ -1,0 +1,26 @@
+// #1376: a pointer to a reference, an array of references, a reference to `void` and a pointer to
+// `int() const` cannot be formed ([dcl.ref]/5, [dcl.array]/4, [dcl.fct]/8), also through an alias.
+template<class T> struct Traits { using lref = T&; };
+template<class T> struct Holder { T* p = nullptr; };
+template<class T> struct Pair { T both[2]; };
+using Ref = int&;
+using Nothing = void;
+using Method = int() const;
+int g = 1;
+
+Ref* global = nullptr;                          // error
+void take(Ref* p) {}                            // error
+struct Member { Ref* p; };                      // error
+Nothing& none();                                // error
+Method* method = nullptr;                       // error
+using Alias = Traits<int>::lref*;               // error
+
+int main() {
+    Traits<int>::lref* p = nullptr;             // error
+    Ref table[1] = {g};                         // error
+    Holder<int&> h;                             // error
+    Pair<int&> two{{g, g}};                     // error
+    Holder<int> fine;
+    Traits<int>::lref r = g;
+    return fine.p == nullptr && r == 1 ? 42 : 50;
+}

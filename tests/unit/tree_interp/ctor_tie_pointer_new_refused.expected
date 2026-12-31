@@ -1,2 +1,1 @@
-cpplet: cps-interp: expression kind not yet supported: Placeholder "new: call to constructor of X is ambiguous" (at 12:5)
-  #0 main called from <entry>
+<unknown>:12:11: error: the initialization of 'X' is ambiguous: no constructor is the best for the argument

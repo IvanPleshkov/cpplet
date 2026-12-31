@@ -269,27 +269,9 @@ void promote_unscoped_enum_operand(NodePtr& t, const Node& e,
 void promote_bit_field_operand(NodePtr& t, const Node& e, SymbolTable& st,
                                const Scope* scope,
                                const InstanceRegistry* registry) {
-    if (!t) return;
-    const Node* x = &e;
-    while (x && x->kind == NodeKind::ParenExpr && !x->children.empty()) {
-        x = x->children[0].get();
-    }
-    if (!x) return;
-    const Declaration* d = nullptr;
-    if (x->kind == NodeKind::MemberAccess) {
-        d = member_access_field_decl(*x, st, scope, registry);
-    } else if (x->kind == NodeKind::NameRef) {
-        d = x->resolved_decl;
-    } else if (x->kind == NodeKind::QualifiedName && !x->children.empty()
-               && x->children.back()) {
-        d = x->resolved_decl ? x->resolved_decl
-                             : x->children.back()->resolved_decl;
-    }
-    if (!d || d->kind != DeclKind::Variable || !d->ast_node
-        || d->ast_node->kind != NodeKind::BitFieldDecl) {
-        return;
-    }
-    const Node& bf = *d->ast_node;   // (Type, Name, Width)
+    const Node* const field = t ? bit_field_named_by(e, st, scope, registry) : nullptr;
+    if (!field) return;
+    const Node& bf = *field;   // (Type, Name, Width)
     if (bf.children.size() < 3 || !bf.children[1] || !bf.children[2]
         || bf.children[1]->kind != NodeKind::NameRef) {
         return;
@@ -305,6 +287,30 @@ void promote_bit_field_operand(NodePtr& t, const Node& e, SymbolTable& st,
 }
 
 }  // namespace deduce_internal
+
+// The declaration of the bit-field that `e` names, null when it names none.
+const Node* bit_field_named_by(const Node& e, SymbolTable& st, const Scope* scope, const InstanceRegistry* registry) {
+    const Node* x = &e;
+    while (x && x->kind == NodeKind::ParenExpr && !x->children.empty()) {
+        x = x->children[0].get();
+    }
+    if (!x) return nullptr;
+    const Declaration* d = nullptr;
+    if (x->kind == NodeKind::MemberAccess) {
+        d = member_access_field_decl(*x, st, scope, registry);
+    } else if (x->kind == NodeKind::NameRef) {
+        d = x->resolved_decl;
+    } else if (x->kind == NodeKind::QualifiedName && !x->children.empty()
+               && x->children.back()) {
+        d = x->resolved_decl ? x->resolved_decl
+                             : x->children.back()->resolved_decl;
+    }
+    if (!d || d->kind != DeclKind::Variable || !d->ast_node
+        || d->ast_node->kind != NodeKind::BitFieldDecl) {
+        return nullptr;
+    }
+    return d->ast_node;
+}
 
 // See deduce.h. The class is found by ordinary qualified lookup from
 // the global scope — the same lookup `std::strong_ordering` written in

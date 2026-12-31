@@ -1,0 +1,32 @@
+// [dcl.init.general]/16.6.1: a parameter that takes a temporary by value is made in place, though its class can neither be
+// copied nor moved. A reference to a class that such a constructor converts to is bound to the object that it makes.
+struct Fixed { int n = 5; Fixed() = default; explicit Fixed(int k) : n(k) {} Fixed(const Fixed&) = delete; };
+struct OnlyLvalue { int n = 6; OnlyLvalue() = default; OnlyLvalue(OnlyLvalue&) = delete; };
+struct Child : Fixed { using Fixed::Fixed; };
+struct Any { int n; template <class T> Any(T t) : n(t.n) {} };
+struct Exact { int n; Exact(Fixed f) : n(f.n + 10) {} };
+struct Two { int n; Two(Fixed f, int k = 1) : n(f.n + k) {} };
+
+int by_const(const Any& a) { return a.n; }
+int by_rvalue(Any&& a) { return a.n; }
+int by_value(Any a) { return a.n; }
+int exact(const Exact& e) { return e.n; }
+int two(Two&& t) { return t.n; }
+Fixed made(int k) { return Fixed(k); }
+struct Holds { const Any& a; };
+struct Call { int operator()(const Any& a) const { return a.n; } int member(const Exact& e) const { return e.n; } };
+int overloaded(const Any&) { return 1; }
+int overloaded(const int&) { return 2; }
+
+int main() {
+    if (by_const(Fixed()) != 5 || by_const(OnlyLvalue{}) != 6 || by_const(made(7)) != 7 || by_const(Child(8)) != 8) return 50;
+    if (by_rvalue(Fixed{9}) != 9 || by_rvalue(made(3)) != 3 || by_value(Fixed()) != 5) return 51;
+    if (exact(Fixed()) != 15 || exact(made(1)) != 11 || two(Fixed(4)) != 5) return 52;
+    const Any& bound = Fixed(12);
+    Any&& moved = made(13);
+    const Exact& third = Fixed(14);
+    if (bound.n != 12 || moved.n != 13 || third.n != 24) return 53;
+    if (Call()(Fixed()) != 5 || Call().member(Fixed(2)) != 12 || overloaded(Fixed()) != 1) return 54;
+    if (static_cast<const Any&>(Fixed(15)).n != 15) return 55;
+    return 42;
+}

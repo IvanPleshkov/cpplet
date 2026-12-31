@@ -7,7 +7,9 @@
 #include "ir/callable_select.h"
 #include "ir/result_lend.h"
 #include "semantics/aggregate.h"
+#include "semantics/canonical_name.h"
 #include "semantics/operand_validity.h"
+#include "semantics/overload_internal.h"
 #include "semantics/resolve_auto.h"
 #include "parser/rule_helpers.h"
 #include "semantics/validate_aggregate_init.h"
@@ -2719,11 +2721,20 @@ InitCategory Lowerer::return_operand_category(const IrNode& expr) const {
 // judges the code outside templates; an instance is judged here, by the same
 // proof, and reported only when the program uses it. So is `auto* p = x;` with an `x` that is no pointer.
 void Lowerer::report_instance_binding(const Node& var) {
-    if (var.children.size() != 3 || !var.children[0] || !current_fn_ || !cx_arm_proven_live()
+    if (var.children.size() < 2 || !var.children[0] || !current_fn_ || !cx_arm_proven_live()
         || (!lowering_template_instance_body() && !origin_unproven(current_fn_))) {
         return;
     }
     const Node* type = var.children[0].get();
+    // `T* p;` with `T = int&`.
+    if (overload_internal::compound_type_cannot_be_formed(*type, st_, current_scope_)
+        && deleted_call_reported_.insert(NodeKey{&var}).second) {
+        std::string text;
+        report_body_error(var, "the type " + (canonical::spell(*type, text, st_.target_info()) ? "'" + text + "'" : "written here")
+                          + " cannot be formed");
+        return;
+    }
+    if (var.children.size() != 3) return;
     std::string refused;
     if (pointer_placeholder_refuses(*type, *var.children[2], st_, current_scope_, &reg_, refused)
         && deleted_call_reported_.insert(NodeKey{&var}).second) {
@@ -3374,9 +3385,7 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
             report_invalid_base_conversion(operand, expr->type, ret_t);
             out->children.push_back(bind_ref(std::move(expr), ret_t, n,
                                              RefBind::Initialise,
-                                             current_fn_ ? spelled_type_here(
-                                                               current_fn_->ret_type_ast)
-                                                         : nullptr,
+                                             current_fn_ ? current_fn_->ret_type_ast : nullptr,
                                              ConvInit::Copy, &operand));
         } else {
             // C5 of #1051 — EVERY class-aware leg of this by-value
@@ -7905,7 +7914,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             if (is_ref) {
                 out->children.push_back(
                     bind_ref(std::move(init), v_ptr->type, n,
-                             RefBind::Initialise, spelled_decl_type(&n),
+                             RefBind::Initialise, declared_type_node(&n),
                              // #2889 — `T& r(e);` is direct-initialisation;
                              // `T& r{e}` is not, for a referent the element
                              // is not reference-related to (bind_ref's

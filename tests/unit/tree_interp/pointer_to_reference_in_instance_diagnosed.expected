@@ -1,0 +1,3 @@
+<unknown>:3:5: error: the type 'int&*' cannot be formed
+<unknown>:7:5: error: the type 'void[2]' cannot be formed
+<unknown>:13:9: error: the type 'int&*' cannot be formed

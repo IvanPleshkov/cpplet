@@ -570,6 +570,11 @@ const char* object_copy_error(const Node* type, const Scope* type_scope, const N
 // none, or not known.
 const Declaration* constructor_with_objects(const Declaration& cls, const std::vector<const Node*>& args, SymbolTable& st,
                                             const Scope* scope);
+// Is no constructor of `cls` the best for the arguments `args`, none of them a braced list ([over.match.best]/2)?
+// Without `allow_explicit` the one argument is a value of no class, and the class is copy-initialized from it.
+// `known`: the answers so far, by the class and the types of the arguments.
+bool constructor_call_is_ambiguous(const Declaration& cls, const std::vector<const Node*>& args, SymbolTable& st, const Scope* scope,
+                                   bool allow_explicit, std::unordered_map<std::string, bool>& known);
 // `a = b` for an object `a` of a class: no operator takes the two, a const `a` for example, or the best one is deleted,
 // not accessible from `scope`, or ambiguous. False = valid or not proven.
 bool object_assignment_refused(const Node& e, SymbolTable& st, const Scope* scope);
@@ -1109,7 +1114,7 @@ const Declaration* class_instance_for_type(const Node& type, SymbolTable& st,
 // `cls` be constructed of arguments some of which are `prvalues`? `X()` makes a parameter `X` in
 // place ([dcl.init.general]/16.6.1), though `X` can be neither copied nor moved.
 bool constructs_of_prvalues(const Node& type, const Declaration& cls, const std::vector<const Node*>& types,
-                            const std::vector<bool>& prvalues, SymbolTable& st, const Scope* scope);
+                            const std::vector<bool>& prvalues, SymbolTable& st, const Scope* scope, bool copy_init = false);
 
 // Does the literal `zero`, which a constructor may take for a number and another one for a null pointer,
 // initialise an object of the class `cls`? No value when the constructors are not all read.
@@ -1128,7 +1133,8 @@ bool can_construct_type(const Node& target_type,
                         bool require_trivial = false,
                         bool require_nothrow = false,
                         bool copy_init = false,
-                        bool* undecided = nullptr);
+                        bool* undecided = nullptr,
+                        bool* unread = nullptr);
 
 // SFINAE-style assignability probe: `bool` answer to
 // "is `declval<T>() = declval<U>()` well-formed?". Used by the

@@ -1,0 +1,37 @@
+// #2550: `T&` with a deduced `T`, the parameter of a constructor and a capture `&r = s.a` were given a temporary
+// with the value of the bit-field, and what was written through the reference was lost.
+#include <functional>
+#include <utility>
+struct S { unsigned a : 5; int b : 32; };
+template <class T> void set(T& x) { x = 9; }
+template <class... T> void set_all(T&... x) { ((x = 9), ...); }
+template <class T> void forward(T&& x) { x = 9; }
+template <class T> struct Box {
+    T bits : 5;
+    static void put(T& t) { t = 1; }
+    void change() { T& r = bits; r = 2; }
+    T& give() { return bits; }
+};
+struct Q {
+    unsigned x;
+    Q(unsigned& u) : x(u) {}
+};
+int main() {
+    S s{1, 2};
+    set(s.a);
+    set(s.b);
+    set_all(s.a);
+    forward(s.a);
+    Box<unsigned>::put(s.a);
+    Box<unsigned> box{1};
+    box.change();
+    box.give() = 1;
+    auto capture = [&r = s.b] { r = 7; };
+    capture();
+    auto generic = [](auto& x) { x = 3; };
+    generic(s.a);
+    std::pair<unsigned, int> p{s.a, 1};
+    std::swap(s.a, s.a);
+    Q q(s.a);
+    return s.a + p.first + q.x;
+}

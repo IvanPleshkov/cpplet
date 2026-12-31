@@ -1,2 +1,1 @@
-cpplet: cps-interp: expression kind not yet supported: Placeholder "no viable constructor for copy-initialization of C from (Array (Int int) 3)" (at 11:5)
-  #0 main called from <entry>
+<unknown>:11:11: error: the initialization of 'C' is ambiguous: no constructor is the best for the argument

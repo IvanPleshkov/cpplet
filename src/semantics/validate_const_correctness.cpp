@@ -1,5 +1,7 @@
 #include "semantics/validate_const_correctness.h"
 
+#include "semantics/validate_scalar_conversions.h"
+
 #include "diagnostics/diagnostics.h"
 #include "lexer/token.h"
 #include "parser/ast.h"
@@ -1143,8 +1145,9 @@ const Node* instance_binding_error(const Node& var, SymbolTable& st,
     if (!decl || decl->kind != DeclKind::Variable || decl->ast_node != &var) {
         return nullptr;
     }
-    return reference_init_provably_ill_formed(*type, *init, *decl, st, scope, why)
-        ? init : nullptr;
+    if (reference_init_provably_ill_formed(*type, *init, *decl, st, scope, why)) return init;
+    why = reference_binds_nothing(var, st, scope, diag);
+    return why.empty() ? nullptr : init;
 }
 
 bool returns_const_builtin_lvalue(const Node& fn, SymbolTable& st) {

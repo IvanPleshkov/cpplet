@@ -1,0 +1,22 @@
+// #1977, #2037: an object of a class is made from a value of another type by a constructor that takes it ([dcl.init.general]/16.6); no function is called here (a class with an explicit constructor is told by another check).
+#include <string>
+struct FromPointer { int* p; FromPointer(int* q) : p(q) {} };
+struct FromBool { int k; FromBool(bool b) : k(b) {} };
+struct FromReference { int k; FromReference(bool& b) : k(b) {} };
+struct Aggregate { int a; };
+template <class T> struct Box { T* p; Box(T* q) : p(q) {} template <class U> Box(Box<U>&& o) : p(o.p) {} };
+struct Holder { FromPointer m = 5; };                      // error
+void initialized() {
+    FromPointer a = 5;                                      // error
+    FromPointer b(5);                                       // error
+    FromBool d = nullptr;                                   // error
+    int i = 0; int* p = &i;
+    FromReference e = p;                                    // error
+    Aggregate f = 5;                                        // error
+    Box<int> h = 5;                                         // error
+    std::string s = 'a';                                    // error
+    const std::string t = i;                                // error
+    auto* n = new FromPointer(5);                           // error
+}
+FromPointer returned() { return 5; }                        // error
+int main() { return 42; }

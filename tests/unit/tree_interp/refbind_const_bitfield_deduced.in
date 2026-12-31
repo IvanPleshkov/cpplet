@@ -1,0 +1,60 @@
+// The valid neighbours of refbind_deduced_nonconst_bitfield_diagnosed: a value, a reference to a const type
+// (also one deduced from a const object), and a member that is no bit-field.
+#include <algorithm>
+#include <tuple>
+struct S {
+    unsigned a : 5;
+    int b : 9;
+    bool c : 1;
+    enum E { x, y } e : 3;
+    unsigned full : 32;
+    int plain;
+};
+template <class T> int cref(const T& t) { return static_cast<int>(t); }
+template <class T> int value(T t) { t = 3; return static_cast<int>(t); }
+template <class T> int forward(T&& t) { return static_cast<int>(t); }
+template <class T> struct is_const { static constexpr bool v = false; };
+template <class T> struct is_const<const T> { static constexpr bool v = true; };
+template <class T> int deduced(T& t) { return is_const<T>::v ? static_cast<int>(t) : -1; }
+template <class... A> int all(const A&... a) { return (0 + ... + static_cast<int>(a)); }
+template <class T> struct W {
+    T bits : 5;
+    T plain;
+    int get() const { const T& r = bits; return static_cast<int>(r); }
+    T& ref() { return plain; }
+    int set() { bits = 4; T& r = plain; r = 2; auto& y = plain; return static_cast<int>(bits + y); }
+    int unused() { T& r = plain; return static_cast<int>(r); }
+};
+struct Q {
+    unsigned x;
+    Q(const unsigned& u) : x(u) {}
+};
+int main() {
+    S s{1, 2, true, S::y, 7, 8};
+    const S cs = s;
+    if (cref(s.a) != 1 || cref(s.b) != 2 || cref(s.c) != 1 || cref(s.e) != 1 || cref(s.full) != 7) return 50;
+    if (value(s.a) != 3 || s.a != 1 || forward(+s.a) != 1 || forward(cs.b) != 2) return 51;
+    if (deduced(cs.a) != 1 || deduced(cs.full) != 7 || deduced(cs.b) != 2 || deduced(s.plain) != -1) return 52;
+    if (all(s.a, s.b, cs.a) != 4) return 53;
+    auto l1 = [](const auto& x) { return static_cast<int>(x); };
+    auto l2 = [](auto x) { x = 1; return static_cast<int>(x); };
+    auto l3 = [](auto&& x) { return static_cast<int>(x); };
+    if (l1(s.a) != 1 || l2(s.b) != 1 || l3(cs.a) != 1) return 54;
+    auto c1 = [v = s.a] { return static_cast<int>(v); };
+    auto c2 = [&r = cs.a] { return static_cast<int>(r); };
+    auto c3 = [&s] { s.a = 9; };
+    auto c4 = [&r = s.plain] { r = 3; };
+    c3();
+    c4();
+    if (c1() != 1 || c2() != 1 || s.a != 9 || s.plain != 3) return 55;
+    W<unsigned> w{3, 4};
+    if (w.get() != 3 || w.set() != 6 || w.ref() != 2) return 56;
+    if (Q(s.a).x != 9 || Q{s.a}.x != 9 || std::max<unsigned>(s.a, 3) != 9) return 57;
+    auto t = std::make_tuple(unsigned(s.a), s.plain);
+    if (std::get<0>(t) != 9) return 58;
+    auto& [ba, bb, bc, be, bf, bp] = s;
+    ba = 4;
+    bp = 5;
+    if (s.a != 4 || s.plain != 5 || bb != 2) return 59;
+    return 42;
+}

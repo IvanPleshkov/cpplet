@@ -1,2 +1,2 @@
-<unknown>:10:5: error: no viable conversion from a lambda to '(Int long)' (a closure converts only to a pointer to function, or to bool)
-<unknown>:11:9: error: no viable conversion from a lambda to '(Int long)' (a closure converts only to a pointer to function, or to bool)
+<unknown>:10:9: error: no viable conversion from a closure object to 'long int'
+<unknown>:11:8: error: no initialization of 'A' from this initializer

@@ -1,0 +1,26 @@
+// #2246: a constructor template whose constraint is not satisfied for no arguments is no default constructor
+// ([over.match.viable]/3); the object was made without one, and its members had no value.
+struct Some {
+    int k;
+    template <class... A> requires (sizeof...(A) > 0) Some(A...) : k(1) {}
+};
+struct Large {
+    int k;
+    template <class T = int> requires (sizeof(T) > 8) Large() : k(1) {}
+};
+struct Derived : Some {};
+struct Holder { Large member; };
+template <class T> int in_instance() {
+    T made;
+    return made.k;
+}
+int main() {
+    Some a;
+    Some b{};
+    Large c;
+    Derived d;
+    Holder e;
+    Some* f = new Some;
+    const int g = Some().k;
+    return a.k + b.k + c.k + d.k + e.member.k + f->k + g + in_instance<Large>();
+}

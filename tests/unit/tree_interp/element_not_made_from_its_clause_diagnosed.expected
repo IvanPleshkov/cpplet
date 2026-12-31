@@ -1,7 +1,9 @@
+<unknown>:27:17: error: no constructor of 'One' takes an argument of type 'int*'
+<unknown>:44:11: error: no constructor of 'One' takes an argument of type 'int*'
+<unknown>:47:22: error: no constructor of 'One' takes an argument of type 'int*'
 <unknown>:22:11: error: no initialization of 'One' from this initializer
 <unknown>:24:10: error: no initialization of 'One' from this initializer
 <unknown>:26:16: error: no initialization of 'One' from this initializer
-<unknown>:27:16: error: no initialization of 'One' from this initializer
 <unknown>:29:39: error: no initialization of 'One' from this initializer
 <unknown>:30:25: error: no initialization of 'One' from this initializer
 <unknown>:31:24: error: no initialization of 'One' from this initializer
@@ -15,10 +17,8 @@
 <unknown>:41:12: error: deleted constructor in a braced argument
 <unknown>:42:13: error: no initialization of 'Refers' from this initializer
 <unknown>:43:13: error: no initialization of 'Refers' from this initializer
-<unknown>:44:10: error: no initialization of 'One' from this initializer
 <unknown>:45:10: error: no initialization of 'One' from this initializer
 <unknown>:46:16: error: no initialization of 'One' from this initializer
-<unknown>:47:21: error: no initialization of 'One' from this initializer
 <unknown>:48:21: error: no initialization of 'One' from this initializer
 <unknown>:49:10: error: no initialization of 'One' from this initializer
 <unknown>:50:10: error: no initialization of 'One' from this initializer

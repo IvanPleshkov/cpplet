@@ -2154,13 +2154,18 @@ std::optional<int> Compiler::run_once(Stage stop) {
     //
     // Before it, `long n = m;` with no conversion from `m`: the lowering says more
     // where a function comes near, "is explicit", and nothing where none does.
-    const bool lowering_refused = diagnostics_.has_errors();
-    timed("validate_scalar_conversions", [&] { validate_scalar_conversions(st, diagnostics_, *root); });
-    bool body_error_reported = !lowering_refused && diagnostics_.has_errors();
-    if (!body_error_reported
-        && (!module->class_into_scalar_sites.empty() || !module->deferred_error_sites.empty())) {
+    Diagnostics conversions;
+    if (!diagnostics_.has_errors())
+        timed("validate_scalar_conversions", [&] { validate_scalar_conversions(st, conversions, *root); });
+    bool body_error_reported = conversions.has_errors();
+    if (body_error_reported || !module->class_into_scalar_sites.empty() || !module->deferred_error_sites.empty()) {
         std::unordered_set<const ir::Function*> live;
         for (const auto& f : module->functions) live.insert(f.get());
+        // One error a line: the lowering says more than the conversion that it could not find.
+        const auto said_on_the_line = [](const Diagnostics& said, const DiagnosticLocation& loc) {
+            return std::any_of(said.entries().begin(), said.entries().end(), [&](const Diagnostic& d) {
+                return d.location.line == loc.line && d.location.tu_index == loc.tu_index; });
+        };
         const auto report = [&](const std::vector<ir::Module::UntypedSite>& sites, bool unless_reported) {
             for (const auto& site : sites) {
                 if (site.unless_reported != unless_reported || (site.fn && !live.count(site.fn))) continue;
@@ -2168,15 +2173,16 @@ std::optional<int> Compiler::run_once(Stage stop) {
                 loc.line = site.line;
                 loc.column = site.column;
                 loc.tu_index = site.tu_index;
-                const auto& said = diagnostics_.entries();
-                if (unless_reported && std::any_of(said.begin(), said.end(), [&](const Diagnostic& d) {
-                        return d.location.line == loc.line && d.location.tu_index == loc.tu_index; })) continue;
+                if (unless_reported && said_on_the_line(diagnostics_, loc)) continue;
                 diagnostics_.error(loc, site.text);
                 body_error_reported = true;
             }
         };
-        report(module->class_into_scalar_sites, false);
+        if (!conversions.has_errors()) report(module->class_into_scalar_sites, false);
         report(module->deferred_error_sites, false);
+        const Diagnostics said_by_lowering = diagnostics_;
+        for (const Diagnostic& d : conversions.entries())
+            if (!said_on_the_line(said_by_lowering, d.location)) diagnostics_.error(d.location, d.message);
         report(module->deferred_error_sites, true);
     }
 

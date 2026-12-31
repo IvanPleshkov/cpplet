@@ -1,0 +1,39 @@
+// #2498, #2462, #2481: a pointer that dropped `const`, one that became a pointer to another type, a closure as
+// `void*`, and a pointer to a member that passes a virtual base.
+struct S {
+    int v;
+    S* me() const { return this; }
+};
+struct T { int v; };
+struct H {
+    S* p;
+    H(const S* q) : p(q) {}
+};
+S* give(const S* s) { return s; }
+T* other(S* s) { return s; }
+struct Base { int v = 3; virtual ~Base() {} };
+struct Derived : virtual Base { int a = 5; };
+void* global = [](int x) { return x; };
+int main() {
+    const S s{1};
+    const int n = 1;
+    int m = 1;
+    S** heap = new S*(&s);
+    int* p1 = m ? &n : &m;
+    const int* cp = &n;
+    const int** cpp = &cp;
+    int** p2 = cpp;
+    int* p3 = &m;
+    const int** p4 = &p3;
+    p3 = m ? &n : &m;
+    void* v = p3;
+    int* p5 = v;
+    int i = [](int x) { return x; };
+    auto closure = [m] { return m; };
+    void* p6 = closure;
+    int Derived::*mp = &Base::v;
+    int Derived::*mp2 = static_cast<int Derived::*>(&Base::v);
+    int Base::*mp3 = static_cast<int Base::*>(&Derived::a);
+    return give(&s)->v + other(*heap)->v + H(&s).p->v + *p1 + **p2 + **p4 + *p5 + i + (p6 == global) + s.me()->v
+        + (mp == mp2) + (mp3 == nullptr);
+}

@@ -2476,7 +2476,10 @@ NodePtr probed_operand_type(const Node& e, SymbolTable& st, const Scope* scope, 
             by_return_type();
         }
     }
-    if (is_value_literal(bare)) category = refbind::Category::PRValue;
+    // `'A'_ref` is a call.
+    const bool literal_call = !bare.ud_suffix.empty() && is_value_literal(bare);
+    if (literal_call) by_return_type();
+    else if (is_value_literal(bare)) category = refbind::Category::PRValue;
     if (category == refbind::Category::Unknown) category = arg_category(e, t.get(), st, scope);
     // A call not resolved yet is what its return type says ([expr.call]/13). A
     // pointer may be the decayed array of an `auto&`.
@@ -2488,6 +2491,18 @@ NodePtr probed_operand_type(const Node& e, SymbolTable& st, const Scope* scope, 
         if (t->children.empty() || !t->children[0]) return nullptr;
         NodePtr referent = std::move(t->children[0]);
         t = std::move(referent);
+    }
+    // `const int f();`: the call is an `int` ([expr.type]/2).
+    for (int hops = 0; category == refbind::Category::PRValue && hops < 16; ++hops) {
+        const Node* const named = t->kind == NodeKind::QualifiedType ? t.get()
+            : peel_type_alias_chain(t.get(), st, scope, st.instance_registry());
+        const Node* const bare_type = named && named->kind == NodeKind::QualifiedType
+            ? ast_helpers::child_at(*named, 0) : nullptr;
+        if (!bare_type) break;
+        const Declaration* const cls = class_decl_for_type(*bare_type, st, scope, st.instance_registry());
+        if ((cls && (!cls->ast_node || cls->ast_node->kind != NodeKind::EnumDecl)) || bare_type->kind == NodeKind::ArrayType) break;
+        NodePtr value = deep_copy(*bare_type);
+        t = std::move(value);
     }
     auto ref = std::make_unique<Node>();
     ref->kind = NodeKind::ReferenceType;
@@ -2715,7 +2730,7 @@ bool object_assignment_refused(const Node& e, SymbolTable& st, const Scope* scop
 
 // Declared in overload.h.
 bool constructs_of_prvalues(const Node& type, const Declaration& cls, const std::vector<const Node*>& types,
-                            const std::vector<bool>& prvalues, SymbolTable& st, const Scope* scope) {
+                            const std::vector<bool>& prvalues, SymbolTable& st, const Scope* scope, bool copy_init) {
     bool in_place = false;   // `1` is taken for what it is there, too, and so is an object that can be moved.
     for (std::size_t i = 0; i < types.size() && !in_place; ++i) {
         if (!prvalues[i] || !class_decl_for_type(strip_cv_ref(*types[i]), st, scope, st.instance_registry())) continue;
@@ -2727,7 +2742,7 @@ bool constructs_of_prvalues(const Node& type, const Declaration& cls, const std:
     drop_inherited_ctors_hidden_by_own(constructors, cls, st, types.size(), types.size() == 1
         ? class_decl_for_type(strip_cv_ref(*types[0]), st, scope, st.instance_registry()) : nullptr);
     const ConstructorChoice made = choose_constructor(type, cls, constructors, types, st, scope,
-                                                      /*copy_init=*/false, nullptr, &prvalues);
+                                                      copy_init, nullptr, &prvalues);
     if (made.result == ConstructorChoice::Result::Found && made.constructor
         && inherited_constructor_deleted(*made.constructor, cls, st, nullptr)) return false;
     return made.result == ConstructorChoice::Result::Found || made.result == ConstructorChoice::Result::Unknown;
@@ -3675,6 +3690,43 @@ const Declaration* constructor_with_objects(const Declaration& cls, const std::v
     const NodePtr only = args.size() == 1 ? probed_operand_type(*args[0], st, scope, &prvalue) : nullptr;
     if (only && prvalue && class_decl_for_type(strip_cv_ref(*only), st, scope, st.instance_registry()) == &cls) return nullptr;
     return best_constructor(cls, args, st, scope, st.instance_registry()).concrete;
+}
+
+bool constructor_call_is_ambiguous(const Declaration& cls, const std::vector<const Node*>& args, SymbolTable& st, const Scope* scope,
+                                   bool allow_explicit, std::unordered_map<std::string, bool>& known) {
+    if (cls.kind != DeclKind::Type || cls.is_template || cls.template_decl_node || !cls.ast_node
+        || cls.ast_node->kind != NodeKind::ClassDecl || verdict_is_closure_class(&cls)
+        || std::any_of(args.begin(), args.end(), [](const Node* a) {
+               return !a || a->kind == NodeKind::InitList || a->kind == NodeKind::PackExpansion || tree_has_dependent_name_ref(*a); })) return false;
+    const InstanceRegistry* const registry = st.instance_registry();
+    auto constructors = class_constructor_candidates(cls, &st);
+    const int count = static_cast<int>(args.size());
+    if (std::count_if(constructors.begin(), constructors.end(), [&](const Declaration* c) {
+            return c && (c->is_template || (count >= param_count_min(*c) && (count <= param_count(*c) || decl_has_c_ellipsis(*c))));
+        }) < 2) return false;
+    UnevaluatedOperandScope unevaluated(scope);
+    // The same arguments are given to one class in many places; `0` is one of its own ([conv.ptr]/1).
+    std::string question = std::to_string(reinterpret_cast<std::uintptr_t>(&cls)) + (allow_explicit ? " d" : " c");
+    NodePtr first;
+    for (const Node* const a : args) {
+        NodePtr type = infer_operand_type(*a, st, scope, registry);
+        if (!type || bit_field_named_by(*a, st, scope, registry)) return false;   // its promotion depends on its width ([conv.prom]/5)
+        // What it converts to may go to the copy constructor, too, or make the object itself ([over.best.ics]/4).
+        const Declaration* const from = class_decl_for_type(strip_cv_ref(*type), st, scope, registry);
+        if (from && !class_provably_has_no_conversion_function(*from, st)) return false;
+        question += a->kind == NodeKind::IntegerLit ? " l" + std::string(a->text)
+            : ' ' + std::to_string(static_cast<int>(argument_value_category(*a, type.get(), st, scope)));
+        semantics::append_structural_key(*type, question);
+        if (!first) first = std::move(type);
+    }
+    const auto [answer, asked_first] = known.try_emplace(std::move(question), false);
+    if (!asked_first) return answer->second;
+    drop_inherited_ctors_hidden_by_own(constructors, cls, st, args.size(), args.size() == 1
+        ? class_decl_for_type(strip_cv_ref(*first), st, scope, registry) : nullptr);
+    if (!allow_explicit && drop_explicit_constructors(constructors, cls, args, st, scope, registry)) return false;
+    PickProbe probe;
+    (void)pick_best(constructors, args, st, scope, /*explicit_template_args=*/nullptr, registry, &probe);
+    return answer->second = probe.ambiguous && !probe.undecided && !probe.constraint_undecided;
 }
 
 const Declaration* best_constructor_if_template(
@@ -4677,6 +4729,9 @@ bool select_user_conversion(const Node& from_type,
                                 && !to_type.children.empty()
                                 && to_type.children[0]
                             ? *to_type.children[0] : to_type;
+                        // `operator volatile A&()` gives no `A&`.
+                        if (ret.kind == NodeKind::ReferenceType && !ret.children.empty() && ret.children[0]
+                            && (top_cv_quals(*ret.children[0]) & ~top_cv_quals(tr)) != 0) continue;
                         const RefBinding rb = classify_reference_binding(
                             ret, tr, st, from_scope, &cs);
                         if (rb == RefBinding::RelatedNotCompatible

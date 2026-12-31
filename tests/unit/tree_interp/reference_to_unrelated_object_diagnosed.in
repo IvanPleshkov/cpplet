@@ -1,0 +1,31 @@
+// #2540, #2566: a reference was bound to an object of another type, which was then read as one of its own.
+#include <string>
+#include <vector>
+template <class T> struct V { T t; };
+struct A { int a; };
+struct B { int b; };
+struct D : V<int> {};
+struct M {
+    V<char>& r;
+    M(V<int>& v) : r(v) {}
+};
+V<char>& give(V<int>& v) { return v; }
+A&& give(A& a) { return a; }
+int main() {
+    V<int> v{1};
+    V<long>& r1 = v;
+    const V<long>& r2 = v;
+    D d;
+    V<long>& r3 = d;
+    A a{1};
+    int six[6]{};
+    long (&r4)[6] = six;
+    int (&r5)[5] = six;
+    const std::vector<int>& r6 = std::vector<std::string>();
+    int i = 1;
+    int* p = &i;
+    long*& r7 = p;
+    int (&r8)(long) = *static_cast<int (*)(int)>(nullptr);
+    B& r9 = static_cast<B&>(a);
+    return r1.t + r2.t + r3.t + r4[0] + r5[0] + r6[0] + *r7 + r8(1) + r9.b;
+}

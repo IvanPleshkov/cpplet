@@ -23,6 +23,7 @@
 #include "semantics/object_class.h"
 #include "semantics/operand_validity.h"
 #include "semantics/overload.h"
+#include "semantics/overload_internal.h"
 #include "semantics/scope.h"
 #include "semantics/specialize.h"
 #include "semantics/substitute.h"
@@ -2231,6 +2232,18 @@ std::optional<bool> type_nothrow_destructible(const Node& type, SymbolTable& st,
 bool type_lacks_default_init(const Node& type, SymbolTable& st, const Scope* scope, int depth,
                              bool constant, bool variant, const Declaration* user, bool* waits);
 
+// Is the constraint of the constructor template `written` of `cls` not satisfied for a call without arguments:
+// `template <class... A> requires (sizeof...(A) > 0) B(A...);`?
+bool refuses_no_arguments(const Declaration& cls, const Node& written, SymbolTable& st, const Scope* scope) {
+    for (const Declaration* const d : overload_internal::class_constructor_candidates(cls, &st)) {
+        if (!d || d->template_decl_node != &written) continue;
+        overload_internal::PickProbe probe;
+        (void)overload_internal::pick_best({d}, {}, st, scope, /*explicit_template_args=*/nullptr, st.instance_registry(), &probe);
+        return probe.substitution_fails > 0 && probe.viable == 0 && !probe.undecided && !probe.constraint_undecided;
+    }
+    return false;
+}
+
 // Has an object of class `cls` provably no initialization without arguments? Its default
 // constructor is missing ([class.default.ctor]/1), ambiguous, deleted, inaccessible, or,
 // implicit or defaulted on its first declaration, deleted by a subobject it cannot initialize
@@ -2280,7 +2293,8 @@ bool class_lacks_default_init(const Declaration* cls, SymbolTable& st, int depth
                              && p->children[0]->keyword_id == KeywordId::Void);
                 });
             if (c && c->kind == NodeKind::RequiresClause && !needs_argument) {
-                if (pattern || c->children.empty() || !c->children[0]) return false;
+                if (pattern) continue;
+                if (c->children.empty() || !c->children[0]) return false;
                 const ConstraintResult holds = evaluate_constraint(*c->children[0], {}, {}, st, scope);
                 if (holds.undecided) {
                     if (waits) *waits = true;
@@ -2290,7 +2304,7 @@ bool class_lacks_default_init(const Declaration* cls, SymbolTable& st, int depth
                 simple = false;
             }
         }
-        if (needs_argument || !viable) continue;
+        if (needs_argument || !viable || (pattern && refuses_no_arguments(*cls, *fn, st, scope))) continue;
         // Two that take no argument are ambiguous, unless one is a template or constrained.
         if (chosen && plain_choice && simple) return true;
         if (pattern || chosen) return false;

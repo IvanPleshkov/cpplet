@@ -1,0 +1,17 @@
+// #1376: the same in the body of a template that the program uses with a reference or with `void`.
+template<class T> int local() {
+    T* p;                                       // error for `int&`
+    return 1;
+}
+template<class T> int array() {
+    T a[2];                                     // error for `void`
+    return 1;
+}
+int main() {
+    int i = 1;
+    auto address = [](auto& x) {
+        decltype(x)* p = &x;                    // error
+        return *p;
+    };
+    return local<int>() + local<int&>() + array<int>() + array<void>() + address(i);
+}

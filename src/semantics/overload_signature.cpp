@@ -1251,6 +1251,10 @@ static bool judge_signature_type(const Node& t, const SubstitutionMap& mapping,
 
 }  // namespace
 
+bool compound_type_cannot_be_formed(const Node& t, SymbolTable& st, const Scope* scope) {
+    return compound_type_cannot_be_formed(t, SubstitutionMap{}, SubstitutionPackMap{}, st, scope);
+}
+
 bool signature_type_prunes(const Node& t,
                            const SubstitutionMap& mapping,
                            const SubstitutionPackMap& pack_mapping,

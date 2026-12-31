@@ -1,0 +1,40 @@
+// #2944: an exception specification that nothing asks for is not instantiated, one in a requirement answers it, and
+// the candidate that is not chosen says nothing.
+struct Yes { static constexpr bool value = true; using type = int; };
+struct No { static constexpr bool value = false; };
+template<class T> struct Made {
+    Made(int) noexcept(T::value) {}
+    void never() noexcept(T::nothing) {}
+    static int one() noexcept(T::value) { return 1; }
+    ~Made() noexcept(sizeof(T) > 0) {}
+};
+template<class T> struct Member {
+    int m() noexcept(T::value) { return 1; }
+    int k() { return 2; }
+    template<class U> int g(U) noexcept(U::value) { return 3; }
+    int v = 5;
+    void swap(Member&) noexcept(T::value) {}
+};
+template<class T> int asks(T) noexcept(requires { T::value; }) { return 4; }
+template<class T> int chosen(T) noexcept(T::value) { return 5; }
+int chosen(int) { return 6; }
+template<class T, class = decltype(T::value)> int fits(T) noexcept(T::value) { return 7; }
+template<class> int fits(...) { return 8; }
+template<class U> int outer(U u) { return chosen(u); }
+template<class T> struct Derived : T {
+    using T::T;
+    int q() noexcept(noexcept(T(1))) { return 9; }
+};
+
+int main() {
+    Made<Yes> yes(1); Made<No> no(1);
+    Member<Yes> w; Member<int> number;
+    if (number.k() != 2 || number.v != 5 || w.m() != 1 || w.g(No{}) != 3 || Made<Yes>::one() != 1) return 50;
+    if (asks(1) != 4 || asks(Yes{}) != 4 || chosen(1) != 6 || chosen(Yes{}) != 5) return 51;
+    if (fits<int>(1) != 8 || fits(Yes{}) != 7 || outer(No{}) != 5 || outer(1) != 6) return 52;
+    if (!noexcept(chosen(Yes{})) || noexcept(chosen(No{})) || !noexcept(w.m()) || noexcept(w.g(No{}))) return 53;
+    if (!noexcept(asks(Yes{})) || noexcept(asks(1))) return 54;
+    Derived<Made<Yes>> derived(2);
+    if (derived.q() != 9 || !noexcept(derived.q())) return 55;
+    return 42;
+}

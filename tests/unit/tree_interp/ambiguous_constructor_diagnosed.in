@@ -1,0 +1,41 @@
+// #2651: an object made by a constructor where no constructor is the best for the arguments ([over.match.best]/2) was made
+// by the first of them, silently: the conversions of the two candidates are of different kinds, and none is better.
+struct NullOrLong {
+    int k;
+    NullOrLong(long) : k(1) {}
+    NullOrLong(int*, int = 0) : k(2) {}
+};
+struct ArrayOrPointer {
+    int k;
+    ArrayOrPointer(const int (&)[3]) : k(1) {}
+    ArrayOrPointer(int*) : k(2) {}
+};
+struct Crossed {
+    int k;
+    Crossed(long, int) : k(1) {}
+    Crossed(int, long) : k(2) {}
+};
+struct Member {
+    NullOrLong m;
+    Member() : m(0) {}
+};
+struct Derived : NullOrLong {
+    Derived() : NullOrLong(0) {}
+};
+int taken(NullOrLong x) { return x.k; }
+NullOrLong returned() { return 0; }
+template <class T> int in_instance() {
+    T made(0);
+    return made.k;
+}
+int main() {
+    int array[3] = {};
+    NullOrLong a(0);
+    NullOrLong b{0};
+    NullOrLong c = 0;
+    ArrayOrPointer d(array);
+    Crossed e(1, 2);
+    NullOrLong* f = new NullOrLong(0);
+    const int g = NullOrLong(0).k;
+    return a.k + b.k + c.k + d.k + e.k + f->k + g + taken(0) + in_instance<NullOrLong>() + Member().m.k + Derived().k + returned().k;
+}

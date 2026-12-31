@@ -1,0 +1,20 @@
+// The unnamed namespace of the other file (aux_unnamed_namespace_template.cpp) has class templates `W`, `Stack` and `Both`: here they are classes, and `Plain` is a template.
+int of_the_file_with_templates();
+namespace {
+struct W { int v; };
+struct Stack { int top = 5; int depth() const { return 1; } };
+struct Both { int a = 1; Both() = default; Both(int x) : a(x) {} };
+template <class T> struct Plain { T q; };
+struct S { W w{42}; operator const W&() const { return w; } operator W*() { return &w; } };
+const W& get() { static W w{42}; return w; }
+W make() { return {42}; }
+int take(const W& w) { return w.v; }
+}
+int main() {
+  S s; const W& r = s; W* p = s; if (r.v != 42 || p != &s.w || take(s) != 42) return 50;   // 50: conversion functions
+  const W& g = get(); W&& x = make(); W y{41}; y = x; W* q = &y; if (&g != &get() || x.v + q->v != 84) return 51;
+  Stack t; Stack u = t; Stack* a = &u; if (a->top + a->depth() != 6) return 52;           // 52: no initializer
+  Both b; Both c(3); Both d = 4; const Both& e = d; if (b.a + c.a + e.a != 8) return 53;
+  Plain z{2.5}; Plain<char> n{'n'}; if (z.q != 2.5 || sizeof n != 1) return 54;           // 54: a deduced one
+  return of_the_file_with_templates();
+}

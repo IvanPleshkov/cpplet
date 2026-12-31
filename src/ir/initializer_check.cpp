@@ -41,6 +41,7 @@ struct InitializerCheck {
     const Function* fn = nullptr;   // the instance that is read; null: the code outside of templates
     std::unordered_set<const ::Node*> read_bodies;
     CopyErrors copy_errors = {};
+    std::unordered_map<std::string, bool> ambiguous_calls = {};
     const ::Node* tried = nullptr;   // the innermost try block around what is read, in the same function
 
     void report(const ::Node& at, std::string text) {
@@ -73,7 +74,7 @@ struct InitializerCheck {
             ast_helpers::peel_cv(written), st, s, st.instance_registry()));
         if (!bare) return;
         const Declaration* const cls = class_decl_for_type(*bare, st, s, st.instance_registry());
-        if (made_directly(*bare, cls, *init, s, base ? By::Base : By::Direct)) return;
+        if (made_directly(*bare, cls, *init, *at, s, base ? By::Base : By::Direct)) return;
         const bool aggregate = bare->kind == NodeKind::ArrayType || semantics::is_aggregate_class(cls);
         if (init->children.empty() && !(braced && aggregate)) return value_initialized(*at, *bare, s, braced);
         if (bare->kind == NodeKind::ReferenceType) return;
@@ -103,7 +104,8 @@ struct InitializerCheck {
             return braced ? void() : report(at, "a reference is initialized without a value");
         if (type.kind == NodeKind::NameRef && type.text.substr(0, 12) == "__CoroFrame_") return;
         const char* const error = semantics::default_initialization_error(type, /*const_rule=*/false, st, s);
-        if (error && !(braced && error == semantics::kNoDefaultConstructor)) report(at, error);
+        const Declaration* const cls = error && braced ? class_decl_for_type(type, st, s, st.instance_registry()) : nullptr;
+        if (error && !(braced && error == semantics::kNoDefaultConstructor && (!cls || class_may_take_a_list(*cls, st)))) report(at, error);
     }
 
     // `type x = e;`, a parameter, the operand of a `return` or a `throw`: an object of the class `written` (null: that of
@@ -121,12 +123,19 @@ struct InitializerCheck {
         const char* const error = object_copy_error(deduced ? nullptr : type, written_in, *e, moved, by == By::Direct || by == By::Base,
                                                     st, s, copy_errors, by == By::Base);
         if (error) report(*e, error);
-        return error != nullptr;
+        if (error || by == By::Direct || by == By::Base || !type || deduced) return error != nullptr;
+        const Declaration* const cls = class_decl_for_type(*ast_helpers::peel_cv(peel_type_alias_chain(type, st, written_in, st.instance_registry())),
+                                                           st, written_in, st.instance_registry());
+        const NodePtr given = cls && !semantics::is_aggregate_class(cls) ? infer_operand_type(*e, st, s, st.instance_registry()) : nullptr;
+        if (!given || class_decl_for_type(*given, st, s, st.instance_registry())
+            || !constructor_call_is_ambiguous(*cls, {e}, st, s, /*allow_explicit=*/false, ambiguous_calls)) return false;
+        report(*e, "the initialization of '" + std::string(cls->name) + "' is ambiguous: no constructor is the best for the argument");
+        return true;
     }
 
     // `T x(e)`, `T(e)`, `new T(e)`, `: m(e)`, and with braces where no constructor takes a list: an object of the class
     // `cls`, copied from an object of it, or made by a constructor that takes others by value.
-    bool made_directly(const ::Node& type, const Declaration* cls, const ::Node& init, const Scope* s, By by) {
+    bool made_directly(const ::Node& type, const Declaration* cls, const ::Node& init, const ::Node& at, const Scope* s, By by) {
         if (!cls || init.children.empty() || (init.kind == NodeKind::InitList && class_may_take_a_list(*cls, st))) return false;
         if (init.children.size() == 1 && copied(&type, s, child_at(init, 0), s, by)) return true;
         std::vector<const ::Node*> arguments;
@@ -134,7 +143,12 @@ struct InitializerCheck {
             if (!a || a->kind == NodeKind::PackExpansion || a->kind == NodeKind::DesignatedInit) return false;
             arguments.push_back(a.get());
         }
-        if (!semantics::is_aggregate_class(cls)) passed(constructor_with_objects(*cls, arguments, st, s), arguments, s);
+        if (semantics::is_aggregate_class(cls)) return false;
+        if (constructor_call_is_ambiguous(*cls, arguments, st, s, /*allow_explicit=*/true, ambiguous_calls)) {
+            report(at, "the initialization of '" + std::string(cls->name) + "' is ambiguous: no constructor is the best for the arguments");
+            return true;
+        }
+        passed(constructor_with_objects(*cls, arguments, st, s), arguments, s);
         return false;
     }
 
@@ -350,6 +364,33 @@ struct InitializerCheck {
         tried = block;
     }
 
+    // `void m() noexcept(T::value)` of `W<int>`: what the exception specification of a function that is used names
+    // ([except.spec]/13). Anything else that is ill-formed in it is not seen.
+    void excepted(const ::Node& f, const Scope* s) {
+        const ::Node* const spec = semantics::exception_spec_of(f);
+        const ::Node* const condition = spec ? child_at(*spec, 0) : nullptr;
+        if (condition) names_members(*condition, s);
+    }
+
+    void names_members(const ::Node& e, const Scope* s) {
+        if (e.kind == NodeKind::RequiresExpr || e.kind == NodeKind::LambdaExpr) return;
+        const ::Node* const of = e.kind == NodeKind::QualifiedName && e.children.size() == 2 ? child_at(e, 0) : nullptr;
+        if (of && !e.resolved_decl && !tree_has_dependent_name_ref(e)) {
+            std::string type;
+            const bool spelled = canonical::spell(*of, type, st.target_info());
+            if (of->kind == NodeKind::BuiltinType || of->kind == NodeKind::PointerType) {
+                if (spelled) report(e, "type '" + type + "' cannot be used prior to '::' because it has no members");
+                return;
+            }
+            if (spelled && member_named(e, MemberWanted::Any, st, s, s, /*make_classes=*/false) == MemberAnswer::No) {
+                report(e, "'" + type + "' has no member '" + std::string(e.children[1]->text) + "'");
+                return;
+            }
+        }
+        for (const NodePtr& c : e.children)
+            if (c) names_members(*c, s);
+    }
+
     // The default member initializers of the class `cls` that its constructor `made_by` uses: not that of a member which
     // it initializes itself, and none where it calls another one ([class.base.init]/6, /10).
     void read_members(const ::Node& cls, const ::Node* made_by) {
@@ -405,7 +446,10 @@ void record_ill_formed_initializers(Module& m, SymbolTable& st, const ::Node& ro
         const ::Node* const body = !f ? nullptr : f->out_of_line_definition ? f->out_of_line_definition : f->ast_back;
         if (!body || v.read_bodies.count(body) || tree_has_dependent_name_ref(*body)) continue;
         v.fn = f.get();
-        if (body->kind != NodeKind::ClassDecl) v.read(*body, st.scope_for(body), nullptr);
+        if (body->kind != NodeKind::ClassDecl) {
+            v.excepted(*body, st.scope_for(body));
+            v.read(*body, st.scope_for(body), nullptr);
+        }
         // An implicit function has the class here; a constructor that copies uses no default member initializer.
         const ::Node* const cls = f->is_constructor && f->owning_class ? f->owning_class->ast_back : nullptr;
         if (cls && cls->kind == NodeKind::ClassDecl && (body->kind == NodeKind::CtorDef || f->params.size() == 1))

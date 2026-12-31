@@ -1,0 +1,45 @@
+// #2651, the valid neighbours: one constructor is the best for the arguments.
+#include <string>
+#include <vector>
+struct Exact { int k; Exact(long) : k(1) {} Exact(int*) : k(2) {} Exact(int) : k(3) {} };
+struct NullOrLong { int k; NullOrLong(long) : k(1) {} NullOrLong(int*) : k(2) {} };
+struct Template { int k; template <int N> Template(int (&)[N]) : k(1) {} Template(int*) : k(2) {} };
+struct Rvalue { int k; Rvalue(int (&&)[3]) : k(1) {} Rvalue(const int*) : k(2) {} };
+struct Boolean { int k; Boolean(bool) : k(1) {} Boolean(int*) : k(2) {} };
+struct Generic { int k; Generic(long) : k(1) {} template <class T> Generic(T) : k(2) {} };
+struct Pair { int k; Pair(long, int) : k(1) {} Pair(int, long) : k(2) {} Pair(int, int) : k(3) {} };
+struct OneExplicit { int k; explicit OneExplicit(long) : k(1) {} OneExplicit(int*) : k(2) {} };
+template <class T> struct Constrained {
+    int k;
+    Constrained(long) requires (sizeof(T) == 1) : k(1) {}
+    Constrained(int*) : k(2) {}
+};
+int taken(OneExplicit x) { return x.k; }
+OneExplicit returned() { return 0; }
+struct Bits { long b : 3; }; struct FromBits { int k; FromBits(int) : k(1) {} FromBits(double) : k(2) {} };
+struct Closed { int k; Closed(long) : k(1) {} Closed(int*) = delete; };
+
+int main() {
+    int array[3] = {};
+    Exact exact(0);
+    if (exact.k != 3) return 50;
+    NullOrLong a(0L), b(nullptr), c(5), d('a'), e = 7, f = nullptr;
+    if (a.k != 1 || b.k != 2 || c.k != 1 || d.k != 1 || e.k != 1 || f.k != 2) return 51;
+    if (Template(array).k != 2) return 52;
+    if (Rvalue(array).k != 2) return 53;
+    if (Boolean(array).k != 2) return 54;
+    if (Generic(0).k != 2 || Generic(0L).k != 1) return 55;
+    if (Pair(1, 2).k != 3 || Pair(1L, 2).k != 1 || Pair(1, 2L).k != 2) return 56;
+    OneExplicit g = 0;   // the explicit constructor is no candidate here ([over.match.copy]/1)
+    if (g.k != 2 || taken(0) != 2 || returned().k != 2) return 57;
+    if (Constrained<int>(0).k != 2) return 58;
+    if (Closed(7).k != 1) return 59;
+    Bits bits{1};
+    FromBits direct(bits.b), braced{bits.b}, copied = bits.b;
+    if (FromBits(bits.b).k != 1 || direct.k != 1 || braced.k != 1 || copied.k != 1) return 62;   // a promotion ([conv.prom]/5); g++ 13 finds it ambiguous, clang++ does not
+    std::string s(3, 'a'), t("abc", 2), u{'x', 'y'}, v(s, 1), w(s, 1, 1), x(s.begin(), s.end());
+    if (s != "aaa" || t != "ab" || u != "xy" || v != "aa" || w != "a" || x != s) return 60;
+    std::vector<int> p(3, 0), q(0), r{0}, z(0, 0);
+    if (p.size() != 3 || q.size() || r.size() != 1 || z.size()) return 61;
+    return 42;
+}

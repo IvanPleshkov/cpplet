@@ -938,6 +938,9 @@ bool arg_is_lvalue_for_deduction(const Node& arg, const Node& inferred, SymbolTa
 // Conversion-function template ordering uses the return type ([temp.deduct.partial]/3.2).
 bool conversion_template_more_specialized(const Node& a, const Node& b, const target::TargetInfo& ti);
 
+// The declaration of the bit-field that `e` names, null when it names none.
+const Node* bit_field_named_by(const Node& e, SymbolTable& st, const Scope* scope, const InstanceRegistry* registry);
+
 // Expand a reversed user spaceship with a builtin arithmetic result into
 // 0 <=> (rhs <=> lhs). Null for every other shape. The caller owns the AST;
 // lowering must keep it in its synthetic-node arena.

@@ -14,6 +14,7 @@
 #include "semantics/intrinsics.h"
 #include "semantics/lookup.h"
 #include "semantics/overload.h"
+#include "semantics/overload_internal.h"
 #include "semantics/scope.h"
 #include "semantics/specialize.h"
 #include "semantics/symbol_table.h"
@@ -760,14 +761,17 @@ private:
             bool undecided = false;
             const bool made = can_construct_type(*bound, {&source}, st_, scope_, false, false, copy, &undecided)
                 || (!undecided && from.prvalue && from.view.kind == Kind::Class && to.kind == Kind::Class
-                    && to.ref == TypeView::None && constructs_of_prvalues(*bound, *to.named, {&source}, {true}, st_, scope_));
+                    && (to.ref != TypeView::LValue || (to.is_const && !to.is_volatile))
+                    && constructs_of_prvalues(overload_internal::strip_cv_ref(*bound), *to.named, {&source}, {true}, st_, scope_,
+                                              copy || to.ref != TypeView::None));
             return undecided ? std::nullopt : std::optional<bool>(made);
         };
         if (from.zero && to.kind == Kind::Class && !(to.ref == TypeView::LValue && !to.is_const)) {
             // (A reference is bound to an object that no `explicit` constructor makes, [over.match.ref].)
             const std::optional<bool> made = constructs_of_zero(*bound, *to.named, *from.zero, st_, scope_,
                                                                 copy || to.ref != TypeView::None);
-            if (made) return made;
+            // An aggregate takes it for its first element, `static_cast<P>(0)` ([dcl.init.general]/16.6.2.2).
+            if (made && (*made || copy || to.ref != TypeView::None || !semantics::is_aggregate_class(to.named))) return made;
         }
         const std::optional<bool> made = made_from(*with_bound_name(*from.type, from.view));
         if (made != false || !from.zero) return made;

@@ -1,0 +1,39 @@
+// #2944 [except.spec]/13: the exception specification of a function is instantiated when overload resolution selects
+// the function; `int::value` in it is ill-formed. Read were only those of free function templates with one name.
+struct Empty {};
+struct Yes { static constexpr bool value = true; };
+template<class T> struct Made {
+    Made(int) noexcept(T::value) {}             // error for Made<int>
+    void never() noexcept(T::nothing) {}
+};
+struct Any {
+    template<class T> Any(T) noexcept(T::value) {}               // error for double
+    template<class T> void f(T) noexcept(T::value) {}            // error for char
+};
+template<class T> struct Member {
+    void m(T) noexcept(T::value) {}             // error for Member<long>
+    void size() noexcept(sizeof(typename T::type) > 1) {}        // error for Member<long>
+    void unused() noexcept(T::nothing) {}
+};
+template<class T> void overloaded(T) noexcept(T::value) {}       // error for Empty
+void overloaded(double) {}
+template<class T> void declared(T) noexcept(T::value);
+template<class T> void declared(T) noexcept(T::value) {}         // error for float
+template<class T> void inner(T) noexcept(T::value) {}            // error for bool
+template<class U> void outer(U u) { inner(u); }
+
+int main() {
+    Made<int> made(1);
+    Any any(1.5);
+    any.f('a');
+    Member<long> member;
+    member.m(1);
+    member.size();
+    overloaded(Empty());
+    overloaded(1.5);
+    declared(1.5f);
+    outer(true);
+    Made<Yes> fine(1);
+    inner(Yes());
+    return 42;
+}

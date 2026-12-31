@@ -731,6 +731,9 @@ struct PickProbe {
     std::vector<NodePtr> arg_types;
 };
 
+// The compound type `t` cannot be formed from its parts: a pointer to a reference, an array of `void`.
+bool compound_type_cannot_be_formed(const Node& t, SymbolTable& st, const Scope* scope);
+
 bool signature_type_prunes(const Node& t, const SubstitutionMap& mapping,
                            const SubstitutionPackMap& pack_mapping,
                            SymbolTable& st, const Scope* scope,

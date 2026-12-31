@@ -1,0 +1,57 @@
+// The initializer of a static member defined outside is in the scope of the class ([class.static.data]/3): it may use a
+// private constructor, a private conversion function and the members by their names. And a class that inherits
+// constructors chooses its own one of two that are alike ([over.match.best.general]/2.7).
+class Handle {
+    Handle(int v) : k(v) {}
+    operator int&() { return k; }
+    static int sum(Handle a, Handle b) { return a.k + b.k; }
+public:
+    int k;
+    int get() const { return k; }
+    static Handle one;
+    static Handle many[2];
+    static Handle* made;
+    static int& inside;
+    static const int& seen;
+    static int total;
+    static int copied;
+};
+Handle Handle::one = 1;
+Handle Handle::many[2] = {4, 5};
+Handle* Handle::made = new Handle(6);
+int& Handle::inside = one;
+const int& Handle::seen = Handle::one;
+int Handle::total = sum(2, 3);
+int Handle::copied = one;
+namespace n {
+class Handle {
+    Handle(int v) : k(v) {}
+public:
+    int k;
+    static Handle one;
+};
+}
+n::Handle n::Handle::one = 7;
+template <class T> class Of {
+    Of(T v) : k(v) {}
+public:
+    T k;
+    static Of one;
+};
+template <class T> Of<T> Of<T>::one = 8;
+struct Base { Base(int a, int b = 0) : v(a + b) {} int v; };
+struct Own : Base { using Base::Base; Own(int a) : Base(a, 100) {} };
+struct Beside : Base { using Base::Base; Beside(const char*) : Base(0) {} };
+int own(Own o) { return o.v; }
+int beside(Beside b) { return b.v; }
+int main() {
+    Handle::inside = 9;
+    if (Handle::one.get() != 9 || Handle::seen != 9 || Handle::copied != 1) return 50;
+    if (Handle::many[1].k != 5 || Handle::made->k != 6 || Handle::total != 5) return 51;
+    if (n::Handle::one.k != 7 || Of<int>::one.k != 8) return 52;
+    Own o = 1, o2(2);
+    Beside b = 3, b2("text");
+    if (o.v != 101 || o2.v != 102 || own(4) != 104) return 53;
+    if (b.v != 3 || b2.v != 0 || beside(5) != 5) return 54;
+    return 42;
+}

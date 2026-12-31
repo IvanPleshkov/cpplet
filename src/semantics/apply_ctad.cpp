@@ -277,14 +277,18 @@ const Declaration* resolved_class_template_primary(const Node& type_n) {
     // onto whichever one came first, and that one's `is_template`
     // flag may never have been flipped by `register_template_decl`.
     // Walk the owning scope's same-name hits and pick the first one
-    // that IS marked as a class template.
+    // that IS marked as a class template. (With `--program` the scope has
+    // the names of the unnamed namespaces of all files.)
+    const auto of_this_file = [&](const Declaration& cand) {
+        return !cand.tu_local_index || cand.tu_local_index == d->tu_local_index;
+    };
     if (d && d->kind == DeclKind::Type && !d->is_template
         && d->owning_scope) {
         const auto* hits = d->owning_scope->find_direct(d->name);
         if (hits) {
             for (const Declaration* cand : *hits) {
                 if (cand && cand->is_template
-                    && cand->kind == DeclKind::Type) {
+                    && cand->kind == DeclKind::Type && of_this_file(*cand)) {
                     d = cand;
                     break;
                 }
@@ -309,7 +313,7 @@ const Declaration* resolved_class_template_primary(const Node& type_n) {
         if (hits) {
             for (const Declaration* cand : *hits) {
                 if (cand && cand->kind == DeclKind::Type
-                    && cand->template_decl_node) {
+                    && cand->template_decl_node && of_this_file(*cand)) {
                     d = cand;
                     break;
                 }

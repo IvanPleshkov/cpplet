@@ -5299,7 +5299,7 @@ void Lowerer::lower_global_initializers() {
                         ? ConvInit::Direct : ConvInit::Copy,
                     &init_ast);
                 bound = bind_ref(std::move(bound), gv->type, init_ast,
-                                 RefBind::Initialise, spelled_decl_type(&vd));
+                                 RefBind::Initialise, declared_type_node(&vd));
             }
             current_fn_ = saved_fn;
             // `c ? W{D{1}, D{2}}.a : D{3}`: the arm copies the member, and

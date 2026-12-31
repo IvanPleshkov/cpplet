@@ -1,0 +1,1 @@
+<unknown>:3:51: error: cannot bind a reference of type 'V<long int>&' to an lvalue of type 'V<int>'

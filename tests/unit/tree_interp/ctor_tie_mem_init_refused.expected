@@ -1,3 +1,1 @@
-cpplet: cps-interp: expression kind not yet supported: Placeholder "mem-initializer: call to constructor of X is ambiguous" (at 6:23)
-  #0 H (owner=H) called from 8:5
-  #1 main called from <entry>
+<unknown>:6:25: error: the initialization of 'X' is ambiguous: no constructor is the best for the argument

@@ -1,0 +1,12 @@
+<unknown>:36:22: error: the initialization of 'ArrayOrPointer' is ambiguous: no constructor is the best for the argument
+<unknown>:20:17: error: the initialization of 'NullOrLong' is ambiguous: no constructor is the best for the arguments
+<unknown>:23:27: error: the initialization of 'NullOrLong' is ambiguous: no constructor is the best for the arguments
+<unknown>:26:32: error: the initialization of 'NullOrLong' is ambiguous: no constructor is the best for the argument
+<unknown>:33:17: error: the initialization of 'NullOrLong' is ambiguous: no constructor is the best for the arguments
+<unknown>:34:17: error: the initialization of 'NullOrLong' is ambiguous: no constructor is the best for the arguments
+<unknown>:35:20: error: the initialization of 'NullOrLong' is ambiguous: no constructor is the best for the argument
+<unknown>:37:14: error: the initialization of 'Crossed' is ambiguous: no constructor is the best for the arguments
+<unknown>:38:35: error: the initialization of 'NullOrLong' is ambiguous: no constructor is the best for the arguments
+<unknown>:39:29: error: the initialization of 'NullOrLong' is ambiguous: no constructor is the best for the arguments
+<unknown>:40:59: error: the initialization of 'NullOrLong' is ambiguous: no constructor is the best for the argument
+<unknown>:28:11: error: the initialization of 'NullOrLong' is ambiguous: no constructor is the best for the arguments

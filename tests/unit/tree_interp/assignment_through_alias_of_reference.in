@@ -1,0 +1,31 @@
+// #2498: an assignment to a name whose type is an alias of a reference (`using R = S&; R r = o; r = S{3};`) assigns to the object and binds nothing.
+#include <initializer_list>
+struct S { int v = 0; S() = default; S(int x) : v(x) {} };
+struct Two { int a, b; };
+using R = S&; using I = int&; using L = long&; using T2 = Two&; using CP = const char*&;
+struct P { R r; I i; };
+template <class T> struct H { using ref = T&; ref r; void set(T x) { r = x; r = T{}; r = x; } void list() { r = {}; } };
+int main() {
+  S o; int n = 1; long l = 2; Two two{1, 2}; const char* cp = "a";
+  R r = o; I i = n; L m = l; T2 t = two; CP c = cp;
+  P p{o, n};
+  r = S{3}; if (o.v != 3) return 50;
+  p.r = S{4}; if (o.v != 4) return 51;
+  p.i = 5; i = 'a'; if (n != 97) return 52;
+  m = 7; m = 1.5; if (l != 1) return 53;
+  r = 9; if (o.v != 9) return 54;
+  p.r = 10; if (o.v != 10) return 55;
+  r = {}; if (o.v != 0) return 56;
+  r = {8}; if (o.v != 8) return 57;
+  t = {3, 4}; if (two.b != 4) return 58;
+  i = {6}; if (n != 6) return 59;
+  i = {}; if (n != 0) return 60;
+  c = "bc"; if (*cp != 'b') return 61;
+  c = nullptr; c = 0; if (cp) return 62;
+  p.i += 2.5; p.i = true; if (n != 1) return 63;
+  H<S> h{o}; h.set(S{2}); if (o.v != 2) return 64; h.list(); if (o.v != 0) return 65;
+  H<int> k{n}; k.set(3); if (n != 3) return 66;
+  auto& [q1, q2] = p; q1 = S{5}; q2 = 7L; q1 = {}; if (o.v != 0 || n != 7) return 67;
+  auto f = [&r, i]() mutable { r = S{1}; i = 2; }; f(); if (o.v != 1 || n != 7) return 68;
+  return 42;
+}
