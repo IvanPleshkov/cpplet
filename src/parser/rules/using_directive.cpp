@@ -114,12 +114,19 @@ public:
         // `using typename B<T>::type;` names a type whatever `T` is: it is `using type = typename
         // B<T>::type;`.
         if (of_type) {
-            if (packed || name->kind != NodeKind::QualifiedName
-                || name->children.back()->kind != NodeKind::NameRef) return {};
+            const Node* const one = packed ? name->children[0].get() : name;
+            if (one->kind != NodeKind::QualifiedName || one->children.back()->kind != NodeKind::NameRef) return {};
             auto alias = fresh(NodeKind::UsingAliasDecl, *k, *term);
-            alias->children.push_back(deep_copy(*name->children.back()));
-            alias->children.push_back(std::move(p.children[cur]));
-            return {cur + 2 - i, std::move(alias), std::move(next)};
+            alias->children.push_back(deep_copy(*one->children.back()));
+            if (!packed) {
+                alias->children.push_back(std::move(p.children[cur]));
+                return {cur + 2 - i, std::move(alias), std::move(next)};
+            }
+            NodePtr of_each = std::move(p.children[cur]);   // `using typename B::type...;`
+            alias->children.push_back(std::move(of_each->children[0]));
+            of_each->children.clear();
+            of_each->children.push_back(std::move(alias));
+            return {cur + 2 - i, std::move(of_each), std::move(next)};
         }
 
         auto rep = fresh(node_kind, *k, *term);

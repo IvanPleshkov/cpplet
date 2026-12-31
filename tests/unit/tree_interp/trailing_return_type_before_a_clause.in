@@ -1,0 +1,29 @@
+// A pointer or a reference as trailing return type ends before `requires`, `override` and `final`: the declaration was lost.
+struct B { int v = 42; virtual auto f() -> int* { return nullptr; } virtual auto g() const -> const int& { return v; } virtual auto h() -> B& = 0; virtual auto q() -> B* = 0; virtual ~B() {} };
+struct D : B { auto f() -> int* override { return &v; } auto g() const -> const int& final { return v; } auto h() -> B& override; auto q() -> B* override; };
+auto D::h() -> B& { return *this; }
+auto D::q() -> B* { return this; }
+template <class T> auto f(T t) -> T* requires (sizeof(T) == 4) { static T u; u = t; return &u; }
+template <class T> auto f(T t) -> T* requires (sizeof(T) == 8) { static T u; u = t + 1; return &u; }
+template <class T> auto g(T& t) noexcept -> T& requires requires { t + t; } { return t; }
+struct X { template <class T> auto k(T&& t) const -> T&& requires true; };
+template <class T> auto X::k(T&& t) const -> T&& requires true { return static_cast<T&&>(t); }
+template <class T> struct Y { auto n() -> T* requires true; auto k() -> const T& requires true; T v; };
+template <class T> auto Y<T>::n() -> T* requires true { return &v; }
+template <class T> auto Y<T>::k() -> const T& requires true { return v; }
+int main() {
+    D d;
+    B& b = d;
+    if (*b.f() != 42 || b.g() != 42 || &b.h() != &b || b.q() != &b) return 50;
+    if (*f(20) + *f(20LL) != 41) return 51;
+    int a = 1;
+    g(a) = 7;
+    if (a != 7) return 52;
+    X().k(a) = 9;
+    if (a != 9) return 53;
+    Y<int> y{21};
+    if (*y.n() + y.k() != 42) return 54;
+    auto l = [](auto* p) -> int& requires true { return *p; };
+    l(&a) = 42;
+    return a;
+}

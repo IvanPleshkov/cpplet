@@ -1,0 +1,45 @@
+// `using A = int*[3];` was no declaration: the `*` in front of the bound was read as no part of the type.
+template <class T, class U> inline constexpr bool same = __is_same(T, U);
+template <class T> struct Holds { using type = T; using Pointers = T*[4]; };
+struct Q { int v; using Self = Q*[2]; };
+namespace n { struct In {}; }
+enum E { e };
+
+using A = int*[3];
+using B = const char*[2];
+using C = int**[3];
+using D = int*[];
+using F = int*[3][2];
+using G = Q*[3];
+using H = n::In*[1];
+using I = Holds<int>*[2];
+using J = typename Holds<long>::type*[5];
+using K [[maybe_unused]] = unsigned long*[2];
+using L = decltype(1)*[2];
+using M = int* const*[3];
+using N = enum E*[2];
+template <class T> using O = T*[3];
+template <class T> using R = typename Holds<T>::type*[2];
+
+typedef int* TA[3]; typedef const char* TB[2]; typedef int** TC[3]; typedef int* TD[]; typedef int* TF[3][2];
+typedef Q* TG[3]; typedef n::In* TH[1]; typedef Holds<int>* TI[2]; typedef long* TJ[5]; typedef unsigned long* TK[2];
+typedef int* const* TM[3]; typedef E* TN[2]; typedef char* TO[3]; typedef int* TP[4]; typedef Q* TS[2];
+static_assert(same<A, TA> && same<B, TB> && same<C, TC> && same<D, TD> && same<F, TF> && same<G, TG> && same<H, TH>);
+static_assert(same<I, TI> && same<J, TJ> && same<K, TK> && same<M, TM> && same<N, TN> && same<O<char>, TO>);
+static_assert(same<Holds<int>::Pointers, TP> && same<Q::Self, TS> && sizeof(A) == 3 * sizeof(int*) && sizeof(R<int>) == sizeof(L));
+
+int main() {
+    using Local = int*[2];
+    int x = 1, y = 41;
+    Local both = {&x, &y};
+    A three = {&x, &y, nullptr};
+    B words = {"ab", "c"};
+    if (*both[0] + *both[1] != 42 || three[2] || *three[1] != 41 || words[1][0] != 'c') return 50;
+    Q q{5};
+    O<Q> objects = {&q};
+    if (objects[0]->v != 5 || objects[2]) return 51;
+    D unsized = {&x, &y};
+    if (sizeof(unsized) != sizeof(both)) return 52;
+    int product = x * [](int k) { return k; }(3);   // no type stands here
+    return product == 3 ? 42 : 53;
+}

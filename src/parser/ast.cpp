@@ -914,6 +914,7 @@ void spell_any_expression(const Node& e, std::string& out) {
     for (const int part : {static_cast<int>(e.punct_id), static_cast<int>(e.keyword_id)}) out += '.' + std::to_string(part);
     if (e.int_value != 0) out += '=' + std::to_string(e.int_value);
     out.append(e.text.data(), e.text.size());
+    out.append(e.float_spelling().data(), e.float_spelling().size());
     for (const auto& c : e.children) {
         out += '(';
         if (c) spell_any_expression(*c, out);
@@ -993,9 +994,18 @@ bool spell_conversion_target(const Node& target, std::string& out) {
         for (std::size_t i = 0; i < args.children.size(); ++i) {
             if (!args.children[i]) return false;
             if (i) out += ", ";
-            if (!spell_conversion_target(*args.children[i], out)) return false;
+            // `sizeof(T)`, `2.5`, `int[3]`: an argument with no spelling here is no reason to lose the declaration.
+            if (const std::size_t mark = out.size(); !spell_conversion_target(*args.children[i], out)) {
+                out.resize(mark);
+                spell_any_expression(*args.children[i], out);
+            }
         }
         out += '>';
+        return true;
+    }
+    if (t->kind == NodeKind::PackExpansion && t->children.size() == 1 && t->children[0]) {   // `operator P<B...>()`
+        if (!spell_conversion_target(*t->children[0], out)) return false;
+        out += "...";
         return true;
     }
     if (t->kind == NodeKind::PointerType) {

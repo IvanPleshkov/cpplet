@@ -35,9 +35,11 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
         ++cur;
     }
     const Node* k = peek(p, cur);
+    if (!is_kw(k, KeywordId::Namespace)) return std::nullopt;
+    // `namespace [[deprecated]] n { … }`: no attribute of a namespace has a meaning here.
+    while (peek(p, cur + 1) && peek(p, cur + 1)->kind == NodeKind::AttributeList) ++cur;
     const Node* nm = peek(p, cur + 1);
     const Node* b = peek(p, cur + 2);
-    if (!is_kw(k, KeywordId::Namespace)) return std::nullopt;
     if (!nm) return std::nullopt;
     // Anonymous namespace `namespace { … }`.
     if (!alias_only && nm->kind == NodeKind::Block) {

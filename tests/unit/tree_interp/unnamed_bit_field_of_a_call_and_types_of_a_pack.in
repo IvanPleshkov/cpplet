@@ -1,0 +1,20 @@
+// The `:` of a bit-field without a name in front of a call, and a pack of member types: neither was read, and the padding was gone.
+constexpr int next(int n) { return n + 1; }
+struct Bits { unsigned b : next(2); unsigned : next(4); unsigned c : next(0); };
+struct Two { unsigned a : 1, : next(6), b : 1; unsigned x : 30; };
+struct V { using st = int; };
+struct W { using other = long; };
+template <class... B> struct Mu : B... { using typename B::st...; st x = 42; };
+template <class... B> struct Mv : B... { using typename B::st...; using B::f...; st g() { return f(1); } };
+struct F1 { using st = int; int f(int k) { return k + 41; } };
+template <class T> int last(T t) { return static_cast<typename T::st>(42.5); }
+int bits(Bits b) { unsigned r = 0; for (unsigned i = 0; i < sizeof b; ++i) r += reinterpret_cast<unsigned char*>(&b)[i] << (8 * i); return static_cast<int>(r); }
+int main() {
+    Bits b{}; b.b = 5; b.c = 1;
+    if (bits(b) != 5 + 256) return 50;
+    if (sizeof(Two) != 8) return 51;
+    if (Mu<V>{}.x != 42) return 52;
+    if (Mv<F1>{}.g() != 42) return 53;
+    if (last(Mu<V>{}) != 42) return 54;
+    return 42;
+}

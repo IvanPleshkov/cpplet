@@ -2638,7 +2638,7 @@ void prefold_groups(Node& root) {
                                 }
                                 break;
                             }
-                            if (x->kind == NodeKind::TokenId) continue;
+                            if (x->kind == NodeKind::TokenId || x->kind == NodeKind::BracketGroup || x->kind == NodeKind::AttributeList) continue;
                             if (x->kind == NodeKind::TokenPunct
                                 && x->punct_id == PunctuatorId::ScopeResolution) {
                                 continue;

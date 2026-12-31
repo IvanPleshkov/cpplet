@@ -131,6 +131,15 @@ bool declares_in_header(const Node& p, std::size_t i, int name) {
     return is_punct(after, PunctuatorId::Assign) || is_punct(after, PunctuatorId::Colon);
 }
 
+// Does the type of `using A = T…;` begin at slot `i`? (`using A [[deprecated]] = typename C<T>::type*[3];`)
+bool is_type_of_an_alias(const Node& p, std::size_t i) {
+    int at = is_kw(peek(p, i, -1), KeywordId::Typename) ? -2 : -1;
+    if (!is_punct(peek(p, i, at--), PunctuatorId::Assign)) return false;
+    if (const Node* const a = peek(p, i, at); a && a->kind == NodeKind::AttributeList) --at;
+    const Node* const name = peek(p, i, at);
+    return name && name->kind == NodeKind::NameRef && is_kw(peek(p, i, at - 1), KeywordId::Using);
+}
+
 // Does an element of the group declare a parameter: `int h(T**& p, int k);` in a
 // block, where only a look at the elements tells it from `int x(a * *&b, 1);`?
 // (`for (int i = 0; i < a * *&b;)` declares, but no parameter.)
@@ -442,7 +451,9 @@ public:
         // `left_is_trailing_return_arrow` for why the `->` alone isn't
         // evidence enough. #720.
         if (name && (name->kind == NodeKind::Block
-                     || name->kind == NodeKind::TryStmt)
+                     || name->kind == NodeKind::TryStmt || is_kw(name, KeywordId::Requires)
+                     || (p.kind == NodeKind::ClassBody && name->kind == NodeKind::NameRef
+                         && (name->text == "override" || name->text == "final")))
             && left_is_trailing_return_arrow(p, i)) {
             auto rep = fresh(NodeKind::PointerType, *t, *star);
             rep->children.push_back(std::move(p.children[i]));
@@ -462,13 +473,14 @@ public:
         // `int*[]`. The slot following `*` is a `BracketGroup` with no
         // intervening name. Also admitted in a proven template argument
         // slot; a bare `<` alone is not enough to distinguish a comparison.
+        // `using A = int*[3];`: nothing but a type stands behind that `=`.
         const auto array_angle = name && name->kind == NodeKind::BracketGroup
             ? angle::find_enclosing_angle(p, i, angle::kBackPointerTypeInTemplate)
             : angle::Enclosing{};
         const bool array_template_arg = array_angle.found
             && anonymous_array_template_argument(p, i, array_angle.lt_idx, 2);
         if (name && name->kind == NodeKind::BracketGroup
-            && (p.kind == NodeKind::ParenGroup || array_template_arg
+            && (p.kind == NodeKind::ParenGroup || array_template_arg || is_type_of_an_alias(p, i)
                 || p.kind == NodeKind::TemplateArgList)) {
             // `f(c * [&] { … }())`: a lambda-introducer, no bound.
             const Node* const behind = peek(p, i, 3);

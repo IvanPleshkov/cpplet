@@ -2636,6 +2636,10 @@ inline bool grouped_function_name_follows(const Node& p, std::size_t i) {
         if (sole) return false;
         sole = c.get();
     }
+    if (sole && sole->kind == NodeKind::QualifiedName) {   // `V& (V::add)(int k) { … }`, not the object `V& (V::one)(v);`
+        const Node* const behind = peek(p, i, 4);
+        return behind && (behind->kind == NodeKind::Block || is_kw(behind, KeywordId::Const) || is_kw(behind, KeywordId::Noexcept));
+    }
     return sole && sole->kind == NodeKind::NameRef;
 }
 
@@ -4591,6 +4595,10 @@ inline bool in_class_member_initializer(const Node& p, std::size_t i) {
             if (field && field->kind == NodeKind::NameRef && before
                 && (is_type_kind(before->kind)
                     || is_punct(before, PunctuatorId::Comma))) {
+                in_class_init = in_class_init || !comma_pending;
+                break;
+            }
+            if (field && is_type_kind(field->kind) && field->kind != NodeKind::NameRef) {   // `unsigned : f(4);`
                 in_class_init = in_class_init || !comma_pending;
                 break;
             }

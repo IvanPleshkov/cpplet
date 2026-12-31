@@ -28,6 +28,19 @@ Public entry `ir::lower_to_ir()` (lower.cpp:70-76) constructs a `detail::Lowerer
 
 File split (10 files carry `Lowerer::` methods): **lower.cpp** (78L, top-level entry only) · **lower_internal.h** (1352L, class def + Phase A/B/D methods inline) · **lower_suspend.cpp** (a full-expression with a coroutine suspension, see coroutines-lambdas.md) · **lower_collect.cpp** (Phase A/B bodies, 26 methods) · **lower_bodies.cpp** (813L, body-lowering driver + ctor-meminit prologue, 5 methods) · **lower_stmt.cpp** (2156L, statements + `lower_var_decl`) · **lower_expr.cpp** (1962L, 6 methods: expr dispatcher, name/qualified-name resolution, constexpr fold/eval) · **lower_operators.cpp** (1654L, operator overload dispatch, member access, `find_field`, the `find_method` delegate) · **lower_call.cpp** (2736L, 4 methods: `lower_call_expr`, `lower_call_args`, `lower_new_expr`, `lower_delete_expr`) · **lower_class_init.cpp** (1598L, `pick_constructor` delegates + IL/brace-init block builders) · **bind_callsites.cpp** (1292L, 8 methods: the pre-pass overload/target resolvers, not itself `Lowerer::lower*` but same class). **lower_type.cpp** (2406L, 13 methods) handles type-spec lowering, adjacent but separately mapped. **callable_select.{h,cpp}** (221L + 770L, free functions, not `Lowerer::`) is the shared overload/ctor selection engine (#471) — `find_method`, `pick_constructor_by_arity`/`_by_types`, `ctor_param_score`, `repick_method_by_score`, `arity_window`; its header documents the named selection policies [P1]–[P10].
 
+### Rules asked of the lowered module
+
+Four walks at the end of `lower()` find what the program may not do, with the types that the lowering knows, those of an instance too. Each files its sites in `Module::deferred_error_sites` with the function, and the driver reports one only if the program uses that function. One-sided: a type that is not known says nothing.
+
+| file | rule |
+|---|---|
+| initializer_check.cpp | each element of a list converts from its clause; a constructor leaves out no reference, no `const` scalar and no member or base without a default constructor; `int& r;` |
+| class_slot_check.cpp | a class object at a slot of another class, a deleted operator function, a scoped enumeration that no cast converted, `p *= 2` and `e += 1` |
+| class_rules_check.cpp | `override` without a function to override, a `final` one that is overridden, a return type that is not covariant, an object of an abstract class. `same_virtual_signature` and `is_covariant_return` are those that build the vtables (lower_collect.cpp) |
+| destructor_check.cpp (`record_invalid_destructions`) | an object whose destructor is deleted or not accessible |
+
+What the parser left between declarations is refused before all of that: `validate_unparsed` (src/semantics/). A shape that a new rule leaves on purpose belongs into `stands_before_a_declaration` there.
+
 ## Key data structures
 
 `ir::IrNode` (ir.h:330-378): single tagged-union node — `kind` (IrKind), `type`, `children`, `cleanup` (per-Block scope-exit dtor calls, index 0 fires first), plus shared payload fields reused per kind: `int_value`/`float_value`/`bool_value`, `var_ref`/`global_ref` (VarRef/GlobalRef/VarDecl), `callee` (Call/New/FuncAddr/VirtualCall), `class_ref` (Construct/FieldAccess owner/New class-ctor), `field_index` (FieldAccess index, doubles as vtable slot for VirtualCall), `bin_op`/`un_op`, `placeholder_reason` (Placeholder). `ast_back` is a best-effort pointer into the source AST (see landmines).

@@ -1,0 +1,31 @@
+// `operator P<B...>()` was no conversion function: its name could not hold a pack.
+template <class... X> struct P { int v = 0; };
+struct A {
+    template <class... B> requires (sizeof...(B) == 2) operator P<B...>() const { return {20}; }
+    template <class T> explicit operator P<T>() const { return {2}; }
+};
+struct C { template <class T, class... U> operator P<T, U...>() const { return {static_cast<int>(sizeof...(U)) + 9}; } };
+// And no value of a template argument: the declaration was lost.
+template <int N> struct W { int v; };
+template <double D> struct F { int v; };
+template <class T> struct O {
+    operator W<sizeof(T)>() const { return {static_cast<int>(sizeof(T))}; }
+    operator W<true ? 30 : 4>() const { return {30}; }
+    operator F<2.5>() const { return {25}; }
+    operator F<1.5>() const { return {15}; }
+};
+int main() {
+    P<int, char> two = A();
+    if (two.v != 20) return 50;
+    if (static_cast<P<int>>(A()).v != 2) return 51;
+    P<int> one = C();
+    P<int, int, int> three = C();
+    if (one.v != 9 || three.v != 11) return 52;
+    O<char> o;
+    W<1> w = o;
+    W<30> thirty = o;
+    F<2.5> f = o;
+    F<1.5> g = o;
+    if (w.v != 1 || thirty.v != 30 || f.v != 25 || g.v != 15) return 53;
+    return two.v + 2 + one.v + three.v;
+}

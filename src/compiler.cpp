@@ -73,6 +73,7 @@
 #include "semantics/validate_requires.h"
 #include "semantics/validate_subscript_arity.h"
 #include "semantics/validate_undeclared_names.h"
+#include "semantics/validate_unparsed.h"
 #include "semantics/validate_void_usage.h"
 
 #include "backends/c/c_generator.h"
@@ -1433,6 +1434,7 @@ std::optional<int> Compiler::run_once(Stage stop) {
     STEP("validate_fallthrough", validate_fallthrough(st, diagnostics_, *root));
     STEP("validate_aggregate_init", validate_aggregate_init(st, diagnostics_, *root));
     STEP("validate_class_completeness", validate_class_completeness(st, diagnostics_, *root));
+    if (!diagnostics_.has_errors()) STEP("validate_unparsed", validate_unparsed(diagnostics_, *root));
 
     // --dump-symbols: snapshot the symbol table after scope build. It runs an
     // early `resolve_coroutine_promise_types` (the CORO head) so coroutine

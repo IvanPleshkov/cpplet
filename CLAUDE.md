@@ -508,8 +508,10 @@ docs/pipeline-inventory.md.
    one-sided (fires only on provably-pinned shapes; SILENCE IS NOT
    VALIDITY). The parser emits only two fatals — the #298 depth one and
    the #316 fixpoint-non-convergence one, both meaning "the tree is
-   unfinished" rather than "your code is wrong" (syntax errors still
-   exit 0 silently — check --dump-ast for unfolded tokens); the
+   unfinished" rather than "your code is wrong" (what no
+   rule folded is refused between declarations — `validate_unparsed`,
+   wave d30 — but inside a function body it stops only the run that
+   reaches it: check --dump-ast for unfolded tokens); the
    interpreter throws bare `line:col` runtime_errors. Absence of an
    error message still means nothing.
 

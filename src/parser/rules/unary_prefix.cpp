@@ -28,9 +28,11 @@ public:
         // of type bool, which has no address, so this `&` is the
         // ref-qualifier of a declarator that folds later.
         if (operand->kind == NodeKind::NoexceptExpr) return {};
-        // `int f() const & override;`: no expression stands among the members of a class.
+        // `int f() const & override;` — but `int* p = &override;` takes an address.
+        const Node* const before = peek_prev_alive(p, i);
         if (p.kind == NodeKind::ClassBody && operand->kind == NodeKind::NameRef
-            && (operand->text == "override" || operand->text == "final")) return {};
+            && (operand->text == "override" || operand->text == "final")
+            && !(before && before->kind == NodeKind::TokenPunct)) return {};
         // `&Name<...>`, `*Name<&x>::get()` must wait for the template
         // choice, but an unmatched `<` is a comparison. Let the operator
         // bind first in that case (#905), so binary-op never receives a

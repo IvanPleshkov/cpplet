@@ -160,7 +160,9 @@ public:
         // which covers `-> T &;` but not the body of a definition or a
         // lambda.
         if (name && (name->kind == NodeKind::Block
-                     || name->kind == NodeKind::TryStmt)
+                     || name->kind == NodeKind::TryStmt || is_kw(name, KeywordId::Requires)
+                     || (p.kind == NodeKind::ClassBody && name->kind == NodeKind::NameRef
+                         && (name->text == "override" || name->text == "final")))
             && left_is_trailing_return_arrow(p, i)) {
             auto rep = fresh(NodeKind::ReferenceType, *t, *amp);
             rep->punct_id = amp->punct_id;

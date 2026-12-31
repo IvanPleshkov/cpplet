@@ -1,0 +1,63 @@
+// Words that the parser leaves in front of a declaration on purpose, and a stray `;`: no error.
+#include <strstream>
+struct A { int* p; ~A(); ; };
+;
+inline A::~A() { *p = 42; }
+inline namespace v1 { int one() { return 1; } }
+namespace n { inline namespace v2 { int two() { return 2; } } ; }
+template <class T> struct S { enum class E; T v; int g(E e) { return static_cast<int>(e); } };
+template <class T> enum class S<T>::E { x, y };
+template <class T> int f(T t) { return t; }
+template int f<int>(int);
+template int f(char);
+extern template int f<long>(long);
+template int f<long>(long);
+extern template struct S<long>;
+template struct S<long>;
+template <class T> class X { friend struct Y; template <class U> friend class X; friend T; friend class X<int>; int v = 3; };
+struct Y { template <class T> int get(const X<T>& x) { return x.v; } };
+struct F { virtual int f() const & { return 1; } virtual ~F() {} };
+struct G : F { int f() const & override { return 2; } };
+extern "C" typedef int (*Fp)(int);
+enum { e1 = 1 };
+__thread int t1 = 1;
+int asm_label() asm("asm_label");
+int asm_label() { return 1; }
+asm("");
+const static int limit = 42;
+struct N { const static int n = 42; const inline static int k = 1; const virtual int& r() { return k; } };
+template <class T> struct Tr { using reference = T&; };
+template <class T> struct It { T* p; typename Tr<T>::reference operator*() { return *p; } };
+namespace [[deprecated]] w { inline int three() { return 3; } }
+template <class T> struct O { struct In { int n = 42; }; };
+template struct O<int>::In;
+extern template struct O<long>::In;
+template <> struct O<char>::In;
+template <> struct O<char>::In { int n = 1; };
+struct Fr { template <class T> friend struct O<T>::In; };
+template <class T> struct Mk { int n; Mk() : n(1) {} Mk(int k) : n(k) {} ~Mk() {} operator int() const { return n; } };
+template Mk<int>::Mk(int);
+template Mk<int>::~Mk();
+template Mk<int>::operator int() const;
+extern template Mk<long>::Mk(int);
+template <> Mk<char>::Mk();
+template <> Mk<char>::Mk() : n(42) {}
+struct H { int override = 42; int* p = &override; int final = 7; int* q{&final}; };
+int main() {
+    int x = 0;
+    { A a{&x}; }
+    if (x != 42) return 50;
+    if (one() + n::two() != 3) return 51;
+    if (f(40) + S<long>{2}.v != 42) return 52;
+    G g;
+    if (static_cast<F&>(g).f() != 2) return 53;
+    H h;
+    if (*h.p != 42 || *h.q != 7) return 54;
+    if (Y{}.get(X<int>{}) != 3) return 55;
+    Fp fp = [](int k) { return k; };
+    if (fp(e1) + t1 + asm_label() != 3) return 56;
+    if (N::n != limit || N().r() + N::k != 2 || *It<int>{&x} != 42 || w::three() != 3) return 57;
+    if (O<int>::In{}.n != 42 || O<long>::In{}.n != 42 || O<char>::In{}.n != 1) return 58;
+    if (Mk<int>(42) != 42 || sizeof(Mk<long>) != sizeof(int) || Mk<char>().n != 42) return 59;
+    return 42;
+}

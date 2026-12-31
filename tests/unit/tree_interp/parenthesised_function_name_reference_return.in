@@ -26,5 +26,6 @@ int main() {
   if (r(V{4}).v != 4) return 58;
   if (tt(v).v != 5) return 59;
   if (c_ != 2 || d_ != 18) return 60;
+  if (v.addv(2).v != 7 || v.v != 7) return 61;
   return 42;
 }

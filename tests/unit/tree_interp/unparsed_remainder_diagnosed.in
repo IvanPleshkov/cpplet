@@ -1,0 +1,7 @@
+// What the parser cannot take as a declaration was dropped without a word: a class lost a member, a file its end.
+struct A { int v };
+struct B { int a; int b c; int d; };
+namespace n { int x = 1; long int y } 
+class C {} int f() { return 1; }
+int main() { return 42; }
+}
