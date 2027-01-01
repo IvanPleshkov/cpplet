@@ -4952,8 +4952,16 @@ void expose_pointees(NodePtr& type, SymbolTable& st, const Scope* scope) {
             at = &(*at)->children[0];
             continue;
         }
-        if (kind != NodeKind::NameRef && kind != NodeKind::QualifiedName && kind != NodeKind::TemplateId) return;
-        const Node* const named = peel_type_alias_chain(at->get(), st, scope, st.instance_registry());
+        if (kind != NodeKind::NameRef && kind != NodeKind::QualifiedName && kind != NodeKind::TemplateId
+            && kind != NodeKind::DecltypeExpr) return;
+        const Node* const named = kind == NodeKind::DecltypeExpr ? at->get()
+            : peel_type_alias_chain(at->get(), st, scope, st.instance_registry());
+        if (named && named->kind == NodeKind::DecltypeExpr) {   // `using C = decltype(x);`
+            const Node* const meant = type_behind_alias_template(*named, st);
+            if (!meant) return;
+            *at = deep_copy(*meant);
+            continue;
+        }
         if (!named || named == at->get()
             || (named->kind != NodeKind::BuiltinType && named->kind != NodeKind::QualifiedType && named->kind != NodeKind::PointerType
                 && named->kind != NodeKind::ArrayType && named->kind != NodeKind::FunctionType)) return;

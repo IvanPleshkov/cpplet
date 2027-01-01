@@ -1,0 +1,41 @@
+// `requires { f(x); }` was false for `void f(C)` with `using C = decltype(x);`: the constructors of the class were
+// asked for an object of a type that the alias named, and not of the class.
+struct F { int a; };
+struct Moved { Moved() = default; Moved(Moved&&) = default; };
+F g{1};
+using G = decltype(g);
+void of_alias(G);
+void of_decltype(decltype(g));
+void of_reference(const G&);
+struct Static { static void s(G); void take(G); };
+template <class T> struct W { static void s(T); void take(T); };
+template <class T> void deduced(T);
+template <class T> concept by_value = requires(T t) { W<T>::s(t); };
+template <class T> concept by_move = requires(T t) { W<T>::s(static_cast<T&&>(t)); };
+template <class T> concept of_member = requires(T t, W<T> w) { w.take(t); };
+template <class T> concept of_lambda = requires(T t) { [](T) {}(t); };
+template <class T> concept of_lambda_with_two = requires(T t) { [](T a, int) { return a; }(t, 1); };
+template <class T> concept to_alias = requires(T t) { of_alias(t); };
+template <class T, class U> concept of_other = requires(T t) { W<U>::s(t); };
+
+int main() {
+    if (!requires { of_alias(g); } || !requires { of_decltype(g); } || !requires { of_reference(g); }) return 50;
+    if (!requires { Static::s(g); } || !requires(Static s) { s.take(g); } || to_alias<double>) return 51;
+    F f{2};
+    using L = decltype(f);
+    using K = L;
+    if (!requires { W<L>::s(f); } || !requires { W<K>::s(f); } || !requires { deduced<K>(f); }) return 52;
+    Moved m;
+    using M = decltype(m);
+    if (!requires { W<M>::s(static_cast<M&&>(m)); }) return 53;
+    if (by_value<M> || !by_move<M> || of_lambda<M>) return 54;
+    int n = 1;
+    auto closure = [](int a) { return a; };
+    auto with_a_copy = [n](int a) { return a + n; };
+    using C = decltype(closure);
+    using D = decltype(with_a_copy);
+    if (!by_value<C> || !by_move<C> || !of_member<C> || !of_lambda<C> || !of_lambda_with_two<C>) return 55;
+    if (!by_value<D> || !of_member<D> || !of_lambda<D>) return 56;
+    if (of_other<C, D> || !of_other<C, int (*)(int)> || of_other<D, int (*)(int)>) return 57;
+    return 42;
+}

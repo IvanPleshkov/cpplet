@@ -1363,7 +1363,7 @@ std::optional<bool> parameter_initialised(const Node& type, const Scope* type_sc
                                        class_decl_for_type(strip_cv_ref(*source), st, scope, registry));
     const std::vector<bool> prvalues{prvalue};
     NodePtr named = deep_copy(type);
-    reduce_inferred_alias_ids(named, st);   // `Id<C>` names the class `C`
+    reduce_probe_type(named, st, type_scope);   // `Id<C>` and `decltype(c)` name the class `C`
     const ConstructorChoice made = choose_constructor(*named, *cls, constructors, {source.get()}, st, scope,
                                                       /*copy_init=*/true, &waits, &prvalues);
     if (waits || made.result == ConstructorChoice::Result::Unknown) return std::nullopt;
