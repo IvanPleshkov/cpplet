@@ -9708,8 +9708,15 @@ bool concept_arg_is_dependent(const Node& n, const SymbolTable& st) {
         };
         return dependent(n);
     }
-    if (n.kind == NodeKind::DecltypeExpr && decltype_is_type_dependent(n, &st)) {
-        return true;
+    if (n.kind == NodeKind::DecltypeExpr) {
+        if (decltype_is_type_dependent(n, &st)) return true;
+        // (That no `z` and no `Q` of `with([](auto z) { using Q = decltype(z); return Q(z); })` has a type says nothing about it.)
+        const std::function<bool(const Node&)> dependent = [&](const Node& e) {
+            if (e.kind == NodeKind::LambdaExpr && semantics::is_generic_lambda(e)) return false;
+            if (e.kind == NodeKind::NameRef || e.kind == NodeKind::DecltypeExpr) return concept_arg_is_dependent(e, st);
+            return std::any_of(e.children.begin(), e.children.end(), [&](const NodePtr& c) { return c && dependent(*c); });
+        };
+        return std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && dependent(*c); });
     }
     if (n.kind == NodeKind::NameRef && n.resolved_decl
         && n.resolved_decl->ast_node) {

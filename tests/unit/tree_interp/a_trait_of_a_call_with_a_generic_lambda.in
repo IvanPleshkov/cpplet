@@ -1,0 +1,32 @@
+// `if constexpr (trait<decltype(with([](auto z) { … }))>::value)`: what the lambda makes from its own `z` is dependent in its body
+// and nowhere else. In a template the same operand may name a parameter of the template.
+template <class T> struct is_ptr { static constexpr bool value = false; };
+template <class T> struct is_ptr<T*> { static constexpr bool value = true; };
+template <class T> struct Box { T v; };
+template <class T, unsigned N> struct is_box { static constexpr bool value = false; };
+template <class T, unsigned N> struct is_box<Box<T>, N> { static constexpr bool value = sizeof(T) == N; };
+template <class F> auto with(F f) { return f(3); }
+
+template <class T> int inside(T) {
+    if constexpr (is_ptr<decltype(with([](auto z) { using Q = decltype(z); return static_cast<Q*>(nullptr); }))>::value) {
+        if constexpr (is_box<decltype(with([](auto z) { return Box<T>{T(z)}; })), sizeof(T)>::value) return 1;
+        else return 2;
+    } else return 3;
+}
+struct S {
+    template <class U, unsigned N> static constexpr bool of = is_box<decltype(with([](auto z) { return Box<U>{U(z)}; })), N>::value;
+    int go() {
+        if constexpr (is_ptr<decltype(with([](auto z) { return static_cast<decltype(z)*>(nullptr); }))>::value) return 1;
+        else return 2;
+    }
+};
+
+int main() {
+    if constexpr (is_ptr<decltype(with([](auto z) { return static_cast<decltype(z)*>(nullptr); }))>::value) {} else return 50;
+    if constexpr (is_ptr<decltype(with([](auto z) { using Q = decltype(z); return Q(z); }))>::value) return 51;
+    if constexpr (is_box<decltype(with([](auto z) { using Q = decltype(z); return Box<Q>{z}; })), sizeof(int)>::value) {} else return 52;
+    if (inside('a') != 1 || inside(2L) != 1) return 53;
+    if (S{}.go() != 1) return 54;
+    if (!S::of<char, 1> || S::of<char, 2> || !S::of<long, sizeof(long)>) return 55;
+    return 42;
+}

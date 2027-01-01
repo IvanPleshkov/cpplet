@@ -5857,10 +5857,17 @@ bool tree_has_dependent_name_ref(const Node& n) {
         }
         if (n.is_dependent) return true;
     }
-    for (const auto& c : n.children) {
-        if (c && tree_has_dependent_name_ref(*c)) return true;
-    }
-    return false;
+    // In `decltype(with([](auto z) { return static_cast<decltype(z)*>(nullptr); }))`, one type outside of templates, the names that are
+    // made from `z` are dependent for the body of the lambda alone.
+    static thread_local bool in_decltype = false;
+    if (n.kind == NodeKind::LambdaExpr && in_decltype && semantics::is_generic_lambda(n)) return false;
+    const bool enters = n.kind == NodeKind::DecltypeExpr && !n.is_dependent && !in_decltype;
+    if (enters) in_decltype = true;
+    bool found = false;
+    for (const auto& c : n.children)
+        if (c && (found = tree_has_dependent_name_ref(*c))) break;
+    if (enters) in_decltype = false;
+    return found;
 }
 
 const Declaration* resolve_concept_id_decl(const Node& tid,
