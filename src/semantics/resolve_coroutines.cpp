@@ -133,82 +133,81 @@ const Node* find_return_stmt(const Node& n) {
 // O(decls) without needing a public iterator on SymbolTable.
 void walk_scope(SymbolTable& st, Scope* s, Diagnostics& diag) {
     if (!s) return;
-    for (auto& kv : s->by_name) {
-        for (Declaration* d : kv.second) {
-            if (!d) continue;
-            if (d->kind != DeclKind::Function) continue;
-            if (!d->is_coroutine) continue;
-            if (!d->ast_node) continue;
-            const Node& fd = *d->ast_node;
+    std::vector<Declaration*> coroutines;
+    for (const auto& kv : s->by_name)
+        for (Declaration* d : kv.second)
+            if (d && d->kind == DeclKind::Function && d->is_coroutine && d->ast_node) coroutines.push_back(d);
+    sort_by_declaration(coroutines);
+    for (Declaration* d : coroutines) {
+        const Node& fd = *d->ast_node;
 
-            // (a) promise type, idempotent.
-            // #3249 — the frame's promise type is the trait's.
-            if (!d->promise_type_node)
-                if (NodePtr via = promise_type_via_traits(fd)) d->promise_type_node = std::move(via);
-            if (!d->promise_type_node && !fd.children.empty()) {
-                const Node* rt = unwrap_return_type(fd.children[0].get());
-                const Declaration* cls = class_decl_for_type(rt, st,
-                                                              d->owning_scope);
-                // #3157 — the promise is `R::promise_type` for the TYPE R
-                // ([dcl.fct.def.coroutine]/4), however it is spelled: a
-                // typedef / alias-declaration (`using Eager =
-                // G<std::suspend_never>;`) hops to the type it names,
-                // through the declaration's own AST, from the scope the
-                // alias was declared in (bounded, like every alias peel).
-                // An alias TEMPLATE (`template <class T> using R =
-                // Task<T>;`, a class member's included) has a scope of
-                // its own — its template parameters' — and is still an
-                // alias: the hop asks the declaration, not the scope.
-                for (int hop = 0; hop < 8 && cls && cls->ast_node
-                                  && ast_helpers::alias_target_of(*cls->ast_node);
-                     ++hop) {
-                    const Node* target =
-                        ast_helpers::alias_target_of(*cls->ast_node);
-                    if (!target) break;
-                    cls = class_decl_for_type(unwrap_return_type(target), st,
-                                              cls->owning_scope);
-                }
-                // For class templates, `introduced_scope` is the
-                // `TemplateParams` scope; the actual class body
-                // scope sits one level below as its single
-                // `ScopeKind::Class` child. Walk through to find
-                // the member scope where `promise_type` lives.
-                const Scope* member_scope = nullptr;
-                if (cls && cls->introduced_scope) {
-                    if (cls->introduced_scope->kind == ScopeKind::Class) {
-                        member_scope = cls->introduced_scope;
-                    } else if (cls->introduced_scope->kind
-                                == ScopeKind::TemplateParams) {
-                        for (Scope* c : cls->introduced_scope->children) {
-                            if (c && c->kind == ScopeKind::Class) {
-                                member_scope = c;
-                                break;
-                            }
+        // (a) promise type, idempotent.
+        // #3249 — the frame's promise type is the trait's.
+        if (!d->promise_type_node)
+            if (NodePtr via = promise_type_via_traits(fd)) d->promise_type_node = std::move(via);
+        if (!d->promise_type_node && !fd.children.empty()) {
+            const Node* rt = unwrap_return_type(fd.children[0].get());
+            const Declaration* cls = class_decl_for_type(rt, st,
+                                                          d->owning_scope);
+            // #3157 — the promise is `R::promise_type` for the TYPE R
+            // ([dcl.fct.def.coroutine]/4), however it is spelled: a
+            // typedef / alias-declaration (`using Eager =
+            // G<std::suspend_never>;`) hops to the type it names,
+            // through the declaration's own AST, from the scope the
+            // alias was declared in (bounded, like every alias peel).
+            // An alias TEMPLATE (`template <class T> using R =
+            // Task<T>;`, a class member's included) has a scope of
+            // its own — its template parameters' — and is still an
+            // alias: the hop asks the declaration, not the scope.
+            for (int hop = 0; hop < 8 && cls && cls->ast_node
+                              && ast_helpers::alias_target_of(*cls->ast_node);
+                 ++hop) {
+                const Node* target =
+                    ast_helpers::alias_target_of(*cls->ast_node);
+                if (!target) break;
+                cls = class_decl_for_type(unwrap_return_type(target), st,
+                                          cls->owning_scope);
+            }
+            // For class templates, `introduced_scope` is the
+            // `TemplateParams` scope; the actual class body
+            // scope sits one level below as its single
+            // `ScopeKind::Class` child. Walk through to find
+            // the member scope where `promise_type` lives.
+            const Scope* member_scope = nullptr;
+            if (cls && cls->introduced_scope) {
+                if (cls->introduced_scope->kind == ScopeKind::Class) {
+                    member_scope = cls->introduced_scope;
+                } else if (cls->introduced_scope->kind
+                            == ScopeKind::TemplateParams) {
+                    for (Scope* c : cls->introduced_scope->children) {
+                        if (c && c->kind == ScopeKind::Class) {
+                            member_scope = c;
+                            break;
                         }
                     }
                 }
-                if (member_scope) {
-                    const auto* hits =
-                        member_scope->find_direct("promise_type");
-                    if (hits && !hits->empty()) {
-                        d->promise_type_node =
-                            make_qualified_promise_node(*fd.children[0]);
-                    }
+            }
+            if (member_scope) {
+                const auto* hits =
+                    member_scope->find_direct("promise_type");
+                if (hits && !hits->empty()) {
+                    d->promise_type_node =
+                        make_qualified_promise_node(*fd.children[0]);
                 }
             }
+        }
 
-            // (b) validity — no `return` inside a coroutine.
-            if (fd.children.size() >= 4) {
-                const Node* body = fd.children[3].get();
-                if (body) {
-                    if (const Node* ret = find_return_stmt(*body)) {
-                        DiagnosticLocation loc;
-                        loc.line = ret->start_loc.line;
-                        loc.column = ret->start_loc.column;
-                        diag.error(loc,
-                            "'return' statement is not allowed in a coroutine; "
-                            "use 'co_return' instead");
-                    }
+        // (b) validity — no `return` inside a coroutine.
+        if (fd.children.size() >= 4) {
+            const Node* body = fd.children[3].get();
+            if (body) {
+                if (const Node* ret = find_return_stmt(*body)) {
+                    DiagnosticLocation loc;
+                    loc.line = ret->start_loc.line;
+                    loc.column = ret->start_loc.column;
+                    diag.error(loc,
+                        "'return' statement is not allowed in a coroutine; "
+                        "use 'co_return' instead");
                 }
             }
         }

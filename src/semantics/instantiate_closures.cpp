@@ -141,16 +141,14 @@ void clone_body_scopes(SymbolTable& st, const Node& orig, Node& copy,
     clone_scopes(orig);
     std::vector<std::pair<const Declaration*, Declaration*>> decl_order;
     for (auto& [os, ns] : order) {
-        for (const auto& [nm, decls] : os->by_name) {
-            for (const Declaration* d : decls) {
-                if (!d || !d->ast_node) continue;
-                auto nit = node_map.find(d->ast_node);
-                if (nit == node_map.end()) continue;
-                Declaration* nd =
-                    st.clone_declaration(*d, ns, nit->second);
-                decl_map[d] = nd;
-                decl_order.push_back({d, nd});
-            }
+        for (const Declaration* d : declarations_in_order(*os)) {
+            if (!d->ast_node) continue;
+            auto nit = node_map.find(d->ast_node);
+            if (nit == node_map.end()) continue;
+            Declaration* nd =
+                st.clone_declaration(*d, ns, nit->second);
+            decl_map[d] = nd;
+            decl_order.push_back({d, nd});
         }
     }
     auto map_node = [&](const Node* n) -> const Node* {

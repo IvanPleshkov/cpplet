@@ -170,8 +170,9 @@ void walk(SymbolTable& st, Scope& s, Diagnostics& diagnostics) {
     if (!scope_pred::is_namespace_like(&s)) return;
     // (The lookups of the comparison may file names.)
     std::vector<std::vector<Declaration*>> buckets;
-    for (const auto& [name, bucket] : s.by_name)
-        if (bucket.size() > 1) buckets.push_back(bucket);
+    for (const Declaration* d : declarations_in_order(s))
+        if (const auto* const bucket = s.find_direct(d->name); bucket && bucket->size() > 1 && bucket->front() == d)
+            buckets.push_back(*bucket);
     for (const auto& bucket : buckets) separate(st, bucket, diagnostics);
     const std::vector<Scope*> children = s.children;
     for (Scope* c : children)

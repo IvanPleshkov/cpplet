@@ -1115,12 +1115,9 @@ std::string_view conversion_function_member_key(const Scope* cls,
                 hit && !hit->empty()) {
                 return name.text;
             }
-            for (const auto& [key, decls] : s->by_name) {
-                if (key.substr(0, 9) != "operator ") continue;
-                for (const Declaration* d : decls) {
-                    const Node* t = declared_target(d);
-                    if (t && same_canonical_type(*t, *wanted, ti)) return key;
-                }
+            for (const Declaration* d : declarations_in_order(*s, "operator ")) {
+                const Node* t = declared_target(d);
+                if (t && same_canonical_type(*t, *wanted, ti)) return d->name;
             }
             if (s->owning_decl) {
                 for (const Declaration* b : s->owning_decl->bases) {

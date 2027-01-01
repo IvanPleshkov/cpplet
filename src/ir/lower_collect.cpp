@@ -4004,33 +4004,31 @@ void Lowerer::collect_out_of_line_constructor(const Node& n) {
 // can't resolve a callee for the AST's `__cpplet_coro_*(...)`
 // expressions and emits a "call target unresolved" placeholder.
 void Lowerer::register_cpplet_intrinsic_stubs() {
-    for (auto& kv : st_.root().by_name) {
-        for (const Declaration* d : kv.second) {
-            if (!d || !d->is_compiler_builtin) continue;
-            if (d->kind != DeclKind::Function) continue;
-            // The two GCC / clang builtins that end the program
-            // (`__builtin_unreachable`, `__builtin_trap`) take the same
-            // route: a void stub.
-            const bool trap_builtin = d->name == "__builtin_unreachable"
-                                   || d->name == "__builtin_trap";
-            if (!trap_builtin
-                && (d->name.size() < 9
-                    || d->name.substr(0, 9) != "__cpplet_")) continue;
-            if (!d->ast_node) continue;
-            if (fn_ast_to_ir_.count(NodeKey{d->ast_node})) continue;
-            auto fn = std::make_unique<Function>();
-            fn->name = d->name;
-            fn->return_type = module_->types.void_t();
-            if (d->name == "__cpplet_coro_done")
-                fn->return_type = module_->types.bool_t();
-            else if (d->name == "__cpplet_coro_promise" || d->name == "__cpplet_coro_from_promise"
-                     || d->name == "__cpplet_va_area")
-                fn->return_type = module_->types.pointer_to(module_->types.void_t());
-            fn->ast_back = d->ast_node;
-            fn->is_intrinsic_stub = true;
-            fn_ast_to_ir_[NodeKey{d->ast_node}] = fn.get();
-            module_->functions.push_back(std::move(fn));
-        }
+    for (const Declaration* d : declarations_in_order(st_.root(), "__")) {
+        if (!d->is_compiler_builtin) continue;
+        if (d->kind != DeclKind::Function) continue;
+        // The two GCC / clang builtins that end the program
+        // (`__builtin_unreachable`, `__builtin_trap`) take the same
+        // route: a void stub.
+        const bool trap_builtin = d->name == "__builtin_unreachable"
+                               || d->name == "__builtin_trap";
+        if (!trap_builtin
+            && (d->name.size() < 9
+                || d->name.substr(0, 9) != "__cpplet_")) continue;
+        if (!d->ast_node) continue;
+        if (fn_ast_to_ir_.count(NodeKey{d->ast_node})) continue;
+        auto fn = std::make_unique<Function>();
+        fn->name = d->name;
+        fn->return_type = module_->types.void_t();
+        if (d->name == "__cpplet_coro_done")
+            fn->return_type = module_->types.bool_t();
+        else if (d->name == "__cpplet_coro_promise" || d->name == "__cpplet_coro_from_promise"
+                 || d->name == "__cpplet_va_area")
+            fn->return_type = module_->types.pointer_to(module_->types.void_t());
+        fn->ast_back = d->ast_node;
+        fn->is_intrinsic_stub = true;
+        fn_ast_to_ir_[NodeKey{d->ast_node}] = fn.get();
+        module_->functions.push_back(std::move(fn));
     }
 }
 

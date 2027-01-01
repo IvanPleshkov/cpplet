@@ -185,6 +185,22 @@ void SymbolTable::note_tu_directive(Scope* s, std::size_t index,
     s->using_directive_tus[index].add(node ? node->tu_index : 0);
 }
 
+void sort_by_declaration(std::vector<Declaration*>& found) {
+    std::stable_sort(found.begin(), found.end(), [](const Declaration* a, const Declaration* b) {
+        return a->creation_order < b->creation_order;
+    });
+}
+
+std::vector<Declaration*> declarations_in_order(const Scope& scope, std::string_view prefix) {
+    std::vector<Declaration*> out;
+    for (const auto& [name, declared] : scope.by_name)
+        if (name.substr(0, prefix.size()) == prefix)
+            for (Declaration* d : declared)
+                if (d) out.push_back(d);
+    sort_by_declaration(out);
+    return out;
+}
+
 Scope* SymbolTable::clone_scope(const Scope& src, Scope* parent,
                                 const Node* ast_node) {
     auto s = std::make_unique<Scope>(src);

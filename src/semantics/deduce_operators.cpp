@@ -1123,8 +1123,8 @@ static bool conversion_functions_in_hierarchy(
             // PRIMARY, CB-211) has a template-parameter scope, not its
             // instance's members: the list cannot be complete.
             if (!s || c->is_template) { complete = false; continue; }
-            for (const auto& [name, decls] : s->by_name) {
-                if (name.substr(0, 9) != "operator ") continue;
+            for (const Declaration* d : declarations_in_order(*s, "operator ")) {
+                const std::string_view name = d->name;
                 if (name.substr(9, 3) == "new" || name.substr(9, 6) == "delete")
                     continue;
                 if (std::find(seen_names.begin(), seen_names.end(), name)
@@ -1132,11 +1132,8 @@ static bool conversion_functions_in_hierarchy(
                     continue;
                 }
                 tier_names.push_back(name);
-                for (const Declaration* d : decls) {
-                    if (d && d->kind == DeclKind::Function && d->ast_node && !conversion_refused(*d, st)) {
-                        out.emplace_back(d, s);
-                    }
-                }
+                if (d->kind == DeclKind::Function && d->ast_node && !conversion_refused(*d, st))
+                    out.emplace_back(d, s);
             }
             for (const Declaration* b : c->bases) {
                 if (!b) { complete = false; continue; }
@@ -1454,13 +1451,11 @@ LogicalNotVerdict logical_not_verdict(const Node* t, const Node& operand,
             const Scope* s = c->introduced_scope;
             // A template base (the PRIMARY, CB-211) has no instance members.
             if (!s || c->is_template) return V::Undecided;
-            for (const auto& [name, decls] : s->by_name) {
-                if (name.substr(0, 9) != "operator ") continue;
-                if (name.substr(9, 3) == "new" || name.substr(9, 6) == "delete")
+            for (const Declaration* d : declarations_in_order(*s, "operator ")) {
+                if (d->name.substr(9, 3) == "new" || d->name.substr(9, 6) == "delete")
                     continue;
-                for (const Declaration* d : decls)
-                    if (d && d->kind == DeclKind::Function && d->ast_node && !conversion_refused(*d, st))
-                        convs.emplace_back(d, s);
+                if (d->kind == DeclKind::Function && d->ast_node && !conversion_refused(*d, st))
+                    convs.emplace_back(d, s);
             }
             for (const Declaration* base : c->bases) todo.push_back(base);
         }

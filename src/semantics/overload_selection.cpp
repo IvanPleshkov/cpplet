@@ -1918,34 +1918,30 @@ CallOperatorPick pick_call_operator_of_type(
         for (std::size_t i = 0; i < todo.size() && i < 64; ++i) {
             const Scope* cs = class_scope_of(*todo[i]);
             if (!cs) continue;
-            for (const auto& kv : cs->by_name) {
+            const std::vector<std::string_view> hidden = named;
+            for (const Declaration* d : declarations_in_order(*cs, "operator ")) {
                 // A conversion function hides one to the same type in a
                 // base ([class.conv.fct]/6).
-                if (kv.first.rfind("operator ", 0) != 0
-                    || std::find(named.begin(), named.end(), kv.first) != named.end()) {
+                if (std::find(hidden.begin(), hidden.end(), d->name) != hidden.end()) continue;
+                named.push_back(d->name);
+                const Node* conversion = function_of(d);
+                if (d->kind != DeclKind::Function
+                    || d->is_explicit || !conversion || decl_is_deleted(d)
+                    || d->access == Declaration::Access::Private
+                    || d->access == Declaration::Access::Protected
+                    || conversion->children.empty()
+                    || !conversion->children[0]
+                    || (object_known
+                        && object_param_rank(*d, object_arg) == kRankIncompat)
+                    || conversion_refused(*d, st)) {
                     continue;
                 }
-                named.push_back(kv.first);
-                for (const Declaration* d : kv.second) {
-                    const Node* conversion = function_of(d);
-                    if (!d || d->kind != DeclKind::Function
-                        || d->is_explicit || !conversion || decl_is_deleted(d)
-                        || d->access == Declaration::Access::Private
-                        || d->access == Declaration::Access::Protected
-                        || conversion->children.empty()
-                        || !conversion->children[0]
-                        || (object_known
-                            && object_param_rank(*d, object_arg) == kRankIncompat)
-                        || conversion_refused(*d, st)) {
-                        continue;
-                    }
-                    bool undecided = false;
-                    const bool nothrow = !d->is_template
-                        && function_is_nothrow(*conversion, st, d->owning_scope,
-                                               &undecided);
-                    out.conversions.push_back({deep_copy(*conversion->children[0]),
-                                               nothrow && !undecided, d->is_template, d});
-                }
+                bool undecided = false;
+                const bool nothrow = !d->is_template
+                    && function_is_nothrow(*conversion, st, d->owning_scope,
+                                           &undecided);
+                out.conversions.push_back({deep_copy(*conversion->children[0]),
+                                           nothrow && !undecided, d->is_template, d});
             }
             // A closure converts to a pointer to a function with the parameters of its `operator()`.
             const Declaration* const own =
@@ -4676,7 +4672,7 @@ bool select_user_conversion(const Node& from_type,
         object.is_rvalue = !src_lvalue;
         // Gather spellings through the base graph, then let the shared
         // member lookup own hiding, public access and diamond ambiguity.
-        std::unordered_set<std::string_view> conversion_names;
+        std::vector<std::string_view> conversion_names;
         std::unordered_set<const Declaration*> seen_classes;
         std::vector<const Declaration*> pending{from_cls};
         while (!pending.empty()) {
@@ -4684,10 +4680,9 @@ bool select_user_conversion(const Node& from_type,
             pending.pop_back();
             if (!cls || !seen_classes.insert(cls).second) continue;
             if (const Scope* body = probe_class_body_scope(*cls)) {
-                for (const auto& kv : body->by_name) {
-                    if (kv.first.size() > 9 && kv.first.substr(0, 9) == "operator ")
-                        conversion_names.insert(kv.first);
-                }
+                for (const Declaration* d : declarations_in_order(*body, "operator "))
+                    if (std::find(conversion_names.begin(), conversion_names.end(), d->name) == conversion_names.end())
+                        conversion_names.push_back(d->name);
             }
             // The INSTANCE of a base written as a template-id: its
             // primary's `operator T&` names no type.

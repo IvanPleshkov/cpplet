@@ -5022,19 +5022,13 @@ std::vector<Declaration*> declarations_specialised_as(const Scope& owner, const 
         if (const auto* hit = owner.find_direct(name_of(name, st))) out = *hit;
         return out;
     }
-    for (const auto& entry : owner.by_name) {
-        for (Declaration* d : entry.second) {
-            const Node* fn = d && d->is_template && d->template_decl_node
-                ? template_wrapped_decl(*d->template_decl_node) : nullptr;
-            if (fn && fn->kind != NodeKind::CtorDef && fn->kind != NodeKind::CtorDecl && declares_a_function(*fn)
-                && fn->children.size() > 1 && fn->children[1] && conv_target_of_operator_name(*fn->children[1]))
-                out.push_back(d);
-        }
+    for (Declaration* d : declarations_in_order(owner, "operator ")) {
+        const Node* fn = d->is_template && d->template_decl_node
+            ? template_wrapped_decl(*d->template_decl_node) : nullptr;
+        if (fn && declares_a_function(*fn) && fn->children.size() > 1 && fn->children[1]
+            && conv_target_of_operator_name(*fn->children[1]))
+            out.push_back(d);
     }
-    // As declared: the order of a hash map is another one with each standard library.
-    std::sort(out.begin(), out.end(), [](const Declaration* x, const Declaration* y) {
-        return x->creation_order < y->creation_order;
-    });
     return out;
 }
 

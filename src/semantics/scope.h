@@ -350,6 +350,12 @@ inline bool scope_inside_template(const Scope* s) {
     return false;
 }
 
+// The declarations in `scope`, or those whose name starts with `prefix`, in the order of their making. `by_name` is a
+// hash map, and its order is another one with each standard library: a walk that takes the first match or makes or
+// reports something for each asks here.
+std::vector<Declaration*> declarations_in_order(const Scope& scope, std::string_view prefix = {});
+void sort_by_declaration(std::vector<Declaration*>& found);
+
 // #3071 r2 — the scope an UNQUALIFIED walk from `from` found `name` in:
 // the first scope on the walk (the parent edge, or a closure's
 // `lambda_enclosing`) whose own bucket holds the name — for a

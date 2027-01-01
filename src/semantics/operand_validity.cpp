@@ -1881,35 +1881,32 @@ private:
                 out.push_back(view(*kept_.back()));
                 continue;
             }
-            for (const auto& [name, decls] : c->introduced_scope->by_name) {
-                if (name.substr(0, 9) != "operator " || name.substr(9, 3) == "new"
-                    || name.substr(9, 6) == "delete") continue;
-                for (const Declaration* d : decls) {
-                    if (!d || d->kind != DeclKind::Function || !d->ast_node) continue;
-                    if (d->ast_node->children.empty() || !d->ast_node->children[0]) return false;
-                    met.emplace_back(d, c);
-                    if (::conversion_refused(*d, st_)) continue;
-                    if (refuses_object(*d, t) || hidden(*d, *c)) continue;
-                    const PunctuatorId ref = d->ast_node->punct_id;
-                    if (!first) first = d;
-                    if (uneven && (d->is_const_method != first->is_const_method || ref != first->ast_node->punct_id
-                                   || d->ast_node->is_volatile_method != first->ast_node->is_volatile_method
-                                   || d->ast_node->keyword_id != first->ast_node->keyword_id
-                                   || ast_helpers::has_explicit_object_parameter(*d->ast_node))) *uneven = true;
-                    TypeView given = d->is_template ? conversion_template_gives(*d)
-                        : given_by_conversion(*d->ast_node->children[0], c->introduced_scope);
-                    if (given.kind == Kind::Unknown) {
-                        if (d->is_template || !names_some_class(*d->ast_node->children[0], c->introduced_scope)) return false;
-                        if (to_a_class) *to_a_class = true;
-                        continue;
-                    }
-                    if (to_a_class && (given.kind == Kind::Class || given.kind == Kind::Any)) *to_a_class = true;
-                    // One user-defined conversion only ([over.best.ics]/4).
-                    if (given.kind == Kind::Class
-                        || (d->is_explicit && !direct && !(condition && (given.boolean || given.kind == Kind::Any)))) continue;
-                    given.by = d;
-                    out.push_back(given);
+            for (const Declaration* d : declarations_in_order(*c->introduced_scope, "operator ")) {
+                if (d->name.substr(9, 3) == "new" || d->name.substr(9, 6) == "delete"
+                    || d->kind != DeclKind::Function || !d->ast_node) continue;
+                if (d->ast_node->children.empty() || !d->ast_node->children[0]) return false;
+                met.emplace_back(d, c);
+                if (::conversion_refused(*d, st_)) continue;
+                if (refuses_object(*d, t) || hidden(*d, *c)) continue;
+                const PunctuatorId ref = d->ast_node->punct_id;
+                if (!first) first = d;
+                if (uneven && (d->is_const_method != first->is_const_method || ref != first->ast_node->punct_id
+                               || d->ast_node->is_volatile_method != first->ast_node->is_volatile_method
+                               || d->ast_node->keyword_id != first->ast_node->keyword_id
+                               || ast_helpers::has_explicit_object_parameter(*d->ast_node))) *uneven = true;
+                TypeView given = d->is_template ? conversion_template_gives(*d)
+                    : given_by_conversion(*d->ast_node->children[0], c->introduced_scope);
+                if (given.kind == Kind::Unknown) {
+                    if (d->is_template || !names_some_class(*d->ast_node->children[0], c->introduced_scope)) return false;
+                    if (to_a_class) *to_a_class = true;
+                    continue;
                 }
+                if (to_a_class && (given.kind == Kind::Class || given.kind == Kind::Any)) *to_a_class = true;
+                // One user-defined conversion only ([over.best.ics]/4).
+                if (given.kind == Kind::Class
+                    || (d->is_explicit && !direct && !(condition && (given.boolean || given.kind == Kind::Any)))) continue;
+                given.by = d;
+                out.push_back(given);
             }
             for (const Declaration* base : concrete_member_bases(c, st_, registry_)) todo.push_back(base);
         }

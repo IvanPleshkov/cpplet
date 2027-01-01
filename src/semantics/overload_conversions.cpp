@@ -2468,42 +2468,43 @@ std::vector<const Declaration*> class_constructor_candidates(
     // entries stay as registered.
     std::vector<const Declaration*> mapped;
     std::vector<const Scope*> mapped_patterns;
-    for (const auto& bucket : body->by_name) {
-        for (Declaration* d : bucket.second) {
-            if (!d || !d->ast_node || !semantics::is_ctor_node(*d->ast_node))
+    std::vector<Declaration*> constructors;
+    for (const auto& bucket : body->by_name)
+        for (Declaration* d : bucket.second)
+            if (d && d->ast_node && semantics::is_ctor_node(*d->ast_node)) constructors.push_back(d);
+    sort_by_declaration(constructors);
+    for (Declaration* d : constructors) {
+        const Scope* pattern = d->owning_scope;
+        const Declaration* od = pattern ? pattern->owning_decl : nullptr;
+        if (st && depth < 16 && pattern != body && od
+            && scope_pred::is_class(pattern)
+            && scope_pred::is_template_params(pattern->parent)) {
+            const Declaration* primary =
+                od->is_specialization && od->specialization_of
+                    ? od->specialization_of : od;
+            if (std::find(mapped_patterns.begin(), mapped_patterns.end(),
+                          pattern) != mapped_patterns.end()) {
                 continue;
-            const Scope* pattern = d->owning_scope;
-            const Declaration* od = pattern ? pattern->owning_decl : nullptr;
-            if (st && depth < 16 && pattern != body && od
-                && scope_pred::is_class(pattern)
-                && scope_pred::is_template_params(pattern->parent)) {
-                const Declaration* primary =
-                    od->is_specialization && od->specialization_of
-                        ? od->specialization_of : od;
-                if (std::find(mapped_patterns.begin(), mapped_patterns.end(),
-                              pattern) != mapped_patterns.end()) {
-                    continue;
-                }
-                std::vector<Scope*> insts;
-                using_declared_instance_scopes(*st, &cls, d->name, primary,
-                                               insts);
-                if (!insts.empty()) {
-                    mapped_patterns.push_back(pattern);
-                    for (const Scope* is : insts) {
-                        if (!is || !is->owning_decl) continue;
-                        for (const Declaration* e : class_constructor_candidates(
-                                 *is->owning_decl, st, depth + 1)) {
-                            if (std::find(mapped.begin(), mapped.end(), e)
-                                == mapped.end()) {
-                                mapped.push_back(e);
-                            }
+            }
+            std::vector<Scope*> insts;
+            using_declared_instance_scopes(*st, &cls, d->name, primary,
+                                           insts);
+            if (!insts.empty()) {
+                mapped_patterns.push_back(pattern);
+                for (const Scope* is : insts) {
+                    if (!is || !is->owning_decl) continue;
+                    for (const Declaration* e : class_constructor_candidates(
+                             *is->owning_decl, st, depth + 1)) {
+                        if (std::find(mapped.begin(), mapped.end(), e)
+                            == mapped.end()) {
+                            mapped.push_back(e);
                         }
                     }
-                    continue;
                 }
+                continue;
             }
-            raw.push_back(d);
         }
+        raw.push_back(d);
     }
     // A generated member-template specialisation is not an additional
     // overload. Use the ordinary member-call set's #1231 normalization,
