@@ -328,7 +328,6 @@ EvalCtx outside(const EvalCtx& ctx, Scope* written_in = nullptr) {
 // resolution cycle (`constexpr int a = b; constexpr int b = a;`); every
 // other leg passes it through untouched.
 FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx);
-bool concept_arg_is_dependent(const Node& n, const SymbolTable& st);
 
 // The value of `e` where it is an operand that has been evaluated.
 const FoldedValue* known_value(const Node& e, const EvalCtx& ctx) {
@@ -9691,6 +9690,8 @@ void collect_requires_parameters(const Node& re, std::unordered_set<std::string_
         if (p && p->children.size() > 1 && p->children[1]) own.insert(p->children[1]->text);
 }
 
+}  // namespace
+
 bool concept_arg_is_dependent(const Node& n, const SymbolTable& st) {
     if (n.kind == NodeKind::RequiresExpr) {
         // `requires(T t) { t.a; }` with `T` put in: `t` is what the
@@ -9719,12 +9720,17 @@ bool concept_arg_is_dependent(const Node& n, const SymbolTable& st) {
             && tree_has_dependent_name_ref(*an.children[0])) {
             return true;
         }
+        // `using B = decltype(id(x));` of the pattern: the body of an instance names its own `B` later.
+        const Node* const target = n.resolved_decl->is_template ? nullptr : ast_helpers::alias_target_of(an);
+        if (target && target != &n) return concept_arg_is_dependent(*target, st);
     }
     for (const auto& c : n.children) {
         if (c && concept_arg_is_dependent(*c, st)) return true;
     }
     return false;
 }
+
+namespace {
 
 // Set while the bodies of instances are read, and while the tree is the one
 // the lowering is about to read.
@@ -10237,6 +10243,19 @@ static bool operand_without_a_type(const Node& n, SymbolTable& st, const Scope* 
 }
 
 
+// `Ct<B>` with a local `using B = decltype(id(x));`, in the body of an instance before its names are bound.
+static bool names_nothing_bound(const Node& n) {
+    if (n.kind == NodeKind::NameRef) return !n.resolved_decl;
+    if (n.kind == NodeKind::NoexceptExpr || n.kind == NodeKind::RequiresExpr) return false;   // `operand_without_a_type`
+    const bool member = n.kind == NodeKind::QualifiedName || n.kind == NodeKind::MemberAccess;
+    for (std::size_t i = 0; i < (member ? 1 : n.children.size()); ++i) {
+        const Node* const c = n.children[i].get();
+        const bool called = n.kind == NodeKind::CallExpr && i == 0 && c && c->kind == NodeKind::NameRef;
+        if (c && !called && names_nothing_bound(*c)) return true;
+    }
+    return false;
+}
+
 ArgumentsWrittenIn::ArgumentsWrittenIn(const Scope* scope) : saved_(std::exchange(g_arguments_written_in, scope)) {}
 ArgumentsWrittenIn::~ArgumentsWrittenIn() { g_arguments_written_in = saved_; }
 
@@ -10245,7 +10264,8 @@ NodePtr fold_concept_id_argument(const Node& arg, SymbolTable& st) {
     const Scope* const at = g_arguments_written_in.value_or(&st.root());
     // A member is still the one of the pattern, or its type is not known.
     const bool dependent = concept_arg_is_dependent(arg, st);
-    if (dependent || (holds_an_operand(arg) && operand_without_a_type(arg, st, at))) {
+    const bool unbound = !at && names_nothing_bound(arg);
+    if (dependent || unbound || (holds_an_operand(arg) && operand_without_a_type(arg, st, at))) {
         if (!dependent || holds_an_operand(arg)) note_argument_without_a_type();   // the instance asks again
         return nullptr;
     }

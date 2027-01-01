@@ -1201,6 +1201,10 @@ const Declaration* class_instance_for_layout(const Node& template_id, SymbolTabl
         note_class_request_waited_for();
         return nullptr;
     }
+    if (mapping_names_local_alias_without_type(asked.mapping, asked.packs, st)) {
+        note_class_request_waited_for();
+        return nullptr;
+    }
     struct Deeper {
         Deeper() { ++g_layout_instances_deep; }
         ~Deeper() { --g_layout_instances_deep; }

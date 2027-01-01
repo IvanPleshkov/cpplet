@@ -469,6 +469,9 @@ LocalAliasState mapping_local_decltype_alias_state(
         const SubstitutionPackMap& pack_mapping, SymbolTable& st);
 bool local_decltype_alias_answerable_at(const Node& n, SymbolTable& st,
                                         int hops = 0);
+// Does an argument name a local alias, `using B = Box<decltype(h.t)>;`, whose type is not known yet? The key would have the
+// name `B`, the same in each instance of the function.
+bool mapping_names_local_alias_without_type(const SubstitutionMap& mapping, const SubstitutionPackMap& pack_mapping, SymbolTable& st);
 bool local_decltype_alias_answerable(const SubstitutionMap& mapping,
                                      const SubstitutionPackMap& pack_mapping,
                                      SymbolTable& st);

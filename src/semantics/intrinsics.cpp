@@ -412,6 +412,13 @@ bool names_member_through_class(const Node& operand) {
     return false;
 }
 
+// Does the type `n` name something that no declaration is known for?
+bool holds_unbound_type_name(const Node& n) {
+    if (n.kind == NodeKind::NameRef) return !n.resolved_decl && !n.text.empty();
+    if (n.kind == NodeKind::QualifiedName || n.kind == NodeKind::DecltypeExpr) return false;
+    return std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return c && holds_unbound_type_name(*c); });
+}
+
 bool names_template_id(const Node& n) {
     if (n.kind == NodeKind::TemplateId) return true;
     return std::any_of(n.children.begin(), n.children.end(),
@@ -5337,6 +5344,12 @@ static NodePtr fold_intrinsic_call(const Node& call, SymbolTable& st, std::strin
         }
         return 0;
     };
+    // `__is_integral(B)` with a local `using B = decltype(h.v);` in the body of an instance whose names are not bound yet: a later
+    // pass answers. (`__is_same` asks below, where the two are not written alike.)
+    if (!t_final_fold && name.substr(0, 5) == "__is_" && name != "__is_same"
+        && std::any_of(args.children.begin(), args.children.end(), [&](const NodePtr& t) {
+               const Node* const named = t ? strip_cv(t.get()) : nullptr;
+               return named && named->kind == NodeKind::NameRef && !named->resolved_decl && !named->text.empty(); })) return nullptr;
     if (name == "__is_signed") {
         const Node* t = strip_cv(args.children[0].get());
         bool is_arith = false;
@@ -5549,6 +5562,8 @@ static NodePtr fold_intrinsic_call(const Node& call, SymbolTable& st, std::strin
         if (types_equal_with_identity(*lhs, *rhs, st.target_info()))
             return make_bool_lit(true, call);
         // A type nobody has read yet is no type to tell from another: a later pass answers.
+        // So is a local `using B = Box<decltype(h.v)>;` in the body of an instance whose names are not bound yet.
+        if (!t_final_fold && (holds_unbound_type_name(*lhs) || holds_unbound_type_name(*rhs))) return nullptr;
         NodePtr l = deep_copy(*lhs), r = deep_copy(*rhs);
         reduce_inferred_alias_ids(l, st);
         reduce_inferred_alias_ids(r, st);

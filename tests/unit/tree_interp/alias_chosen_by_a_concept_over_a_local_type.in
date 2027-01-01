@@ -1,0 +1,51 @@
+// The condition of an alias reads a type that is known in an instance only, `B` with `using B = decltype(id(x));`.
+template <class A, class B> struct is_same { static constexpr bool value = false; };
+template <class A> struct is_same<A, A> { static constexpr bool value = true; };
+template <class A, class B> inline constexpr bool is_same_v = is_same<A, B>::value;
+template <bool, class A, class B> struct conditional { using type = A; };
+template <class A, class B> struct conditional<false, A, B> { using type = B; };
+template <bool b, class A, class B> using conditional_t = typename conditional<b, A, B>::type;
+template <class T> struct Box { T v; Box(T x) : v(x) {} };
+template <class T> struct Hold { T t; };
+template <class T> T id(T t) { return t; }
+
+struct Yes { int v = 1; };
+struct No { double v = 2; };
+template <class C> concept Int = is_same_v<C, int>;
+template <class C> concept IntBox = is_same_v<C, Box<int>>;
+template <class C> using ByConcept = typename conditional<Int<C>, Yes, No>::type;
+template <class C> using ByConcept2 = conditional_t<Int<C>, Yes, No>;
+template <class C> using OfBox = conditional_t<IntBox<C>, Yes, No>;
+template <class C> using OfBoxByTrait = conditional_t<is_same<C, Box<int>>::value, Yes, No>;
+
+template <class T> int direct(T x) { ByConcept<decltype(id(x))> a; return int(a.v); }
+template <class T> int named(T x) { using B = decltype(id(x)); ByConcept2<B> a; return int(a.v); }
+template <class T> int deduced(T x) { using B = decltype(Box(id(x))); OfBox<B> a; return int(a.v); }
+template <class T> int type_of_member(T x) {
+    Hold<T> h{x};
+    using B = Box<decltype(h.t)>;
+    OfBoxByTrait<B> a;
+    auto c = a.v;
+    return sizeof(c);
+}
+template <class T> int type_of_member_deduced(T x) {
+    Hold<T> h{x};
+    using B = decltype(Box(h.t));
+    OfBox<B> a{};
+    auto c = a.v;
+    return sizeof(c);
+}
+
+int main() {
+    if (direct('a') != 2) return 50;
+    if (direct(1) != 1) return 51;
+    if (named('a') != 2) return 52;
+    if (named(1) != 1) return 53;
+    if (deduced(1) != 1) return 54;
+    if (deduced('a') != 2) return 55;
+    if (type_of_member('a') != sizeof(double)) return 56;
+    if (type_of_member(1) != sizeof(int)) return 57;
+    if (type_of_member_deduced(1) != sizeof(int)) return 58;
+    if (type_of_member_deduced('a') != sizeof(double)) return 59;
+    return 42;
+}

@@ -1,0 +1,58 @@
+// The class of `a` is known once the condition over `B` is: who takes the type of `a.v` before that, takes the wrong one.
+template <class A, class B> struct is_same { static constexpr bool value = false; };
+template <class A> struct is_same<A, A> { static constexpr bool value = true; };
+template <bool, class A, class B> struct conditional { using type = A; };
+template <class A, class B> struct conditional<false, A, B> { using type = B; };
+template <class T> struct Box { T v; Box(T x) : v(x) {} };
+template <class T> struct Hold { T t; };
+struct Yes { short v = 1; short all[3] = {1, 2, 3}; short* begin() { return all; } short* end() { return all + 3; } short get() { return v; } };
+struct No { double v = 2; double all[2] = {1, 2}; double* begin() { return all; } double* end() { return all + 2; } double get() { return v; } };
+struct Two { short a = 1; short b = 2; };
+struct Other { double a = 1; double b = 2; };
+template <class C, class A, class B> using ForIntBox = typename conditional<is_same<C, Box<int>>::value, A, B>::type;
+template <class U> int size(U) { return sizeof(U); }
+template <class U> auto same(U u) { return u; }
+
+#define LOCAL Hold<T> h{t}; using B = Box<decltype(h.t)>; ForIntBox<B, Yes, No> a
+template <class T> auto result(T t) { LOCAL; auto c = a.v; return c; }
+template <class T> auto result_of_call(T t) { LOCAL; return a.get(); }
+template <class T> decltype(auto) as_declared(T t) { LOCAL; return a.v; }
+template <class T> int argument(T t) { LOCAL; return size(a.v); }
+template <class T> int through_a_function(T t) { LOCAL; auto c = same(a.v); return sizeof(c); }
+template <class T> int of_a_lambda(T t) { LOCAL; auto l = [&] { return a.v; }; return sizeof(l()); }
+template <class T> int generic_lambda(T t) { LOCAL; return [](auto x) { return int(sizeof(x)); }(a.v); }
+template <class T> int captured(T t) { LOCAL; return [c = a.v] { return int(sizeof(c)); }(); }
+template <class T> int captured_reference(T t) { LOCAL; return [&c = a.v] { return int(sizeof(c)); }(); }
+template <class T> int elements(T t) { LOCAL; int n = 0; for (auto e : a) n += sizeof(e); return n; }
+template <class T> int elements_of_member(T t) { LOCAL; int n = 0; for (const auto& e : a.all) n += size(e); return n; }
+template <class T> int made_by_new(T t) { LOCAL; auto* p = new auto(a.v); int n = sizeof(*p); delete p; return n; }
+template <class T> int binding(T t) {
+    Hold<T> h{t};
+    using B = Box<decltype(h.t)>;
+    ForIntBox<B, Two, Other> a;
+    auto [p, q] = a;
+    return [&] { return int(sizeof(p) + sizeof(q)); }();
+}
+template <class T> struct Member {
+    T t;
+    auto result() { LOCAL; return a.v; }
+};
+
+int main() {
+    if (sizeof(result(1)) != 2 || sizeof(result('a')) != 8) return 50;
+    if (sizeof(result_of_call(1)) != 2 || sizeof(result_of_call('a')) != 8) return 51;
+    if (sizeof(as_declared(1)) != 2 || sizeof(as_declared('a')) != 8) return 52;
+    if (argument(1) != 2 || argument('a') != 8) return 53;
+    if (through_a_function(1) != 2 || through_a_function('a') != 8) return 54;
+    if (of_a_lambda(1) != 2 || of_a_lambda('a') != 8) return 55;
+    if (generic_lambda(1) != 2 || generic_lambda('a') != 8) return 56;
+    if (captured(1) != 2 || captured('a') != 8) return 57;
+    if (captured_reference(1) != 2 || captured_reference('a') != 8) return 58;
+    if (elements(1) != 6 || elements('a') != 16) return 59;
+    if (elements_of_member(1) != 6 || elements_of_member('a') != 16) return 60;
+    if (made_by_new(1) != 2 || made_by_new('a') != 8) return 61;
+    if (binding(1) != 4 || binding('a') != 16) return 62;
+    if (sizeof(Member<int>{1}.result()) != 2 || sizeof(Member<char>{'a'}.result()) != 8) return 63;
+    if (result(1) != 1 || result('a') != 2 || result_of_call('a') != 2) return 64;
+    return 42;
+}

@@ -812,6 +812,16 @@ bool local_decltype_alias_answerable_at(const Node& n, SymbolTable& st,
     return true;
 }
 
+bool mapping_names_local_alias_without_type(const SubstitutionMap& mapping, const SubstitutionPackMap& pack_mapping, SymbolTable& st) {
+    const std::function<bool(const Node&)> names_one = [&](const Node& n) {
+        if (n.kind == NodeKind::DecltypeExpr) return false;
+        if (block_alias_target(n)) return local_decltype_alias_state(n, st) == LocalAliasState::Deferred && !local_decltype_alias_answerable_at(n, st);
+        return std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && names_one(*c); }); };
+    const auto is = [&](const Node* arg) { return arg && names_one(*arg); };
+    return std::any_of(mapping.begin(), mapping.end(), [&](const auto& m) { return is(m.second); })
+        || std::any_of(pack_mapping.begin(), pack_mapping.end(), [&](const auto& p) { return std::any_of(p.second.begin(), p.second.end(), is); });
+}
+
 bool local_decltype_alias_answerable(const SubstitutionMap& mapping,
                                      const SubstitutionPackMap& pack_mapping,
                                      SymbolTable& st) {

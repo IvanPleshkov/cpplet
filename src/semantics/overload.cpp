@@ -620,6 +620,13 @@ bool rewrite_range_for_to_array(SymbolTable& st, InstanceRegistry& registry,
     return true;
 }
 
+// The functions that the callee `n` names, without those in its object.
+void collect_pins_of_callee(Node& n, std::vector<std::pair<Node*, const Declaration*>>& out) {
+    out.emplace_back(&n, n.resolved_decl);
+    for (std::size_t i = n.kind == NodeKind::MemberAccess ? 1 : 0; i < n.children.size(); ++i)
+        if (n.children[i] && n.children[i]->kind != NodeKind::TemplateArgList) collect_pins_of_callee(*n.children[i], out);
+}
+
 // Is `n` an operator of a template with an operand whose type depends on the parameters?
 // Which function it calls is a question for the instance ([temp.dep.candidate]/1).
 bool waits_for_instantiation(const Node& n) {
@@ -804,6 +811,12 @@ void walk_node(SymbolTable& st,
         const Scope* range_class = nullptr;
         const bool range_for_call = callee.kind == NodeKind::MemberAccess
             && range_for_member_call(node, range_fn);
+        // `a.get()` and `f(a.v)` where the class of `a` is a guess: no later round would ask for the function again.
+        const long guesses = undecided_alias_pick_count();
+        std::vector<std::pair<Node*, const Declaration*>> pins;
+        const bool named = callee.kind == NodeKind::MemberAccess || callee.kind == NodeKind::NameRef || callee.kind == NodeKind::TemplateId
+            || callee.kind == NodeKind::QualifiedName;
+        if (named && !before && g_pattern_depth == 0 && !registry.arguments_are_final()) collect_pins_of_callee(callee, pins);
         if (callee.kind == NodeKind::MemberAccess) {
             resolve_member_call(st, registry, diagnostics, callee, here, args,
                                 range_for_call ? &range_class : nullptr);
@@ -849,6 +862,16 @@ void walk_node(SymbolTable& st,
             resolve_callee(st, registry, diagnostics, callee, here, args);
             if (callee.resolved_decl) {
                 node.resolved_decl = callee.resolved_decl;
+            }
+        }
+        if (!pins.empty() && node.resolved_decl && undecided_alias_pick_count() != guesses && node.children[0].get() == &callee) {
+            std::vector<std::pair<Node*, const Declaration*>> now;
+            collect_pins_of_callee(callee, now);
+            // (A part that was replaced is another one.)
+            if (std::equal(pins.begin(), pins.end(), now.begin(), now.end(), [](const auto& a, const auto& b) { return a.first == b.first; })) {
+                for (const auto& [name, pin] : pins) name->resolved_decl = pin;
+                node.resolved_decl = nullptr;
+                registry.note_argument_without_verdict();
             }
         }
         if (!before && node.resolved_decl) ++resolve_overloads_change_count;

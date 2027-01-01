@@ -1558,6 +1558,7 @@ bool resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope,
     Node& type = *vd.children[0];
     if (!contains_auto_anchor(type)) return false;
     const Node& init = *vd.children[2];
+    const long guesses = undecided_alias_pick_count();
     NodePtr inferred = infer_type(init, st, scope, reg);
     static const bool dbg = std::getenv("CPPLET_DBG_PICK") != nullptr;
     if (dbg) {
@@ -1577,6 +1578,12 @@ bool resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope,
     // (`remove_reference_t<vector<P>&>&&` from `std::move`). Reduce it
     // here, before the deduction rules read the shape.
     reduce_inferred_alias_ids(inferred, st);
+    // `auto c = a.v;` with `cond_t<is_same<B, Box<int>>::value, R2, R1> a;`, where `B` has no type yet: a type on a guess is
+    // taken when no later round knows better.
+    if (undecided_alias_pick_count() != guesses && st.instance_registry() && !st.instance_registry()->arguments_are_final()) {
+        st.instance_registry()->note_argument_without_verdict();
+        return false;
+    }
     // #577 — an inferred type that still contains an `auto` anchor is
     // a non-answer (e.g. the initializer calls a function whose own
     // return type hasn't been deduced yet). Splicing it would swap
@@ -2451,8 +2458,14 @@ void deduce_declaration_in_class(const Node& def, SymbolTable& st) {
 // `in_template`: `fd` is a template's own declaration, not an instance.
 bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope,
                       const InstanceRegistry* reg, bool in_template) {
+    const long guesses = undecided_alias_pick_count();
     NodePtr inferred = infer_func_def_return(fd, st, outer_scope, reg);
     if (!inferred) return false;
+    // `auto c = a.v; return c;` where the type of `a` is a guess: `resolve_var_decl` waits, and so does the result.
+    if (undecided_alias_pick_count() != guesses && st.instance_registry() && !st.instance_registry()->arguments_are_final()) {
+        st.instance_registry()->note_argument_without_verdict();
+        return false;
+    }
     if (in_template) {
         if (returns_a_dependent_call(*fd.children[3])) return false;
         // `auto f() { enum E { a }; return a; }`: every specialization has an

@@ -2398,8 +2398,12 @@ bool request_class_instance(const Node& tid, SymbolTable& st) {
     // A member template of a class template has one set of instances for each instance of that.
     const Declaration* const outer = request_needs_outer_instance(*td, st) ? instance_before_the_last_name(head, st) : nullptr;
     if (!build_mapping(*td, *filled, mapping, packs, st)
-        || mapping_binds_unresolved_name(mapping, packs)   // `materialize_one` would refuse it
-        || find_existing_instance(*td, mapping, packs, outer, st, *registry)
+        || mapping_binds_unresolved_name(mapping, packs)) return false;   // `materialize_one` would refuse it
+    if (mapping_names_local_alias_without_type(mapping, packs, st)) {
+        ++g_class_requests_waited_for;
+        return true;
+    }
+    if (find_existing_instance(*td, mapping, packs, outer, st, *registry)
         || !defer_object_call_request(st, *td, mapping, packs, outer)) {
         return false;
     }

@@ -60,6 +60,18 @@ bool is_auto_type_node(const Node& t) {
     return false;
 }
 
+// The type of `e`, which a lambda captures. Null where it rests on a guess, as `a.v` with a class of `a` that a condition over
+// a type without an answer chose: a later round knows better, and the member is `auto` until then.
+NodePtr infer_type_of_capture(const Node& e, SymbolTable& st, const Scope* scope) {
+    const long guesses = undecided_alias_pick_count();
+    NodePtr type = infer_type(e, st, scope);
+    if (type) reduce_inferred_alias_ids(type, st);
+    const InstanceRegistry* const registry = st.instance_registry();
+    if (undecided_alias_pick_count() == guesses || !registry || registry->arguments_are_final()) return type;
+    registry->note_argument_without_verdict();
+    return nullptr;
+}
+
 // The lambda of the pattern that `lower_lambdas` tagged `tag`: substitution copies the tag. A lambda
 // of an instance that the pattern does not have came in with a template argument, and is no lambda of
 // the instance.
@@ -766,7 +778,7 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
                     name.kind = NodeKind::NameRef;
                     name.text = nm;
                     name.resolved_decl = d;
-                    t = infer_type(name, st, s);
+                    t = infer_type_of_capture(name, st, s);
                 }
                 if (t && !type_contains_auto_anchor(*t)) {
                     qualify_constexpr_object(t, *d, st, s, nullptr);
@@ -883,9 +895,8 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
                     continue;
                 }
                 out_decl = decl_over(node, cap.get());
-                NodePtr t = infer_type(*cap->children[1], st,
-                                       instance_enclosing_scope(st, root,
-                                                                node));
+                NodePtr t = infer_type_of_capture(*cap->children[1], st,
+                                                  instance_enclosing_scope(st, root, node));
                 if (t && t->kind == NodeKind::ReferenceType
                     && !t->children.empty()) {
                     NodePtr referent = std::move(t->children[0]);
@@ -1233,8 +1244,7 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
             // `sync_for_lambda` gives the primary closure's field. The
             // primary's own field is no answer here: it was deduced in
             // the template, and for a name it is still `auto`.
-            NodePtr t = infer_type(*e.init, st, class_scope->lambda_enclosing);
-            if (t) reduce_inferred_alias_ids(t, st);
+            NodePtr t = infer_type_of_capture(*e.init, st, class_scope->lambda_enclosing);
             if (t && t->kind == NodeKind::ReferenceType && !t->children.empty()) {
                 NodePtr referent = std::move(t->children[0]);
                 t = std::move(referent);

@@ -468,6 +468,8 @@ void fold_template_arg_constants_of_known_type(Node& root, SymbolTable& st);
 // argument, or an undecided verdict. The verdict is the one `if
 // constexpr` folding and the IR lowering use (`evaluate_concept_id_to_bool`).
 NodePtr fold_concept_id_argument(const Node& arg, SymbolTable& st);
+// Does a name in `n` have a type that depends on a template parameter: `C<decltype(id(x))>` with a `T x`?
+bool concept_arg_is_dependent(const Node& n, const SymbolTable& st);
 
 // The scope that `fold_concept_id_argument` reads the names of an argument of
 // an instance's body from (`this` of `noexcept(this->f())`), null while the

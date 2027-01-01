@@ -1,0 +1,57 @@
+// `B` is another type in each instance, and the `t` of `h.t` is no name of the function, whatever else is called `t`.
+template <class A, class B> struct is_same { static constexpr bool value = false; };
+template <class A> struct is_same<A, A> { static constexpr bool value = true; };
+template <bool, class A, class B> struct conditional { using type = A; };
+template <class A, class B> struct conditional<false, A, B> { using type = B; };
+template <class T> struct Box { T v; Box(T x) : v(x) {} };
+template <class T> struct Hold { T t; };
+struct Yes { int v = 1; };
+struct No { double v = 2; };
+template <class C> using OfIntBox = typename conditional<is_same<C, Box<int>>::value, Yes, No>::type;
+
+template <class T> int beside_a_parameter(T t) {
+    Hold<T> h{t};
+    using B = Box<decltype(h.t)>;
+    OfIntBox<B> a;
+    return sizeof(a);
+}
+template <class T> int beside_nothing(T x) {
+    Hold<T> h{x};
+    using B = Box<decltype(h.t)>;
+    typename conditional<is_same<B, Box<int>>::value, Yes, No>::type a;
+    return sizeof(a);
+}
+template <class T> int beside_a_local(T x) {
+    Hold<T> h{x};
+    T t = x;
+    using B = Box<decltype(h.t)>;
+    return is_same<B, Box<int>>::value ? int(t) : 7;
+}
+template <class... T> int of_a_pack(T... t) {
+    Hold<Hold<int>> h{{sizeof...(t)}};
+    using B = Box<decltype(h.t.t)>;
+    OfIntBox<B> a;
+    return sizeof(a);
+}
+template <class T> struct Counter {
+    Hold<T> h;
+    int of(T t) const {
+        using B = Box<decltype(h.t)>;
+        OfIntBox<B> a;
+        return t == h.t ? int(sizeof(a)) : 0;
+    }
+};
+
+int main() {
+    if (beside_a_parameter('a') != 8) return 50;
+    if (beside_a_parameter(1) != 4) return 51;
+    if (beside_a_parameter(2.0) != 8) return 52;
+    if (beside_nothing('a') != 8) return 53;
+    if (beside_nothing(1) != 4) return 54;
+    if (beside_a_local('a') != 7) return 55;
+    if (beside_a_local(3) != 3) return 56;
+    if (of_a_pack(1, 2) != 4) return 57;
+    if (Counter<int>{{1}}.of(1) != 4) return 58;
+    if (Counter<char>{{'a'}}.of('a') != 8) return 59;
+    return 42;
+}

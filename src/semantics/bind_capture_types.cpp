@@ -2971,12 +2971,20 @@ void type_init_capture(const Node& le, Node& cap, Node& field, Node& classbody,
     // the field if it's still auto-shaped or a stale dependent
     // pin from an earlier `resolve_auto` pass.
     bool member_of_const_object = false;
+    const long guesses = undecided_alias_pick_count();
     NodePtr inferred = infer_type(*cap.children[1], st, enclosing);
     // `const auto& p` that no pass has typed yet says nothing: `[&q = p]` waits.
     if (inferred && spells_auto(*inferred)) inferred = nullptr;
     if (inferred) {
         // `remove_reference_t<F&>&&` of `std::move(f)`, as `resolve_var_decl`.
         reduce_inferred_alias_ids(inferred, st);
+    }
+    // `[c = a.v]` where the class of `a` is a guess waits, as `auto c = a.v;` does.
+    if (inferred && undecided_alias_pick_count() != guesses && st.instance_registry() && !st.instance_registry()->arguments_are_final()) {
+        st.instance_registry()->note_argument_without_verdict();
+        inferred = nullptr;
+    }
+    if (inferred) {
         // Reference init-captures preserve the referent's cv/array
         // type; value init-captures deduce exactly like bare auto.
         if (inferred->kind == NodeKind::ReferenceType

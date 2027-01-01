@@ -1,0 +1,63 @@
+// The value of `same<B, Box<int>>` waits until `h` has a type: an argument, a bound and the class that it chooses are made with it.
+template <class T, T v> struct integral_constant { static constexpr T value = v; };
+template <bool b> using bool_constant = integral_constant<bool, b>;
+template <class A, class B> struct same : bool_constant<__is_same(A, B)> {};
+template <class A, class B> inline constexpr bool same_v = __is_same(A, B);
+namespace ns {
+template <bool C, class A, class B> struct conditional { using type = A; };
+template <class A, class B> struct conditional<false, A, B> { using type = B; };
+template <bool C, class A, class B> using conditional_t = typename conditional<C, A, B>::type;
+template <bool C> struct size { static constexpr int of = C ? 2 : 8; };
+}
+template <class T> struct Box { T v; Box(T x) : v(x) {} };
+struct Yes { short v = 1; };
+struct No { double v = 2; };
+
+template <class T> int chosen(T t) {
+    Box h(t);
+    using B = Box<decltype(h.v)>;
+    typename ns::conditional<same<B, Box<int>>::value, Yes, No>::type r;
+    auto c = r.v;
+    return sizeof(c);
+}
+template <class T> auto result(T t) {
+    Box h(t);
+    using B = Box<decltype(h.v)>;
+    typename ns::conditional<same_v<B, Box<int>>, Yes, No>::type r;
+    return r.v;
+}
+template <class T> int of_an_instance(T t) {
+    Box<T> h(t);
+    using B = decltype(h.v);
+    typename ns::conditional<same<B, int>::value, Yes, No>::type r;
+    return sizeof(r);
+}
+template <class T> int through_an_alias(T t) {
+    Box<T> h(t);
+    using B = decltype(h.v);
+    using R = ns::conditional_t<__is_same(B, int), Yes, No>;
+    R r;
+    return sizeof(r.v);
+}
+template <class T> int bound(T t) {
+    Box h(t);
+    using B = Box<decltype(h.v)>;
+    char x[same_v<B, Box<int>> ? 2 : 8];
+    return sizeof(x);
+}
+template <class T> int argument(T t) {
+    Box h(t);
+    using B = Box<decltype(h.v)>;
+    bool_constant<same_v<B, Box<int>>> g;
+    return g.value ? ns::size<same<B, Box<int>>::value>::of : 8;
+}
+
+int main() {
+    if (chosen(1) != 2 || chosen('a') != 8) return 50;
+    if (sizeof(result('a')) != 8 || sizeof(result(1)) != 2) return 51;
+    if (of_an_instance(1) != 2 || of_an_instance('a') != 8) return 52;
+    if (through_an_alias('a') != 8 || through_an_alias(1) != 2) return 53;
+    if (bound(1) != 2 || bound('a') != 8) return 54;
+    if (argument(1) != 2 || argument('a') != 8) return 55;
+    return 42;
+}

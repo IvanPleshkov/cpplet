@@ -7042,6 +7042,7 @@ NodePtr inline_type_alias_target(const Node& head, const Node& loc_from,
     std::vector<NodePtr> pad_storage;   // #735: owns substituted defaults
     bool used_spec = false;
     if (head.children.size() >= 2 && head.children[1]) {
+        const long untyped = g_arguments_without_a_type;
         switch (pick_specialization_for_fold(maps, *primary_tdecl,
                                              *head.children[1],
                                              spec_match, pad_storage,
@@ -7062,12 +7063,17 @@ NodePtr inline_type_alias_target(const Node& head, const Node& loc_from,
             const Declaration* primary = maps.st
                 ? maps.st->primary_for_template_decl(primary_tdecl) : nullptr;
             if (primary && !maps.st->specializations_of(primary).empty()) {
+                // `C<decltype(id(x))>` in an instance where `x` is not bound yet: this body is folded again.
+                if (g_arguments_without_a_type != untyped) return nullptr;
                 const auto& args = head.children[1]->children;
                 for (std::size_t i = 0; i < args.size(); ++i) {
-                    if (args[i] && !binds_non_type_parameter(primary_tdecl, i)
-                        && has_unresolved_decltype_argument(*args[i], maps.st)) {
-                        return nullptr;
-                    }
+                    if (!args[i]) continue;
+                    // `C<decltype(id(x))>` in a template with a `T x`: each instance has its value. `is_same<B, int>::value`
+                    // with `using B = Box<decltype(h.t)>;` has one when the class of `h` is made.
+                    const bool value = binds_non_type_parameter(primary_tdecl, i);
+                    if ((value && concept_arg_is_dependent(*args[i], *maps.st))
+                        || ((!value || nttp_arg_wants_evaluation(*args[i], *primary_tdecl->children[0], i, *maps.ti))
+                            && has_unresolved_decltype_argument(*args[i], maps.st))) return nullptr;
                 }
             }
             break;
