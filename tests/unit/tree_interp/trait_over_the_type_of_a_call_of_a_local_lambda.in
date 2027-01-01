@@ -1,0 +1,31 @@
+// `using B = decltype(l());` with a lambda `l` of a template, inside another type: `is_same_v<common_type_t<B, short>, int>` was
+// decided while `l` was still the lambda of the pattern, and false for every `T`.
+#include <type_traits>
+template <class T> struct Id { using type = T; };
+template <class T> int chosen(T t) {
+    auto l = [&] { return t; };
+    using B = decltype(l());
+    typename std::conditional<std::is_same_v<std::common_type_t<B, short>, int>, char[2], char[3]>::type r;
+    return sizeof r;
+}
+template <class T> int constant(T t) {
+    auto l = [&] { return t; };
+    using B = decltype(l());
+    return std::integral_constant<int, std::is_same<std::add_pointer_t<B>, int*>::value ? 2 : 3>::value;
+}
+template <class T> struct M {
+    T t;
+    int of() {
+        auto l = [this] { return t; };
+        using B = decltype(l());
+        using P = typename Id<B>::type*;
+        typename std::conditional<std::is_same_v<P, int*>, char[2], char[3]>::type r;
+        return sizeof r;
+    }
+};
+int main() {
+    if (chosen(1) != 2 || chosen('a') != 2 || chosen(1L) != 3) return 50;
+    if (constant(1) != 2 || constant('a') != 3 || constant(1L) != 3) return 51;
+    if (M<int>{1}.of() != 2 || M<long>{1}.of() != 3) return 52;
+    return 42;
+}

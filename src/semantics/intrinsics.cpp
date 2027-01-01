@@ -3342,6 +3342,20 @@ bool type_is_not_read_yet(const Node* a, const Node* b, SymbolTable& st) {
     const bool waits = a && request_qualifying_classes(*a, st);
     return (b && request_qualifying_classes(*b, st)) || waits;
 }
+
+// Does `t` name a local alias, `using B = decltype(l());` with a lambda `l`, whose type is not known yet?
+bool names_local_type_known_later(const Node& t, SymbolTable& st, int depth = 0) {
+    const Declaration* const d = t.kind == NodeKind::NameRef && depth < 16 ? t.resolved_decl : nullptr;
+    const Scope* const in = d && !d->is_template && d->ast_node ? d->owning_scope : nullptr;
+    if (in && (in->kind == ScopeKind::Block || in->kind == ScopeKind::Function))
+        if (const Node* const target = ast_helpers::alias_target_of(*d->ast_node)) {
+            if (target->kind != NodeKind::DecltypeExpr) return names_local_type_known_later(*target, st, depth + 1);
+            const NodePtr type = infer_decltype_type(*target, st, in, st.instance_registry());
+            // (`T` of the template is the type of `l()` until `l` is the lambda of the instance.)
+            return !type || holds_unbound_type_name(*type) || decltype_answer_not_yet_a_value(*target, type.get());
+        }
+    return std::any_of(t.children.begin(), t.children.end(), [&](const NodePtr& c) { return c && names_local_type_known_later(*c, st, depth); });
+}
 }  // namespace
 
 // Whether `t`, or the type an alias in it names, has a template argument that is an
@@ -5568,6 +5582,7 @@ static NodePtr fold_intrinsic_call(const Node& call, SymbolTable& st, std::strin
         reduce_inferred_alias_ids(l, st);
         reduce_inferred_alias_ids(r, st);
         if (type_is_not_read_yet(l.get(), r.get(), st)) return nullptr;
+        if (!t_final_fold && (names_local_type_known_later(*l, st) || names_local_type_known_later(*r, st))) return nullptr;
         // `iter_difference_t<It>` before the class that has the member is made.
         if (!t_final_fold && (read_aliases(l, st) == AliasReading::Waits || read_aliases(r, st) == AliasReading::Waits)) return nullptr;
         if ((constraint_reaches_decltype(*lhs) || constraint_reaches_decltype(*rhs))
