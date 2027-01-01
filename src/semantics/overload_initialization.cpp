@@ -3137,11 +3137,14 @@ ListTaker constructor_taking_list(const Node& list, const Declaration& cls, Symb
     }
     if (refers_to_class(pick.concrete, PunctuatorId::Amp) || refers_to_class(pick.concrete, PunctuatorId::LogicalAnd))
         return pick.concrete->is_deleted ? ListTaker{} : copy;
-    // Against these, a constructor is known to be better by a standard conversion.
+    // Against these, a constructor is known to be better by a standard conversion, and one that takes a
+    // `std::initializer_list` by any ([over.ics.rank]/3.1).
     const Node* const p = param_type_at(*pick.concrete, 0);
     const ListConversion c = p ? list_conversion(list, *p, st, scope, pick.concrete->owning_scope, registry)
                                : ListConversion{};
-    if (!c.known || c.error || c.rank == kRankIncompat || (!makes_none && c.rank >= kRankUserConversion)) return {};
+    if (!c.known || c.error || c.rank == kRankIncompat
+        || (!makes_none && c.rank >= kRankUserConversion
+            && !initializer_list_element(*p, st, pick.concrete->owning_scope, registry))) return {};
     return {By::Constructor, pick.concrete};
 }
 

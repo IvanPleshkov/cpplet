@@ -451,7 +451,7 @@ int merged_param_count_min(SymbolTable& st, const Declaration& d,
         for (const auto& c : pl->children) {
             if (!c || c->kind != NodeKind::ParamDecl) continue;
             if (k >= defaulted.size()) return false;
-            if (c->children.size() >= 3) defaulted[k] = true;
+            if (c->children.size() >= 3 || c->is_pack) defaulted[k] = true;   // a pack takes none
             ++k;
         }
         return k == defaulted.size();
@@ -843,13 +843,14 @@ ConvertedObject converted_object(const Node& target, const Declaration& cls, con
     const Declaration* const from = class_of(argument, scope);
     if (!from || from->template_decl_node || takes(&cls, from)
         || class_has_no_conversion_function(*from, 0, &st, registry)) return {};
-    // A constructor template is compared only where it is no candidate: `C(T*)` for an object of a class, or one
-    // whose condition says no.
+    // A constructor template is compared only where it is no candidate: `C(T*)` for an object of a class, `C(T, T)`,
+    // `C(int, T...)`, or one whose condition says no.
     const NodePtr expression = probe_argument_expression(argument);
     std::vector<NodePtr> types;
     types.push_back(deep_copy(*expression->children[0]));
     if (std::any_of(ctors.begin(), ctors.end(), [&](const Declaration* d) {
-            return d && d->is_template && !deduction_provably_fails(st, *d, {expression.get()}, types, scope)
+            return d && d->is_template && !candidate_refused_by_proof(st, d, {expression.get()}, types, {d}, scope, true)
+                && !deduction_provably_fails(st, *d, {expression.get()}, types, scope)
                 && !candidate_substitution_fails(st, d, {expression.get()}, scope); })) return {};
     const ProbeRefShape given = probe_ref_shape(argument);
     const Node* object = &argument;
@@ -2398,7 +2399,7 @@ bool candidate_provably_not_viable(SymbolTable& st, const Declaration* d,
     if (!object_given && ast_helpers::has_explicit_object_parameter(*d->ast_node)) return false;
     int n = static_cast<int>(args.size());
     if (decl_has_c_ellipsis(*d) || param_list_has_pack(*d)) {
-        if (!param_list_has_pack(*d) && n < merged_param_count_min(st, *d, raw)) return true;
+        if (n < merged_param_count_min(st, *d, raw)) return true;
         n = std::min(n, parameters_before_a_pack(*d));
     } else {
         const int pc = param_count(*d);

@@ -1,0 +1,36 @@
+// A class converts to `Range` by its conversion function: a constructor template that needs two arguments is no
+// candidate for one ([over.match.viable]/2), nor is one that takes something else first.
+template <class T> T&& dv();
+struct Range { int n; template <class I> Range(I a, I b) : n(b - a) {} };
+struct Parts { int n; template <class T, class... U> Parts(T a, T b, U... more) : n(a + b + sizeof...(more)) {} };
+struct Sized { int n; template <class... U> Sized(int k, U...) : n(k) {} };
+struct Zero { int n = 3; template <class T = int> Zero() {} };
+
+template <class R> struct Gives { operator R() const { return R(40, 42); } };
+template <> struct Gives<Zero> { operator Zero() const { return Zero(); } };
+struct Anything { template <class T> operator T() const { return T(40, 42); } };
+
+template <class R, class C> concept Direct = requires { R(dv<C>()); R{dv<C>()}; static_cast<R>(dv<C>()); };
+template <class R> void take(R);
+template <class R, class C> concept Passed = requires { take<R>(dv<C>()); };
+template <class R, class C> constexpr bool all = __is_constructible(R, C) && __is_constructible(R, const C&)
+    && __is_convertible(C, R) && __is_convertible(const C&, R) && Direct<R, C> && Passed<R, C>;
+template <class R, class C> constexpr bool any = __is_constructible(R, C) || __is_convertible(C, R)
+    || Direct<R, C> || Passed<R, C>;
+
+static_assert(all<Range, Gives<Range>> && all<Parts, Gives<Parts>> && all<Sized, Gives<Sized>> && all<Zero, Gives<Zero>>);
+static_assert(all<Range, Anything> && all<Parts, Anything>);
+static_assert(!any<Range, Gives<Parts>> && !any<Parts, Gives<Zero>> && !any<Zero, Gives<Range>>);
+
+template <class R, class C> int picked(const C& c) {
+    if constexpr (__is_convertible(const C&, R)) { R r = c; return r.n; }
+    else return -1;
+}
+
+int main() {
+    if (picked<Range>(Gives<Range>()) != 2 || picked<Range>(Anything()) != 2) return 50;
+    if (picked<Parts>(Gives<Parts>()) != 82 || picked<Parts>(Anything()) != 82) return 51;
+    if (picked<Sized>(Gives<Sized>()) != 40 || picked<Zero>(Gives<Zero>()) != 3) return 52;
+    if (picked<Range>(Gives<Zero>()) != -1) return 53;
+    return 42;
+}

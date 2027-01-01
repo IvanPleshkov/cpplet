@@ -1,0 +1,26 @@
+// A conversion function that returns `X&` binds an `X&`, in an expression that only a signature or a requirement
+// asks about too ([dcl.init.ref]/5.1.2).
+struct X { int v = 5; } one;
+struct To { operator X&() const { return one; } };
+struct ToOther { operator int&() const { return one.v; } };
+struct Adds { int operator+(int) const { return 1; } };
+int f(X& x) { return ++x.v; }
+
+template <class T> auto asked(int, T&& t) -> decltype(f(t)) { return f(t); }
+template <class T> int asked(long, T&&) { return -1; }
+template <class T> concept Takes = requires(T& t) { f(t); };
+template <class T, class = void> struct Has { static constexpr bool value = false; };
+template <class T> T&& dv();
+template <class T> struct Has<T, decltype(void(f(dv<T&>())))> { static constexpr bool value = true; };
+
+static_assert(Takes<X> && Takes<To> && Takes<const To> && !Takes<ToOther> && !Takes<Adds> && !Takes<int>);
+static_assert(Has<X>::value && Has<To>::value && !Has<ToOther>::value && !Has<Adds>::value && !Has<const X>::value);
+
+int main() {
+    To to;
+    if (f(to) != 6) return 50;
+    if (asked(0, to) != 7) return 51;
+    if (asked(0, To()) != 8 || one.v != 8) return 52;
+    if (asked(0, ToOther()) != -1 || asked(0, Adds()) != -1 || asked(0, 1) != -1) return 53;
+    return 42;
+}

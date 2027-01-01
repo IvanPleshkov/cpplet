@@ -1,0 +1,24 @@
+// [over.ics.rank]/3.1: `{1}` for a `std::initializer_list` is better than `{1}` for a class that the list
+// makes, whichever constructor is written first.
+#include <initializer_list>
+struct Cell { int v; Cell(int x) : v(x) {} };
+struct Plain { int b; };
+struct A { int n; A(std::initializer_list<Cell> l) : n(40 + l.begin()->v) {} A(Plain p) : n(p.b) {} };
+struct B { int n; B(const Plain& p) : n(p.b) {} B(const std::initializer_list<Cell>& l) : n(40 + l.begin()->v) {} };
+struct Only { int n; Only(Plain p) : n(p.b) {} Only(std::initializer_list<int*>) : n(-1) {} };
+
+template <class M> int all() {
+    M a({2}), b = M({2});
+    M* p = new M({2});
+    const int n = p->n;
+    delete p;
+    return a.n == 42 && b.n == 42 && n == 42;
+}
+
+int main() {
+    if (!all<A>()) return 50;
+    if (!all<B>()) return 51;
+    Only o({7});             // no `int*` is made of `7`
+    if (o.n != 7) return 52;
+    return 42;
+}
