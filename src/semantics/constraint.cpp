@@ -1415,6 +1415,14 @@ const Node* innermost_name(const Node& type) {
     return t->kind == NodeKind::NameRef || t->kind == NodeKind::QualifiedName ? t : nullptr;
 }
 
+// Does `n` make an object of a class template whose arguments are not deduced yet: `Box(dv<T>())`?
+bool makes_undeduced_class(const Node& n, const Scope* scope) {
+    return ((n.kind == NodeKind::CallExpr || n.kind == NodeKind::NewExpr) && !n.children.empty() && n.children[0]
+            && semantics::is_undeduced_class(*n.children[0], scope))
+        || std::any_of(n.children.begin(), n.children.end(),
+                       [&](const NodePtr& c) { return c && makes_undeduced_class(*c, scope); });
+}
+
 // Is `type`, through its aliases, a member of a class that is still to be instantiated:
 // `vector<int>::iterator` before there is `vector<int>`? The class is asked for.
 bool names_member_of_class_to_be_made(const Node& type, SymbolTable& st, const Scope* scope) {
@@ -5171,6 +5179,7 @@ bool fold_sizeof_in_place(Node& n, SymbolTable& st, const Scope* scope,
         return true;
     }
     if (n.children.size() != 1 || !n.children[0]) return true;
+    if (!tree_has_dependent_name_ref(*n.children[0])) semantics::deduce_classes_in(st, *n.children[0], scope);   // `Box(T(1))`
     const Node* operand = n.children[0].get();
     NodePtr inferred;
     // Function-parameter expressions keep their declaration's dependent
@@ -6463,7 +6472,8 @@ static ParameterTypes name_parameter_types(NodePtr& n, const SubstitutionMap& ma
     if (!type) {
         const Scope* const params = parameter_scope_of_atom(*n, mapping, packs, st, scope);
         const Scope* const required = requirement_scope_named(*n, scope);
-        if (params == scope && !required) return ParameterTypes::Named;
+        const bool of_parameters = params != scope || required;
+        if (!of_parameters && !makes_undeduced_class(*n, scope)) return ParameterTypes::Named;
         SubstitutionResult sub = substitute(*n, mapping, packs, st.target_info());
         if (!sub.ok || !sub.tree) return ParameterTypes::Named;
         if (params != scope) pin_parameters(*sub.tree, *params);
@@ -6471,6 +6481,8 @@ static ParameterTypes name_parameter_types(NodePtr& n, const SubstitutionMap& ma
             pin_parameters(*sub.tree, *s);
         if (tree_has_dependent_name_ref(*sub.tree)) return ParameterTypes::Named;
         clear_dependence(*sub.tree);
+        // `isbox<decltype(Box(u))>`
+        if (!semantics::deduce_classes_in(st, *sub.tree, required ? required : params) && !of_parameters) return ParameterTypes::Named;
         if (type_provably_ill_formed(*sub.tree, st, params)) return ParameterTypes::NoType;
         type = reduce_decltype_template_arg(*sub.tree, st, params);
         if (!type) return required ? ParameterTypes::Waits : ParameterTypes::Named;

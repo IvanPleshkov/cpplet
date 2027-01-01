@@ -1314,7 +1314,9 @@ static bool judge_signature_type(const Node& t,
     switch (t.kind) {
         case NodeKind::QualifiedName: {
             // `typename T1<V>::type` where the constraints of `T1` refuse `V`, or an argument is ill-formed.
-            if (!t.children.empty() && t.children[0] && t.children[0]->kind == NodeKind::TemplateId
+            // `typename decltype(P(dv<T>(), 1))::type` where nothing is deduced for `P`.
+            if (!t.children.empty() && t.children[0]
+                && (t.children[0]->kind == NodeKind::TemplateId || t.children[0]->kind == NodeKind::DecltypeExpr)
                 && signature_type_prunes(*t.children[0], mapping, pack_mapping, st, scope, param_list)) return true;
             // `typename Hd<T>::type::type2` is of the type `Hd<T>::type`, `typename Al<T>::type2` of what
             // the alias template names.
@@ -1624,6 +1626,7 @@ static bool judge_used_template_default(const Node& template_decl,
                 || (!given && !name.empty() && (!pl || subtree_mentions_name(*pl, name)))) continue;
             const SubstitutionResult sub = substitute(*value, mapping, pack_mapping, st.target_info());
             if (!sub.tree || default_still_dependent(*sub.tree, *template_decl.children[0])) continue;
+            if (!given) semantics::deduce_classes_in(st, *sub.tree, st.scope_for(&template_decl));
             if (!given && expression_argument_type_prunes(*sub.tree, SubstitutionMap{}, SubstitutionPackMap{}, st, scope,
                                                           pl, /*top=*/false)) return true;
             const SubstitutionResult type = substitute(*tp->children[0], mapping, pack_mapping, st.target_info());
@@ -1672,6 +1675,7 @@ static bool judge_used_template_default(const Node& template_decl,
             || default_still_dependent(*sd.tree, *template_decl.children[0])) {
             continue;
         }
+        if (used == dflt) semantics::deduce_classes_in(st, *sd.tree, st.scope_for(&template_decl));   // `sizeof(Box(T(1)))`
         if (used == dflt && dflt->kind == NodeKind::DecltypeExpr
             && calls_against_typename(*dflt, mapping, pack_mapping, st, scope)) return true;
         ++g_type_trait_default_probe;

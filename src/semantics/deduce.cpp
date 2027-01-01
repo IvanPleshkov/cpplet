@@ -3,6 +3,7 @@
 // The other files of the subject: docs/maps/resolve.md.
 
 #include "semantics/deduce_internal.h"
+#include "semantics/apply_ctad.h"
 
 namespace deduce_internal {
 namespace {
@@ -810,6 +811,8 @@ NodePtr substitute_template_param_default(const Node& default_node,
     }
     if (def_scope) {
         bind_zero_arg_calls_at_definition(*sr.tree, def_scope, st);
+        // `class = decltype(Box(dv<T>()))`: a class that the arguments say (#3556).
+        semantics::deduce_classes_in(st, *sr.tree, def_scope);
     }
     // Operators whose complete candidate set is still unknown retain
     // the conservative refusal. Calls use ordinary lookup plus ADL in
@@ -819,7 +822,10 @@ NodePtr substitute_template_param_default(const Node& default_node,
                                         st.instance_registry())) {
         SubstitutionResult fresh =
             substitute(default_node, mapping, pack_mapping, st.target_info());
-        if (fresh.ok && fresh.tree) return std::move(fresh.tree);
+        if (fresh.ok && fresh.tree) {
+            semantics::deduce_classes_in(st, *fresh.tree, def_scope);
+            return std::move(fresh.tree);
+        }
     }
     // ... and the classes its `decltype` operands need complete are
     // requested (`decltype(E<T>::fun(dv<T>()))` names `E<float>`, which
