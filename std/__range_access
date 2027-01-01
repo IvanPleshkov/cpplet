@@ -60,9 +60,11 @@ template<class T> concept __member_rbegin = requires(T&& t) { static_cast<T&&>(t
 template<class T> concept __adl_rbegin = requires(T&& t) { rbegin(static_cast<T&&>(t)); };
 template<class T> concept __member_rend = requires(T&& t) { static_cast<T&&>(t).rend(); };
 template<class T> concept __adl_rend = requires(T&& t) { rend(static_cast<T&&>(t)); };
-template<class T> concept __member_size = requires(T&& t) { static_cast<T&&>(t).size(); };
-template<class T> concept __adl_size = requires(T&& t) { size(static_cast<T&&>(t)); };
-template<class T> concept __member_empty = requires(T&& t) { static_cast<T&&>(t).empty(); };
+// [range.prim.size]: only a number counts, and no `size` at all where `disable_sized_range` says so.
+template<class N> concept __number = is_integral_v<decay_t<N>> && !is_same_v<decay_t<N>, bool>;
+template<class T> concept __member_size = !disable_sized_range<remove_cvref_t<T>> && requires(T& t) { { t.size() } -> __number; };
+template<class T> concept __adl_size = !disable_sized_range<remove_cvref_t<T>> && requires(T& t) { { size(t) } -> __number; };
+template<class T> concept __member_empty = requires(T& t) { bool(t.empty()); };
 }
 
 // The iterators of `cbegin` and `cend`, in "__subrange".
@@ -167,6 +169,12 @@ struct __crend_fn {
     { return t.crend(); }
 };
 // https://en.cppreference.com/w/cpp/ranges/size
+// [range.prim.size]: the member, the function that ADL finds, or the distance between the ends of a forward range.
+template<class I, class S> struct __is_counted;      // both defined in <iterator>, behind the concepts:
+template<class I> struct __is_forward;               // `sized_sentinel_for<S, I> && forward_iterator<I>`
+template<class T> concept __ends_are_counted = !is_array_v<remove_reference_t<T>> && requires {
+    requires __is_counted<decltype(__begin_fn{}(declval<T&>())), decltype(__end_fn{}(declval<T&>()))>::value;
+};
 struct __size_fn {
     template<class T, size_t N>
     constexpr size_t operator()(const T (&)[N]) const noexcept { return N; }
@@ -177,20 +185,29 @@ struct __size_fn {
     }
     template<class T>
         requires (!__cpo_helpers::__member_size<T>) && __cpo_helpers::__adl_size<T>
-    constexpr auto operator()(T&& t) const noexcept(noexcept(size(static_cast<T&&>(t)))) {
+    constexpr auto operator()(T&& t) const noexcept(noexcept(size(t))) {
         return size(t);
+    }
+    template<class T>
+        requires (!__cpo_helpers::__member_size<T>) && (!__cpo_helpers::__adl_size<T>) && __ends_are_counted<T>
+    constexpr auto operator()(T&& t) const noexcept(noexcept(__end_fn{}(t) - __begin_fn{}(t))) {
+        return static_cast<make_unsigned_t<decltype(__end_fn{}(t) - __begin_fn{}(t))>>(__end_fn{}(t) - __begin_fn{}(t));
     }
 };
 // https://en.cppreference.com/w/cpp/ranges/ssize
-// Spec: signed equivalent of ranges::size(t). cpplet maps size_t to
-// 64-bit unsigned and ptrdiff_t to 64-bit signed; cast through it.
+// The signed type of the size, `ptrdiff_t` at least.
+template<class T> concept __has_size = requires(T& t) { __size_fn{}(t); };
+template<class T> using __size_of = decltype(__size_fn{}(declval<T&>()));
+template<class N> using __signed_size = conditional_t<(sizeof(ptrdiff_t) > sizeof(N)), ptrdiff_t, make_signed_t<N>>;
 struct __ssize_fn {
     template<class T>
-    constexpr ptrdiff_t operator()(T&& t) const {
-        return static_cast<ptrdiff_t>(__size_fn{}(t));
+        requires __has_size<T>
+    constexpr auto operator()(T&& t) const noexcept(noexcept(__size_fn{}(t))) {
+        return static_cast<__signed_size<__size_of<T>>>(__size_fn{}(t));
     }
 };
 // https://en.cppreference.com/w/cpp/ranges/empty
+// [range.prim.empty]: the member, a size of zero, or a forward range that ends where it begins.
 struct __empty_fn {
     template<class T>
         requires __cpo_helpers::__member_empty<T>
@@ -198,9 +215,17 @@ struct __empty_fn {
         return bool(t.empty());
     }
     template<class T>
-        requires (!__cpo_helpers::__member_empty<T>)
-    constexpr bool operator()(T&& t) const {
-        return __begin_fn{}(t) == __end_fn{}(t);
+        requires (!__cpo_helpers::__member_empty<T>) && __has_size<T>
+    constexpr bool operator()(T&& t) const noexcept(noexcept(__size_fn{}(t) == 0)) {
+        return __size_fn{}(t) == 0;
+    }
+    template<class T>
+        requires (!__cpo_helpers::__member_empty<T>) && (!__has_size<T>) && requires(T& t) {
+            bool(__begin_fn{}(t) == __end_fn{}(t));
+            requires __is_forward<decltype(__begin_fn{}(declval<T&>()))>::value;
+        }
+    constexpr bool operator()(T&& t) const noexcept(noexcept(bool(__begin_fn{}(t) == __end_fn{}(t)))) {
+        return bool(__begin_fn{}(t) == __end_fn{}(t));
     }
 };
 // https://en.cppreference.com/w/cpp/ranges/data

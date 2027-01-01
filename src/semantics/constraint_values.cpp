@@ -40,6 +40,7 @@ struct NotedAtom {
     bool of_a_constraint = false;              // and not only of a condition (`AskingForACondition`)
     const Node* function_template = nullptr;   // once it is asked for
     bool has_no_function = false;              // it was asked for, and none could be made
+    bool has_waited = false;                   // one round for the instance of a class
 
     SubstitutionMap single() const {
         SubstitutionMap out;
@@ -492,11 +493,22 @@ bool request_functions_of_noted_atoms(SymbolTable& st) {
             // Most of them had no value because an instance was not made yet, or some of the arguments were not known.
             g_only_asking = true;
             deduce_classes_of(noted, st);
+            bool waits = false;
+            const auto undecided = [&] {
+                const long waited_before = class_requests_waited_for();
+                const bool none = evaluate_constraint(*noted.atom, noted.single(), noted.several(), st, noted.scope).undecided;
+                waits = none && class_requests_waited_for() != waited_before && !std::exchange(noted.has_waited, true);
+                return none;
+            };
             const bool to_compute = can_be_computed(noted, st)
                 && (noted.of_closures || has_value
-                    || (evaluate_constraint(*noted.atom, noted.single(), noted.several(), st, noted.scope).undecided
+                    || (undecided() && !waits
                         && (noted.of_a_constraint || !condition_with_all_templates(*noted.atom, st, noted.scope))));
             g_only_asking = false;
+            if (waits) {   // for an instance that nothing else has asked for: one more round makes it
+                any = true;
+                continue;
+            }
             if (!to_compute) {
                 if (!has_value) noted_atoms().erase(key);
                 continue;

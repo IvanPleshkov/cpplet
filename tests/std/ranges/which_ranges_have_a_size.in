@@ -1,0 +1,68 @@
+// #3527, [range.prim.size], [range.prim.empty], [range.prim.data]: for each range, are `size`, `empty`, `ssize`, `data` and
+// `cbegin` of an lvalue well-formed, `size` and `data` of an rvalue, and `size`, `empty` and `data` of a constant one?
+#include <ranges>
+#include <vector>
+#include <span>
+#include <list>
+#include <forward_list>
+#include <iterator>
+#include <cstdio>
+struct Row { int v[3] = {1, 2, 3}; const int* begin() const { return v; } const int* end() const { return v + 3; } };
+struct End { const int* e; friend bool operator==(const int* a, End b) { return a == b.e; } };
+struct NoDiff { int v[3] = {1, 2, 3}; const int* begin() const { return v; } End end() const { return {v + 3}; } };
+struct SEnd { const int* e; friend bool operator==(const int* a, SEnd b) { return a == b.e; }
+  friend std::ptrdiff_t operator-(const int* a, SEnd b) { return a - b.e; } friend std::ptrdiff_t operator-(SEnd b, const int* a) { return b.e - a; } };
+struct WithDiff { int v[3] = {1, 2, 3}; const int* begin() const { return v; } SEnd end() const { return {v + 3}; } };
+namespace N { struct Free { int v[4] = {1, 2, 3, 4}; }; inline int* begin(Free& f) { return f.v; } inline int* end(Free& f) { return f.v + 4; } 
+  inline const int* begin(const Free& f) { return f.v; } inline const int* end(const Free& f) { return f.v + 4; } }
+struct DelSize { int v[3] = {1, 2, 3}; const int* begin() const { return v; } const int* end() const { return v + 3; } int size() const = delete; };
+struct VoidSize { int v[3] = {1, 2, 3}; const int* begin() const { return v; } const int* end() const { return v + 3; } void size() const {} };
+struct StrSize { int v[3] = {1, 2, 3}; const int* begin() const { return v; } const int* end() const { return v + 3; } const char* size() const { return ""; } };
+struct Off { int v[3] = {1, 2, 3}; const int* begin() const { return v; } const int* end() const { return v + 3; } int size() const { return 99; } };
+template <> inline constexpr bool std::ranges::disable_sized_range<Off> = true;
+struct Off2 { std::list<int> l{1, 2}; auto begin() const { return l.begin(); } auto end() const { return l.end(); } int size() const { return 99; } };
+template <> inline constexpr bool std::ranges::disable_sized_range<Off2> = true;
+struct EmptyOnly { bool empty() const { return true; } };
+struct SizeOnly { int size() const { return 0; } };
+struct NonConst { int v[2] = {5, 6}; int* begin() { return v; } int* end() { return v + 2; } };
+struct ULong { unsigned short size() const { return 7; } int v[7]{}; const int* begin() const { return v; } const int* end() const { return v + 7; } };
+struct DelEmpty { int v[3] = {1, 2, 3}; const int* begin() const { return v; } const int* end() const { return v + 3; } bool empty() const = delete; };
+struct VoidEmpty { int v[3] = {1, 2, 3}; const int* begin() const { return v; } const int* end() const { return v + 3; } void empty() const {} };
+namespace rg = std::ranges;
+template <class T> concept Sz = requires(T& t) { rg::size(t); };
+template <class T> concept Em = requires(T& t) { rg::empty(t); };
+template <class T> concept Ss = requires(T& t) { rg::ssize(t); };
+template <class T> concept Da = requires(T& t) { rg::data(t); };
+template <class T> concept Cb = requires(T& t) { rg::cbegin(t); };
+template <class T> concept RSz = requires(T&& t) { rg::size(static_cast<T&&>(t)); };
+template <class T> concept RDa = requires(T&& t) { rg::data(static_cast<T&&>(t)); };
+template <class T> void row(const char* name) { std::printf("%s %d%d%d%d%d%d%d %d%d%d\n", name, Sz<T>, Em<T>, Ss<T>, Da<T>, Cb<T>, RSz<T>, RDa<T>, Sz<const T>, Em<const T>, Da<const T>); }
+int main() {
+    row<int[3]>("int[3]");
+    row<int[2][3]>("int[2][3]");
+    row<DelEmpty>("DelEmpty");
+    row<DelSize>("DelSize");
+    row<EmptyOnly>("EmptyOnly");
+    row<std::forward_list<int>>("std::forward_list<int>");
+    row<N::Free>("N::Free");
+    row<std::ranges::iota_view<int>>("std::ranges::iota_view<int>");
+    row<int>("int");
+    row<std::list<int>>("std::list<int>");
+    row<NoDiff>("NoDiff");
+    row<NonConst>("NonConst");
+    row<Off>("Off");
+    row<Off2>("Off2");
+    row<Row>("Row");
+    row<SizeOnly>("SizeOnly");
+    row<std::span<int>>("std::span<int>");
+    row<StrSize>("StrSize");
+    row<std::ranges::subrange<int*>>("std::ranges::subrange<int*>");
+    row<std::ranges::iota_view<int,int>>("std::ranges::iota_view<int,int>");
+    row<ULong>("ULong");
+    row<std::vector<bool>>("std::vector<bool>");
+    row<std::vector<int>>("std::vector<int>");
+    row<VoidEmpty>("VoidEmpty");
+    row<VoidSize>("VoidSize");
+    row<WithDiff>("WithDiff");
+    return 42;
+}

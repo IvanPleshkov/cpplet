@@ -1,0 +1,45 @@
+// #3527: a range that has only `begin` and `end` has a size, the distance between them ([range.prim.size]/3.4).
+#include <ranges>
+#include <span>
+#include <vector>
+#include <string>
+#include <string_view>
+#include <list>
+#include <utility>
+namespace rg = std::ranges;
+struct Row { int v[3] = {1, 2, 3}; constexpr const int* begin() const { return v; } constexpr const int* end() const { return v + 3; } };
+struct Mut { int v[3] = {1, 2, 3}; int* begin() { return v; } int* end() { return v + 3; } };
+struct LL { int n; int operator*() const { return n; } using difference_type = long long; using value_type = int; LL& operator++() { ++n; return *this; } LL operator++(int) { LL o = *this; ++n; return o; }
+  bool operator==(const LL&) const = default; friend long long operator-(LL a, LL b) { return a.n - b.n; } };
+struct Wide { LL begin() const { return {1}; } LL end() const { return {5}; } };
+struct Small { short size() const { return -1; } };
+struct Flag { bool size() const { return true; } Row r; auto begin() const { return r.begin(); } auto end() const { return r.end(); } };
+enum Count { three = 3 }; struct EnumSize { Count size() const { return three; } Row r; auto begin() const { return r.begin(); } auto end() const { return r.end(); } };
+struct RefSize { mutable int n = 2; int& size() const { return n; } };
+struct OnlyEmpty { int empty() const { return 1; } };
+struct PtrEmpty { const char* empty() const { return nullptr; } };
+struct ExplicitEmpty { struct B { explicit operator bool() const { return true; } }; B empty() const { return {}; } };
+int f(std::span<const int> s) { int n = 0; for (int x : s) n += x; return n; }
+int main() {
+    Row r; Mut m;
+    static_assert(rg::sized_range<Row> && rg::sized_range<Mut> && !rg::sized_range<const Mut> && rg::sized_range<Wide>);
+    static_assert(std::is_same_v<decltype(rg::size(Wide{})), unsigned long long> && std::is_same_v<decltype(rg::ssize(Wide{})), long long>);
+    static_assert(std::is_same_v<decltype(rg::size(Small{})), short> && std::is_same_v<decltype(rg::ssize(Small{})), std::ptrdiff_t>);
+    static_assert(std::is_same_v<decltype(rg::size(RefSize{})), int>);
+    std::string_view one("a"); static_assert(noexcept(rg::size(one)) && !noexcept(rg::size(r)));
+    static_assert(rg::size(Row{}) == 3 && !rg::empty(Row{}));
+    static_assert(std::is_same_v<rg::range_size_t<Row>, std::size_t>);
+    if (rg::size(Flag{}) != 3 || rg::size(EnumSize{}) != 3) return 50;
+    if (!rg::empty(OnlyEmpty{}) || rg::empty(PtrEmpty{}) || !rg::empty(ExplicitEmpty{})) return 51;
+    if (f(r) != 6 || f(std::as_const(r)) != 6 || f(m) != 6) return 52;
+    std::span<int> s(m); s[0] = 10; if (m.v[0] != 10 || s.size() != 3) return 53;
+    auto t = r | std::views::take(2); if (rg::size(t) != 2 || t.size() != 2) return 54;
+    auto x = r | std::views::transform([](int i) { return i * 2; }); if (x.size() != 3 || x.back() != 6) return 55;
+    auto d = r | std::views::drop(1); if (d.size() != 2) return 56;
+    auto v = r | std::views::reverse; if (v.size() != 3 || *v.begin() != 3) return 57;
+    if (rg::distance(r) != 3 || rg::ssize(r) != 3) return 58;
+    std::vector<int> e; if (!rg::empty(e) || rg::size(e) != 0) return 59;
+    std::string_view sv = "abc"; if (rg::size(sv) != 3 || rg::empty(sv)) return 60;
+    int a[4]; if (rg::size(a) != 4 || rg::empty(a) || rg::ssize(a) != 4) return 61;
+    return 42;
+}

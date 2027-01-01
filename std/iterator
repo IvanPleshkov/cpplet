@@ -354,6 +354,8 @@ concept contiguous_iterator = random_access_iterator<I>
     && same_as<iter_value_t<I>, remove_cvref_t<iter_reference_t<I>>>
     && requires(const I& i) { { std::to_address(i) } -> same_as<add_pointer_t<iter_reference_t<I>>>; };
 template<class I> struct ranges::__is_contiguous : bool_constant<contiguous_iterator<I>> {};
+template<class I> struct ranges::__is_forward : bool_constant<forward_iterator<I>> {};
+template<class I, class S> struct ranges::__is_counted : bool_constant<sized_sentinel_for<S, I> && forward_iterator<I>> {};
 
 // https://en.cppreference.com/w/cpp/iterator/indirect_callable
 template<class F, class I>
