@@ -1542,6 +1542,15 @@ void name_class_in_front_of(Node& id, SymbolTable& st) {
     id.children[0] = std::move(path);
 }
 
+// Does the type `n` name a class template of an instance, `List<>::front<int>` or `const ring<int>::iter<false>&`: an id
+// of its own, not a member to be read?
+bool holds_template_of_instance(const Node& n, SymbolTable& st) {
+    if (n.kind == NodeKind::DecltypeExpr) return false;
+    const Node* const path = n.kind == NodeKind::TemplateId && !n.children.empty() ? n.children[0].get() : nullptr;
+    return (path && path->kind == NodeKind::QualifiedName && names_type_of_instance(*path, st))
+        || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && holds_template_of_instance(*c, st); });
+}
+
 NodePtr try_reduce_alias_template_id_impl(const Node& tid,
                                           SymbolTable& st,
                                           int depth,
@@ -1671,9 +1680,7 @@ NodePtr try_reduce_alias_template_id_impl(const Node& tid,
     // #2171 (N1) — a class template-id the reduction produced is keyed
     // by the VALUES its non-type arguments evaluate to (the pick's).
     if (depth == 0) semantics::evaluate_nttp_args_for_key_in(*sub.tree, st);
-    // `List<>::front<int>`, a class template of an instance: an id of its own, not a member to be read.
-    const Node* const path = sub.tree->kind == NodeKind::TemplateId && !sub.tree->children.empty() ? sub.tree->children[0].get() : nullptr;
-    const bool of_instance = !allow_partial && path && path->kind == NodeKind::QualifiedName && names_type_of_instance(*path, st);
+    const bool of_instance = !allow_partial && holds_template_of_instance(*sub.tree, st);
     SymbolTable* const reducible = expanded || of_instance ? &st : nullptr;
     if (!allow_partial && !tree_is_fully_reduced(*sub.tree, reducible)) {
         // `D<plus(D<1>::l, 3)>`: a call that the folder evaluates wants no evaluation, and is no value either.
@@ -2019,7 +2026,7 @@ namespace {
 // else (a TemplateId, a builtin, a pointer to a namespace-scope
 // class — `allocator<T>::value_type -> T`, the shape this issue is
 // about) is adopted.
-bool reduced_leaf_is_unspellable(const Node& n) {
+bool reduced_leaf_is_unspellable(const Node& n, SymbolTable& st) {
     const Node* t = &n;
     for (int peel = 0; t && peel < 8; ++peel) {
         if (t->kind == NodeKind::ReferenceType
@@ -2035,18 +2042,23 @@ bool reduced_leaf_is_unspellable(const Node& n) {
         && t->kind != NodeKind::QualifiedName) {
         return false;
     }
+    // `List<int>::iterator`, a class of the instance, is spelled in full too.
+    if (t->kind == NodeKind::QualifiedName && names_type_of_instance(*t, st)) return false;
     const Declaration* d = t->resolved_decl;
     if (t->kind == NodeKind::QualifiedName && !d && !t->children.empty()
         && t->children.back()) {
         d = t->children.back()->resolved_decl;
     }
-    if (!d) return true;
     // `N::D::It` that names its class `D` is spelled in full.
     if (t->kind == NodeKind::QualifiedName && t->children.size() > 1) {
         const Node* const around = t->children[t->children.size() - 2].get();
         if (around && around->kind == NodeKind::NameRef && around->resolved_decl
             && names_plain_class(*around->resolved_decl)) return false;
+        std::size_t at = 0;
+        const Declaration* const outermost = declaration_past_namespaces(*t, st, at);
+        if (outermost && at + 1 < t->children.size() && names_plain_class(*outermost)) return false;
     }
+    if (!d) return true;
     return d->owning_scope
         && d->owning_scope->kind == ScopeKind::Class;
 }
@@ -2136,7 +2148,7 @@ void reduce_inferred_alias_ids_walk(NodePtr& slot, SymbolTable& st, int depth) {
     // which may drop a qualification this slot still needs.
     if (slot->kind == NodeKind::QualifiedName) {
         if (NodePtr reduced = reduce_member_alias_for_key(*slot, st)) {
-            if (reduced_leaf_is_unspellable(*reduced)
+            if (reduced_leaf_is_unspellable(*reduced, st)
                 && !read_alias_leaf(reduced, st, depth)) return;
             slot = std::move(reduced);
         }
@@ -2176,7 +2188,7 @@ bool read_alias_leaf(NodePtr& type, SymbolTable& st, int depth) {
     NodePtr named = deep_copy(*ast_helpers::alias_target_of(*alias->ast_node));
     if (!args_are_concrete(*named)) return false;
     reduce_inferred_alias_ids_walk(named, st, depth + 1);
-    if (reduced_leaf_is_unspellable(*named)
+    if (reduced_leaf_is_unspellable(*named, st)
         && (depth > 8 || !read_alias_leaf(named, st, depth + 1))) return false;
     *leaf = std::move(named);
     if (NodePtr collapsed = collapsed_reference_argument(*type, st)) type = std::move(collapsed);

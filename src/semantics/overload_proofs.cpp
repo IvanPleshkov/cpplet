@@ -1066,8 +1066,11 @@ ConstructorChoice choose_constructor(const Node& target, const Declaration& cls,
     std::vector<std::unique_ptr<Declaration>> implicit;
     const auto add_implicit = [&](bool move, unsigned cv, bool deleted) {
         const auto node = [](NodeKind kind) { auto n = std::make_unique<Node>(); n->kind = kind; return n; };
-        // (Not a bound name for `s::C<int>`: the ranker compares it with the id by the spelling.)
-        NodePtr type = deep_copy(strip_cv_ref(target));
+        // (Not a bound name for `s::C<int>`: the ranker compares it with the id by the spelling. So an object of the
+        // class itself is taken as it spells the class: `C<int>` and `C<int, int>` may be one.)
+        const Node* const given = from == &cls ? &strip_cv_ref(*types[0]) : nullptr;
+        NodePtr type = deep_copy(given && given->kind == NodeKind::TemplateId && !template_id_names_alias_template(*given)
+                                 ? *given : strip_cv_ref(target));
         if (class_of(*type, body) != &cls) {
             type = node(NodeKind::NameRef);
             type->text = cls.name;

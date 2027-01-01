@@ -1,0 +1,49 @@
+// `S::pointer` is `owner<SS<int>::it>` and, the default argument written out, `owner<SS<int>::it, int>`: one class, which
+// is copied and moved by its implicit constructors. Each class is used once, so that nothing else names it in full.
+template <bool B> struct boolean { static constexpr bool value = B; };
+template <class T> struct copies : boolean<__is_constructible(T, const T&)> {};
+template <class T> struct moves : boolean<__is_nothrow_constructible(T, T&&)> {};
+template <class T> struct copies_plainly : boolean<__is_trivially_constructible(T, const T&)> {};
+
+template <class T, class D = int> struct owner { T* p; };
+template <class T, class D = int> struct fixed { T* p; fixed() = default; fixed(const fixed&) = delete; };
+template <class T, class D = int> struct from_all { T* p; from_all() = default; template <class U> from_all(const U&) {} };
+
+template <class K> struct SS {
+    struct it { K v; };
+    using pointer = owner<it>;
+};
+template <class K> struct TT {
+    struct it { K v; };
+    using pointer = owner<it>;
+};
+template <class K> struct UU {
+    struct it { K v; };
+    using pointer = owner<it>;
+};
+template <class K> struct VV {
+    struct it { K v; };
+    using pointer = fixed<it>;
+};
+template <class K> struct WW {
+    struct it { K v; };
+    using pointer = from_all<it>;
+};
+using S = SS<int>;
+typedef TT<int> T;
+using U = UU<char>;
+using V = VV<int>;
+using W = WW<int>;
+
+template <class X> int kind(X) requires copies<X>::value { return 1; }
+template <class X> int kind(X) { return 2; }
+
+int main() {
+    if (!copies<S::pointer>::value) return 50;
+    if (!moves<T::pointer>::value) return 51;
+    if (!copies_plainly<U::pointer>::value) return 52;
+    if (copies<V::pointer>::value) return 53;
+    if (!copies<W::pointer>::value) return 54;
+    if (kind(SS<long>::pointer{}) != 1) return 55;
+    return 42;
+}

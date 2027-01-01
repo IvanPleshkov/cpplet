@@ -1,0 +1,52 @@
+// A class template that is a member of an instance, `ring<int>::iter<false>`, is a type of its own, and the
+// member alias `iterator` of `ring<int>` stands for it.
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <class T> T&& dv();
+
+template <class T> struct ring {
+    template <bool C> struct iter { int i = 0; int f() const { return C ? 1 : 2; } };
+    template <class U> struct cell { int i = 0; };
+    template <class U> struct part { int i = 0; };
+    template <class U> struct part<U*> { using type = U; };
+    using iterator = iter<false>;
+    using letter = cell<char>;
+    using half = part<T*>;
+};
+template <class T> struct ring<T*> { template <bool C> struct iter { using type = T; }; using iterator = iter<true>; };
+namespace ns { template <class T> struct ring { template <bool C> struct iter {}; using iterator = iter<true>; }; struct plain { template <bool C> struct iter {}; using iterator = iter<true>; }; }
+template <class T> struct wrap { T t; };
+
+template <class A, class B> struct both { using type = decltype(false ? dv<A>() : dv<B>()); };
+template <class A, class B> using both_t = typename both<A, B>::type;
+template <class A, class B, class = void> struct common {};
+template <class A, class B> struct common<A, B, decltype((void)(false ? dv<A>() : dv<B>()))> { using type = decltype(false ? dv<A>() : dv<B>()); };
+template <class A, class B> using common_t = typename common<A, B>::type;
+template <class A> struct bare { using type = A; };
+template <class A> struct bare<A&> { using type = A; };
+template <class A> struct bare<const A&> { using type = A; };
+template <class A> using bare_t = typename bare<A>::type;
+
+template <class A, class B> concept Same = same<A, B>;
+template <class A, class B> concept Common = Same<common_t<const A&, const B&>, const A&>;
+template <class T> constexpr int kind() { return 1; }
+template <class T> requires Common<T, T> constexpr int kind() { return 2; }
+
+using I = ring<int>::iterator;
+using F = ring<int>::iter<false>;
+
+int main() {
+    if (!same<both_t<const I&, const I&>, const I&> || !same<both_t<I&, I&>, I&> || !same<both_t<F&, I&>, F&>) return 50;
+    if (!same<both_t<const ring<int>::letter&, const ring<int>::letter&>, const ring<int>::cell<char>&>) return 51;
+    if (!same<both_t<const ring<int>::half&, const ring<int>::half&>, const ring<int>::part<int*>&>) return 52;
+    if (!same<both_t<ring<char*>::iterator&, ring<char*>::iterator&>, ring<char*>::iter<true>&>) return 53;
+    if (!same<both_t<ns::ring<int>::iterator&, ns::ring<int>::iterator&>, ns::ring<int>::iter<true>&>) return 54;
+    if (!same<both_t<ns::plain::iterator&, ns::plain::iterator&>, ns::plain::iter<true>&>) return 55;
+    if (!same<both_t<wrap<I>&, wrap<I>&>, wrap<F>&> || same<both_t<I&, I&>, ring<int>::iter<true>&>) return 56;
+    if (!Common<I, I> || !Common<ring<int>::iterator, ring<int>::iterator> || !Common<ring<int>::iter<true>, ring<int>::iter<true>>) return 57;
+    if (kind<ring<int>::iterator>() != 2 || kind<ring<int*>::iterator>() != 2 || kind<ns::ring<int>::iterator>() != 2) return 58;
+    bare_t<both_t<const I&, const I&>> i{7};
+    auto j = i;
+    if (!same<decltype(j), F> || j.i != 7 || j.f() != 2) return 59;
+    return 42;
+}

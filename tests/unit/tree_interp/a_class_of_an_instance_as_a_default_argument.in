@@ -1,0 +1,55 @@
+// A default argument that names the type of a trait, `class Tr = typename its<I>::type`, is the class of an
+// instance, `List<int>::iterator`, as it is any other type: the specialization for it is found.
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+
+template <class T> struct List { struct iterator { using value_type = T; T v; }; enum kind { one, two }; struct in { struct deep {}; }; template <class U> struct of {}; };
+template <> struct List<char> { struct iterator { using value_type = long; }; };
+template <class T> struct List<T*> { struct iterator { using value_type = T; }; };
+namespace ns { template <class T> struct List { class iterator {}; }; struct Plain { class iterator {}; }; }
+template <class T> struct Outer { using iterator = typename List<T>::iterator; };
+
+template <class I> struct its { using type = I; };
+template <class I> struct ptr { using type = const I*; };
+template <class I, class Tr = typename its<I>::type> struct ic { using type = int; };
+template <class I> struct ic<I, I> { using type = char; };
+template <class I, class Tr = typename ptr<I>::type> struct pc { using type = int; };
+template <class I> struct pc<I, const I*> { using type = char; };
+template <class I> using ict = typename ic<I>::type;
+template <class I> using pct = typename pc<I>::type;
+
+template <class I> concept Own = same<ict<I>, char>;
+template <class I> concept Points = same<pct<I>, char>;
+template <class I> constexpr int which(I) { return 1; }
+template <Own I> constexpr int which(I) { return 2; }
+
+// As `iterator_traits` and `ITER_CONCEPT`.
+template <class T> concept HasCategory = requires { typename T::category; };
+template <class I> struct traits { using primary = traits; };
+template <class I> struct from { using type = traits<I>; };
+template <class I> requires same<typename traits<I>::primary, traits<I>> struct from<I> { using type = I; };
+template <class I, class Tr = typename from<I>::type> struct chosen {};
+template <class I> requires (!HasCategory<I>) struct chosen<I, I> { using type = short; };
+template <class I> requires HasCategory<I> struct chosen<I, I> { using type = typename I::category; };
+template <class I> using chosen_t = typename chosen<I>::type;
+template <class T> struct Tagged { struct iterator { using category = T; }; };
+
+template <class T> struct Uses {
+    static constexpr bool own = same<ict<typename List<T>::iterator>, char>;
+    static constexpr int n() { if constexpr (Own<typename List<T>::iterator>) return 1; else return 2; }
+};
+
+int main() {
+    if (!same<ict<List<int>::iterator>, char> || !same<ict<List<int>::iterator>, ict<List<long>::iterator>>) return 50;
+    if (!Own<List<int>::iterator> || !Own<typename List<char>::iterator> || !Own<List<int*>::iterator>) return 51;
+    if (!Own<List<int>::kind> || !Own<List<int>::in> || !Own<List<int>::in::deep>) return 52;
+    if (!Own<List<int>::of<char>> || !Own<ns::List<int>::iterator> || !Own<ns::Plain::iterator>) return 53;
+    if (!Own<Outer<int>::iterator> || !Own<const List<int>::iterator> || !Own<List<int>::iterator*>) return 54;
+    if (!Points<List<int>::iterator> || !Points<ns::List<int>::iterator> || !Points<int>) return 55;
+    if (which(List<int>::iterator{}) != 2 || which(ns::List<int>::iterator{}) != 2) return 56;
+    if (!same<chosen_t<List<int>::iterator>, short> || !same<chosen_t<Tagged<long>::iterator>, long>) return 57;
+    if (!Uses<int>::own || Uses<int>::n() != 1 || !Uses<char>::own || Uses<char*>::n() != 1) return 58;
+    chosen_t<Tagged<int>::iterator> i = 3; auto j = i;
+    if (!same<decltype(j), int> || j != 3) return 59;
+    return 42;
+}
