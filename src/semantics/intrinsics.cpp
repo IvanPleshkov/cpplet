@@ -7600,8 +7600,8 @@ static NodePtr fold_intrinsic_call(const Node& call, SymbolTable& st, std::strin
             if (ref_peeled && !ref_temp_ok) {
                 return class_lvalue_ref_bind(from, to_written);
             }
-            // #1939 — [conv.bool]: a pointer converts to `bool`.
-            if (from->kind == NodeKind::PointerType
+            // #1939 — [conv.bool]: a pointer, also one to a member, converts to `bool`.
+            if ((from->kind == NodeKind::PointerType || from->kind == NodeKind::MemberPointerType)
                 && to->kind == NodeKind::BuiltinType
                 && to->keyword_id == KeywordId::Bool) {
                 return make_bool_lit(true, call);

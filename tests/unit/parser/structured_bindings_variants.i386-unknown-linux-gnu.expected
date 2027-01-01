@@ -4028,13 +4028,13 @@
             (NameRef common_type)
             (TemplateArgList
               (NameRef T)))
-          (ClassBody struct
-            (UsingAliasDecl
-              (NameRef type)
-              (TemplateId
-                (NameRef decay_t)
-                (TemplateArgList
-                  (NameRef T)))))))
+          (BaseSpec
+            (TemplateId
+              (NameRef common_type)
+              (TemplateArgList
+                (NameRef T)
+                (NameRef T))))
+          (ClassBody struct)))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class pack))
@@ -4237,6 +4237,22 @@
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
+            (NameRef T)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef __common_type_pair)
+            (TemplateArgList
+              (NameRef T)
+              (NameRef T)
+              (NameRef T)
+              (NameRef T)))
+          (ClassBody struct
+            (UsingAliasDecl
+              (NameRef type)
+              (NameRef T)))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
             (NameRef T))
           (TemplateTypeParam class
             (NameRef U)))
@@ -4253,23 +4269,6 @@
                 (NameRef T)
                 (NameRef U))))
           (ClassBody struct)))
-      (TemplateDecl
-        (TemplateParamList
-          (TemplateTypeParam class
-            (NameRef T)))
-        (ClassDecl struct
-          (TemplateId
-            (NameRef common_type)
-            (TemplateArgList
-              (NameRef T)
-              (NameRef T)))
-          (ClassBody struct
-            (UsingAliasDecl
-              (NameRef type)
-              (TemplateId
-                (NameRef decay_t)
-                (TemplateArgList
-                  (NameRef T)))))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class pack

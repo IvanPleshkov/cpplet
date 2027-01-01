@@ -1,0 +1,19 @@
+// [conv.bool]/1: a pointer to a member is a `bool`, as a pointer is; to nothing else that is arithmetic.
+#include <concepts>
+#include <type_traits>
+struct S { int a; int f(); int g() const noexcept; };
+using Data = int S::*;
+using Function = int (S::*)();
+using Constant = int (S::*)() const noexcept;
+template <class T> concept tested = requires(T t) { t ? 1 : 2; !t; t && true; };
+
+int main() {
+    if (!std::is_convertible_v<Data, bool> || !std::is_convertible_v<Function, bool> || !std::is_convertible_v<Constant, bool>) return 50;
+    if (!std::is_convertible_v<const Data&, bool> || !std::is_convertible_v<Function&&, const bool>) return 51;
+    if (std::is_convertible_v<Data, int> || std::is_convertible_v<Function, char> || std::is_convertible_v<Data, void*>) return 52;
+    if (std::is_convertible_v<Data, bool&> || !std::is_convertible_v<Data, const bool&> || !std::is_convertible_v<Data, bool&&>) return 53;
+    if (!std::is_constructible_v<bool, Data> || !std::convertible_to<Function, bool>) return 54;
+    if (!tested<Data> || !tested<Function>) return 55;
+    Data d = &S::a;
+    return d ? 42 : 56;
+}

@@ -1,0 +1,29 @@
+// `common_type<tuple<A>, tuple<A>>` is the one of the elements ([tuple.common.ref]), and was ambiguous with the
+// `common_type<T, T>` that only the standard library itself may have: `std::common_with` was false for a tuple.
+#include <chrono>
+#include <concepts>
+#include <string>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+using A = std::tuple<int, char>;
+using B = std::tuple<long, char>;
+using P = std::pair<int, int>;
+struct S {};
+struct Of {};
+template <> struct std::common_type<Of, Of> { using type = long; };
+template <class T, class U> concept has = requires { typename std::common_type_t<T, U>; };
+
+int main() {
+    if (!has<A, A> || !std::is_same_v<std::common_type_t<A, A>, A> || !std::is_same_v<std::common_type_t<A>, A>) return 50;
+    if (!std::is_same_v<std::common_type_t<A, B>, B> || !std::is_same_v<std::common_type_t<const A&, A>, A>) return 51;
+    if (!std::common_with<A, A> || !std::common_reference_with<A&, const A&>) return 52;
+    if (!std::is_same_v<std::common_type_t<P, P>, P> || !std::common_with<P, P>) return 53;
+    if (!std::is_same_v<std::common_type_t<S, S>, S> || has<S, int> || !std::is_same_v<std::common_type_t<const S, S>, S>) return 54;
+    if (!std::is_same_v<std::common_type_t<int, int>, int> || !std::is_same_v<std::common_type_t<int[3], int*>, int*>) return 55;
+    if (!std::is_same_v<std::common_type_t<Of, Of>, long> || !std::is_same_v<std::common_type_t<Of>, long>) return 56;
+    if (!std::is_same_v<std::common_type_t<std::string, std::string, const char*>, std::string>) return 57;
+    if (!std::is_same_v<std::common_type_t<std::chrono::seconds, std::chrono::seconds>, std::chrono::seconds>) return 58;
+    if (has<A, int> || has<P, int>) return 59;
+    return 42;
+}

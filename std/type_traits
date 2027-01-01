@@ -466,7 +466,7 @@ template<bool B, class T, class F> using conditional_t = typename conditional<B,
 // the decayed type of a conditional of two values, or of two const objects. No member
 // `type` where there is none. Three and more types: below, after void_t.
 template<class...> struct common_type {};
-template<class T> struct common_type<T> { using type = decay_t<T>; };
+template<class T> struct common_type<T> : common_type<T, T> {};
 template<class...> struct __common_type_void { using type = void; };
 template<class T, class U, class = void> struct __common_type_const {};
 template<class T, class U>
@@ -481,8 +481,10 @@ struct __common_type_decayed<T, U, typename __common_type_void<decltype(false ? 
 template<class T, class U, class DT = decay_t<T>, class DU = decay_t<U>>
 struct __common_type_pair : common_type<DT, DU> {};
 template<class T, class U> struct __common_type_pair<T, U, T, U> : __common_type_decayed<T, U> {};
+// One decayed type is its own common type. Not a specialization `common_type<T, T>`: nothing would order it with the one
+// for two tuples, `common_type<tuple<T...>, tuple<U...>>`.
+template<class T> struct __common_type_pair<T, T, T, T> { using type = T; };
 template<class T, class U> struct common_type<T, U> : __common_type_pair<T, U> {};
-template<class T> struct common_type<T, T> { using type = decay_t<T>; };
 template<class... T> using common_type_t = typename common_type<T...>::type;
 
 
