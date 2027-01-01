@@ -283,6 +283,7 @@ void order_attributes(std::vector<NodePtr>& tokens) {
     };
     for (std::size_t k = 1; k < tokens.size(); ++k) {
         const bool is_alignas = is_kw(tokens[k].get(), KeywordId::Alignas);
+        if (!is_alignas && !may_begin_attribute(*tokens[k])) continue;
         std::size_t end = is_alignas ? walk.behind_parentheses(k + 1) : behind_gnu_attribute(tokens, k);
         const bool is_standard = !is_alignas && end == k;
         if (is_standard) end = behind_standard_attribute(tokens, k);
@@ -329,6 +330,7 @@ void order_attributes(std::vector<NodePtr>& tokens) {
 // `[[gnu::aligned(8)]] typedef int A;`: `typedef` is the first word that the rules expect.
 void put_typedef_first(std::vector<NodePtr>& tokens) {
     for (std::size_t k = 0; k < tokens.size(); ++k) {
+        if (!may_begin_attribute(*tokens[k])) continue;
         std::size_t end = behind_gnu_attribute(tokens, k);
         if (end == k) end = behind_standard_attribute(tokens, k);
         if (end == k) continue;

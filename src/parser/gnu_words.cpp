@@ -124,7 +124,12 @@ void drop_words_without_meaning(std::vector<NodePtr>& tokens, Diagnostics* diagn
     };
     std::size_t to = 0;
     for (std::size_t k = 0; k < tokens.size();) {
-        if (const std::size_t end = behind_gnu_attribute(tokens, k); end != k) {
+        if (!may_begin_attribute(*tokens[k])) {
+            if (is_restrict(tokens[k].get(), to > 0 ? tokens[to - 1].get() : nullptr) || is_register(tokens, k)) {
+                ++k;
+                continue;
+            }
+        } else if (const std::size_t end = behind_gnu_attribute(tokens, k); end != k) {
             for_each_gnu_name(tokens, k, end, refuse);
             if (!says_something(tokens, k, end)) {
                 k = end;
@@ -132,9 +137,6 @@ void drop_words_without_meaning(std::vector<NodePtr>& tokens, Diagnostics* diagn
             }
         } else if (const std::size_t closed = behind_standard_attribute(tokens, k); closed != k) {
             for_each_gnu_name(tokens, k, closed, refuse);
-        } else if (is_restrict(tokens[k].get(), to > 0 ? tokens[to - 1].get() : nullptr) || is_register(tokens, k)) {
-            ++k;
-            continue;
         }
         if (to != k) tokens[to] = std::move(tokens[k]);
         ++to;

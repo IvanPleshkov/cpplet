@@ -3486,19 +3486,14 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
     } unevaluated_depth{node.kind};
     // The class of a lambda stands before the class or the function that the lambda is in: its names are bound after the
     // names it sees there.
-    std::vector<std::size_t> order;
-    if (node.kind == NodeKind::Root || node.kind == NodeKind::NamespaceDecl) {
-        const auto is_closure = [&](const NodePtr& c) {
-            const Scope* const members = c && c->kind == NodeKind::ClassDecl ? st.scope_for(c.get()) : nullptr;
-            return members && members->lambda_enclosing;
-        };
-        for (const bool closures : {false, true})
-            for (std::size_t i = 0; i < node.children.size(); ++i)
-                if (is_closure(node.children[i]) == closures) order.push_back(i);
-    }
-    for (std::size_t at = 0; at < node.children.size(); ++at) {
-        const std::size_t i = order.empty() ? at : order[at];
-        if (node.children[i]) {
+    const auto is_closure = [&](const Node& c) {
+        const Scope* const members = c.kind == NodeKind::ClassDecl ? st.scope_for(&c) : nullptr;
+        return members && members->lambda_enclosing;
+    };
+    const bool closures_last = node.kind == NodeKind::Root || node.kind == NodeKind::NamespaceDecl;
+    for (int pass = 0; pass <= (closures_last ? 1 : 0); ++pass)
+    for (std::size_t i = 0; i < node.children.size(); ++i) {
+        if (node.children[i] && (!closures_last || is_closure(*node.children[i]) == (pass == 1))) {
             const bool child_declaration_head = node.kind == NodeKind::ExprStmt
                 || (declaration_head && i == 0
                     && ((node.kind == NodeKind::BinaryOp
