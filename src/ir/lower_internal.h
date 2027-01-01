@@ -5208,6 +5208,8 @@ private:
                                            const Node& rhs_ast);
     AssignVerdict class_assign_op(Class* cls, AssignRhsCategory rhs,
                                   Function** op_out = nullptr);
+    // Has `cls` a move assignment, for which an object of another class is converted to a temporary one? Yes where that is not known.
+    bool may_be_move_assigned(const Class& cls);
     // Wave d08 (#1452) — an explicit call of `cls`'s copy / move
     // assignment by a QUALIFIED name the resolver left unpinned
     // (`B::operator=(o)` in a member of a class derived from `B`,
@@ -5750,7 +5752,10 @@ private:
     // has the functions that return a `T`, the explicit ones too. Empty: not known.
     std::optional<CopyRoute> constructor_against_conversion(const Class* cls, TypePtr source, const Node& e, ConvInit init);
     // The best of these conversion functions. Empty: there is none, or `source` is `cls` or a relative of it.
-    std::optional<ObjectBinding> conversion_function_yielding(const Class* cls, TypePtr source, const Node& e, ConvInit init);
+    // `one_is_best`, where given: then those that give a class derived from `cls` count too, and it tells that one is better
+    // than each other.
+    std::optional<ObjectBinding> conversion_function_yielding(const Class* cls, TypePtr source, const Node& e, ConvInit init,
+                                                              bool* one_is_best = nullptr);
     // The error for `T x = e;` with a constructor and a conversion function that tie.
     void report_tied_conversion(const Class* cls, TypePtr source, const Node& e);
     // Is the type that `t` declares, a type or a variable, known to be no reference?
@@ -7507,6 +7512,24 @@ private:
         return bool_type_decl_;
     }
     const Node* bool_type_decl_ = nullptr;
+
+    // `const X&`, for a question that reads the `const` of a parameter which nobody wrote, that of an implicit `operator=`.
+    const Node* const_reference_decl() {
+        if (!const_reference_decl_) {
+            NodePtr ref = std::make_unique<Node>(), object = std::make_unique<Node>(), name = std::make_unique<Node>();
+            ref->kind = NodeKind::ReferenceType;
+            ref->punct_id = PunctuatorId::Amp;
+            object->kind = NodeKind::QualifiedType;
+            object->keyword_id = KeywordId::Const;
+            name->kind = NodeKind::NameRef;
+            object->children.push_back(std::move(name));
+            ref->children.push_back(std::move(object));
+            const_reference_decl_ = ref.get();
+            module_->synth_ast_nodes.push_back(std::move(ref));
+        }
+        return const_reference_decl_;
+    }
+    const Node* const_reference_decl_ = nullptr;
 
     // H5 r1 — THE answer to "which conversion function converts this
     // `cls` object to scalar `dst`" at every lowering site (#1052): the

@@ -6734,7 +6734,8 @@ static bool ctor_decl_is_explicit(const Function* f, const target::TargetInfo& t
 
 // Contract in lower_internal.h.
 std::optional<ObjectBinding> Lowerer::conversion_function_yielding(
-        const Class* cls, TypePtr source, const Node& e, ConvInit init) {
+        const Class* cls, TypePtr source, const Node& e, ConvInit init, bool* one_is_best) {
+    if (one_is_best) *one_is_best = false;
     if (source && source->kind == TypeKind::Reference) source = source->pointee;
     if (!cls || !cls->ast_back || !source || source->kind != TypeKind::Struct || !source->class_def
         || source->class_def == cls || callable_select::class_is_base_of(cls, source->class_def)
@@ -6744,11 +6745,14 @@ std::optional<ObjectBinding> Lowerer::conversion_function_yielding(
     const bool rvalue = ast_receiver_is_rvalue(e);
     using Ref = Function::RefQualifier;
     std::optional<ObjectBinding> best;
+    bool best_is_exact = true, tied = false;
     const auto consider = [&](const Function* m, bool is_template) {
         if (!m || !m->return_type || (m->is_explicit && !direct)) return;
         const bool reference = m->return_type->kind == TypeKind::Reference;
         const TypePtr to = reference ? m->return_type->pointee : m->return_type;
-        if (!to || to->kind != TypeKind::Struct || to->class_def != cls || (reference && direct)) return;
+        if (!to || to->kind != TypeKind::Struct || (reference && direct)) return;
+        const bool exact = to->class_def == cls;
+        if (!exact && !(one_is_best && callable_select::class_is_base_of(cls, to->class_def))) return;
         if ((const_operand && !m->is_const_method)
             || (m->ref_qualifier == Ref::Rvalue && !rvalue)
             || (m->ref_qualifier == Ref::Lvalue && rvalue && !m->is_const_method)) return;
@@ -6756,14 +6760,21 @@ std::optional<ObjectBinding> Lowerer::conversion_function_yielding(
                               m->ref_qualifier == Ref::None ? ObjectBinding::Ref::None
                                   : m->ref_qualifier == Ref::Rvalue ? ObjectBinding::Ref::Rvalue : ObjectBinding::Ref::Lvalue,
                               is_template};
-        const int order = best ? compare_object_bindings(c, *best, rvalue) : 1;
-        if (order > 0 || (order == 0 && best->is_template && !is_template)) best = c;
+        int order = best ? compare_object_bindings(c, *best, rvalue) : 1;
+        if (order == 0 && exact != best_is_exact) order = exact ? 1 : -1;
+        if (order == 0 && best->is_template && !is_template) order = 1;
+        if (order == 0) tied = true;
+        if (order <= 0) return;
+        best = c;
+        best_is_exact = exact;
+        tied = false;
     };
     for (const Function* m : callable_select::conversion_functions_in_hierarchy(source->class_def))
         if (m && !m->is_template_instance) consider(m, false);
     // A template is asked for where it is used: when no function gives a `cls`.
     if (!best && callable_select::class_declares_conversion_template(source->class_def, 0, /*class_yielding_only=*/true, direct))
         consider(instantiate_class_conversion_template(source->class_def, module_->types.struct_of(const_cast<Class*>(cls)), e), true);
+    if (one_is_best) *one_is_best = best && !tied;
     return best;
 }
 

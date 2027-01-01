@@ -1,0 +1,45 @@
+// The parameter of an implicit copy assignment binds to the object that `operator const Box&()` returns
+// ([class.copy.assign]/2, [dcl.init.ref]/5.1.2): no copy constructor runs, and no temporary object is destroyed.
+int copies = 0, gone = 0;
+struct Box {
+    int n;
+    Box(int k) : n(k) {}
+    Box(const Box& o) : n(o.n + 100) { ++copies; }
+    ~Box() { ++gone; }
+};
+struct Big : Box { Big(int k) : Box(k) {} };
+
+Box box(5);
+Big big(6);
+struct Gives { operator const Box&() const { return box; } };
+struct Lends { operator Box&() { return box; } };
+struct GivesBig { operator const Big&() const { return big; } };
+struct Makes { operator Box() const { return Box(7); } };
+struct MakesBig { operator Big() const { return Big(8); } };
+template <class T> struct Ref { T* p; operator T&() const { return *p; } };
+struct Holder { Box b; };
+
+template <class S> int assigned(S s) {
+    copies = gone = 0;
+    Box r(1);
+    r = s;
+    return r.n;
+}
+
+int main() {
+    if (assigned(Gives()) != 5 || copies || gone != 1) return 50;
+    if (assigned(Lends()) != 5 || copies || gone != 1) return 51;
+    if (assigned(GivesBig()) != 6 || copies || gone != 1) return 52;
+    if (assigned(Makes()) != 7 || copies || gone != 2) return 53;
+    if (assigned(MakesBig()) != 8 || copies || gone != 2) return 54;
+    if (assigned(Ref<Box>{&big}) != 6 || copies) return 55;
+    Holder h{Box(1)};
+    Box a[2] = {Box(1), Box(2)}, c(3);
+    h.b = Gives();
+    a[1] = c = GivesBig();
+    *a = Ref<const Box>{&c};
+    if (h.b.n != 5 || a[1].n != 6 || c.n != 6 || a[0].n != 6 || copies) return 56;
+    Box made = Gives();             // an initialization copies
+    if (made.n != 105 || copies != 1) return 57;
+    return 42;
+}

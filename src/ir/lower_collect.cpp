@@ -6340,6 +6340,16 @@ Lowerer::AssignVerdict Lowerer::class_assign_op(Class* cls,
     return AssignVerdict::Call;
 }
 
+bool Lowerer::may_be_move_assigned(const Class& cls) {
+    if (std::any_of(cls.methods.begin(), cls.methods.end(), [](const Function* m) {
+            return m && m->name == "operator=" && m->params.size() == 2 && m->params[1]
+                && callable_select::param_is_rvalue_ref(*m->params[1]); })) return true;
+    const Scope* const body = cls.ast_back ? st_.scope_for(cls.ast_back) : nullptr;
+    const semantics::AssignmentOperatorFacts facts =
+        semantics::assignment_operator_facts(body ? body->owning_decl : nullptr, st_);
+    return !facts.known || facts.implicit_move_usable;
+}
+
 void Lowerer::own_assign_trivial(IrNode& assign, Class* cls,
                                  AssignRhsCategory rhs) {
     if (assign.kind != IrKind::Assign || !cls) return;

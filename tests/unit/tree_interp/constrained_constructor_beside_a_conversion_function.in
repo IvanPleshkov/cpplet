@@ -1,0 +1,62 @@
+// A class whose constructors have requirements that the source does not meet, as those of `std::optional` and `std::variant`,
+// and a source that converts itself: the conversion function makes the object ([over.match.copy], [dcl.init.general]/16.6).
+#include <optional>
+#include <string>
+#include <variant>
+
+template <class T> constexpr bool Small = sizeof(T) < 5;
+template <class T> struct Opt {
+    T v{};
+    Opt() {}
+    Opt(const Opt& o) requires (Small<T>) = default;
+    Opt(const Opt& o) requires (!Small<T>) : v(o.v) {}
+};
+struct Derived : Opt<int> {};
+
+struct Value { int s; operator Opt<int>() const { Opt<int> o; o.v = s; return o; } };
+struct Reference { int s; operator const Opt<int>&() const { static Opt<int> o; o.v = s; return o; } };
+struct Any { int s; template <class T> operator T() const { T o; o.v = s; return o; } };
+struct OfDerived { int s; operator Derived() const { Derived o; o.v = s; return o; } };
+struct Explicit { int s; explicit operator Opt<int>() const { Opt<int> o; o.v = s; return o; } };
+
+int by_value(Opt<int> o) { return o.v; }
+int by_reference(const Opt<int>& o) { return o.v; }
+template <class S> Opt<int> returned(const S& s) { return s; }
+template <class S> int each(const S& s) {
+    Opt<int> o = s, d(s), b{s}, c = {s};
+    struct Holder { Opt<int> m; } h{s};
+    struct Member { Opt<int> m; explicit Member(const S& s) : m(s) {} } in(s);
+    Opt<int>* p = new Opt<int>(s);
+    const int of_new = p->v;
+    delete p;
+    Opt<int> assigned;
+    assigned = s;
+    int n = 0;
+    for (const int k : {o.v, d.v, b.v, c.v, h.m.v, in.m.v, of_new, assigned.v, by_value(s), by_reference(s), returned(s).v})
+        if (k == s.s) ++n;
+    return n;
+}
+
+struct Settings {
+    int n;
+    operator std::optional<int>() const { return n ? std::optional<int>(n) : std::nullopt; }
+    operator std::variant<int, std::string>() const { return std::string(n, 'x'); }
+};
+std::optional<int> at_namespace_scope = Settings{5};
+
+int main() {
+    if (each(Value{3}) != 11) return 50;
+    if (each(Reference{4}) != 11) return 51;
+    if (each(Any{5}) != 11) return 52;
+    if (each(OfDerived{6}) != 11) return 53;
+    Opt<int> e(Explicit{7}), f = static_cast<Opt<int>>(Explicit{8});
+    if (e.v != 7 || f.v != 8) return 54;
+
+    Settings some{9}, none{0};
+    std::optional<int> a = some, b(some), c = none;
+    if (a != 9 || b != 9 || c.has_value()) return 55;
+    std::variant<int, std::string> v = some;
+    if (v.index() != 1 || std::get<1>(v).size() != 9) return 56;
+    if (at_namespace_scope != 5) return 57;
+    return 42;
+}

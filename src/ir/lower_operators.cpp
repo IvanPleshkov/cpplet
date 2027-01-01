@@ -2160,30 +2160,43 @@ IrNodePtr Lowerer::lower_binary_operands(const Node& n) {
             if (rt && rt->kind == TypeKind::Struct && rt->class_def
                 && rt->class_def != assign_cls) {
                 TypePtr cls_t = module_->types.struct_of(assign_cls);
-                // A converting constructor of X first ([over.match.copy]
-                // /1.1); the funnel's conversion-function offer (#1500)
-                // is limited to the ctor-TEMPLATE tie, so the plain
-                // conversion function of the source ([over.match.copy]
-                // /1.2) is asked next, through the one emitter of it,
-                // `apply_user_conversion` (exact destination class
-                // only, [over.match.conv]/1's explicit filter).
-                converted = maybe_convert_arg_via_ctor(
-                    rhs, cls_t, n, /*bind_reference=*/false,
-                    /*allow_class_arg=*/true, ConvInit::Copy,
-                    n.children[1].get());
-                if (!converted) {
-                    IrNodePtr conv = apply_user_conversion(
-                        std::move(rhs), cls_t, *n.children[1],
-                        ConvInit::Copy);
-                    converted = conv && conv->kind == IrKind::Call
-                                && conv->callee && conv->type
-                                && conv->type->kind == TypeKind::Struct
-                                && conv->type->class_def == assign_cls;
-                    rhs = std::move(conv);
+                // The parameter of a copy assignment is a reference ([class.copy.assign]/2): it names the object that
+                // `operator const X&()` returns, or the X in one of a derived class, before a constructor makes another
+                // ([dcl.init.ref]/5.1.2). With a move assignment beside it a constructor competes.
+                // (A function for a base of its own class is never used, [class.conv.fct]/4.)
+                Class* const source = rt->class_def;
+                const bool derived = callable_select::class_is_base_of(assign_cls, source);
+                const TypePtr made =
+                    derived ? cls_t : class_reference_conversion_target(source, assign_cls, /*allow_explicit=*/false);
+                Function* const fn = derived ? nullptr : conversion_to_reference(
+                    source, module_->types.reference_to(made, RefKind::LValue), const_reference_decl(),
+                    *n.children[1], ConvInit::Copy, rhs.get());
+                const auto name_the_object = [&] {
+                    rhs = call_conversion_to_reference(std::move(rhs), fn, source, *n.children[1]);
+                    converted = true;
+                    const bool is_const = (callable_select::declared_cv_levels(fn->ret_type_ast).front() & 1u) != 0;
+                    assign_rhs = fn->return_type->ref_is_rvalue && !is_const ? AssignRhsCategory::Rvalue
+                                                                             : AssignRhsCategory::Lvalue;
+                };
+                if (fn && !fn->return_type->ref_is_rvalue && !may_be_move_assigned(*assign_cls)) {
+                    name_the_object();
+                } else if ((converted = maybe_convert_arg_via_ctor(
+                                rhs, cls_t, n, /*bind_reference=*/false,
+                                /*allow_class_arg=*/true, ConvInit::Copy,
+                                n.children[1].get()))) {
+                    assign_rhs = AssignRhsCategory::Rvalue;
+                } else if (fn) {
+                    name_the_object();
+                } else {
+                    rhs = apply_user_conversion(std::move(rhs), made, *n.children[1], ConvInit::Copy);
+                    converted = rhs && rhs->kind == IrKind::Call && rhs->callee && rhs->type
+                        && rhs->type->kind == TypeKind::Struct && rhs->type->class_def == made->class_def;
+                    if (converted) assign_rhs = AssignRhsCategory::Rvalue;
                 }
+                if (converted && made->class_def != assign_cls)
+                    slice_to_base_subobject(rhs, cls_t, *n.children[1], /*materialize_prvalue=*/true);
             }
             if (converted) {
-                assign_rhs = AssignRhsCategory::Rvalue;
                 Function* op = nullptr;
                 const AssignVerdict v =
                     class_assign_op(assign_cls, assign_rhs, &op);

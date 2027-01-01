@@ -8122,9 +8122,21 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
             semantics::constructor_facts(scope ? scope->owning_decl : nullptr, st_);
         return facts.known && ((facts.implicit_copy_declared && !facts.implicit_copy_deleted) || facts.implicit_move_usable);
     };
+    // Nor is a requirement in the way of a conversion function, which the caller asks: `std::optional<int> o = s;` with
+    // `operator std::optional<int>()`.
+    const auto converts_itself = [&] {
+        if (arg_types.size() != 1 || holder_args.size() != 1) return false;
+        bool one = false;
+        (void)conversion_function_yielding(cls, arg_types[0], *holder_args[0], init_ctx, &one);
+        // `X x(s)` takes a reference by the copy constructor.
+        if (!one && init_ctx == ConvInit::Direct)
+            (void)conversion_function_yielding(cls, arg_types[0], *holder_args[0], ConvInit::Copy, &one);
+        return one;
+    };
     // Not for an argument without a type, `X(new M(t))` where the constructor of `M` is defined elsewhere.
     if (!quiet && !out.ctor && cls->has_unsatisfied_constructor
-        && std::find(arg_types.begin(), arg_types.end(), nullptr) == arg_types.end() && !copied_implicitly()) {
+        && std::find(arg_types.begin(), arg_types.end(), nullptr) == arg_types.end() && !copied_implicitly()
+        && !converts_itself()) {
         report_lowering_error(diag_loc(loc_src),
             "no viable constructor: associated constraints are not satisfied");
     }
