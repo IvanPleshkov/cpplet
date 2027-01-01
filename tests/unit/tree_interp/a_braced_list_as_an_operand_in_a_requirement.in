@@ -1,0 +1,37 @@
+// `t[{1, 2}]`, `t += {1, 2}`, `t = {1, 2}` and `t({1, 2})` in a requirement: a braced list has no type ([dcl.init.list]/1), so the
+// functions of the class are asked as by `t.operator[]({1, 2})`, whether `std::initializer_list<int>` is used or not (#3513).
+namespace std { template <class E> class initializer_list { const E* first; unsigned long count; public: constexpr initializer_list() : first(nullptr), count(0) { } constexpr unsigned long size() const { return count; } }; }
+struct Key { int a; int b; };
+struct Wide { Wide(int, int, int) { } };
+struct Point { int operator[](Key k) { return k.a * 10 + k.b; } Point& operator+=(Key k) { sum += k.a; return *this; } int operator()(Key k) const { return k.b; } Point& operator=(Key k) { sum = k.b; return *this; } int sum = 0; };
+struct Number { int operator[](int i) { return i; } Number& operator+=(int) { return *this; } int operator()(int) const { return 1; } Number& operator=(int) { return *this; } };
+struct Three { int operator[](Wide) { return 3; } Three& operator+=(const Wide&) { return *this; } int operator()(Wide) const { return 3; } Three& operator=(Wide) { return *this; } };
+struct List { int operator[](std::initializer_list<int>) { return 4; } List& operator+=(std::initializer_list<int>) { return *this; } int operator()(std::initializer_list<int>) const { return 4; } List& operator=(std::initializer_list<int>) { return *this; } };
+struct Any { template <class T> int operator[](T) { return 5; } template <class T> Any& operator+=(T) { return *this; } template <class T> int operator()(T) const { return 5; } };
+struct None { None& operator=(const None&) = default; };
+
+template <class T> concept Subscript = requires(T t) { t[{1, 2}]; };
+template <class T> concept Adds = requires(T t) { t += {1, 2}; };
+template <class T> concept Calls = requires(T t) { t({1, 2}); };
+template <class T> concept Assigns = requires(T t) { t = {1, 2}; };
+template <class T> concept One = requires(T t) { t[{1}]; t += {1}; t({1}); };
+template <class T> constexpr int all = Subscript<T> + 2 * Adds<T> + 4 * Calls<T> + 8 * Assigns<T>;
+
+template <class T> int pick(T& t) requires requires { t[{1, 2}]; } { return t[{1, 2}]; }
+template <class T> int pick(T&) { return 0; }
+
+int main() {
+    if (all<Point> != 15 || all<Number> != 0 || all<Three> != 0) return 50;
+    if (all<Any> != 0 || all<None> != 0 || all<int> != 0) return 51;
+    if (!One<Number> || !One<Point> || One<Three> || One<Any> || One<None>) return 52;
+    Point p;
+    Number n;
+    if (pick(p) != 12 || pick(n) != 0) return 53;
+    p += {3, 4};
+    if (p.sum != 3 || p({5, 6}) != 6) return 54;
+    const auto closure = [](Key k) { return k.a; };
+    const auto other = [](int i) { return i; };
+    if (!Calls<decltype(closure)> || Calls<decltype(other)> || Adds<decltype(closure)>) return 55;
+    if (all<List> != 15 || !One<List>) return 56;
+    return 42;
+}

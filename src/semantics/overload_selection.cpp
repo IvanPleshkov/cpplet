@@ -1458,7 +1458,7 @@ static bool closure_call_provably_not_viable(SymbolTable& st,
     std::vector<NodePtr> types;
     const InstanceRegistry* registry = st.instance_registry();
     for (const NodePtr& a : call.children[1]->children) {
-        if (!a || a->kind == NodeKind::PackExpansion) return false;
+        if (!a || a->kind == NodeKind::PackExpansion || a->kind == NodeKind::InitList) return false;
         NodePtr t = infer_operand_type(*a, st, scope, registry);
         if (!t || tree_has_dependent_name_ref(*t)) return false;
         args.push_back(a.get());
@@ -1680,6 +1680,7 @@ OperatorChoice choose_operator(const Node& e, SymbolTable& st, const Scope* scop
     const bool takes_null = use.name == "operator==" || use.name == "operator!=" || use.name == "operator!"
         || use.name == "operator&&" || use.name == "operator||" || use.name == "operator()";
     for (const Node* const a : use.operands) {
+        if (a->kind == NodeKind::InitList) return unknown;   // it has no type, whatever class `auto x = {1, 2};` would make
         types.push_back(infer_operand_type(*a, st, scope, registry));
         if (!types.back() || tree_has_dependent_name_ref(*types.back())) return unknown;
         const Node& t = *types.back();
@@ -2391,6 +2392,18 @@ bool object_call_provably_ill_formed(SymbolTable& st, const Node& call,
                          || candidate_substitution_fails(st, d, args, scope));
         });
     };
+    // `x({1, 2})`: no list has a type, so the call is judged as `x.operator()({1, 2})`.
+    auto operators_refuse_list = [&](const Declaration* cls) -> bool {
+        const Node* const list = ast_helpers::child_at(call, 1);
+        if (!cls || cls->kind != DeclKind::Type || cls->is_template || !cls->ast_node || !list || list->kind != NodeKind::ArgList
+            || std::none_of(list->children.begin(), list->children.end(), [](const NodePtr& a) {
+                   return a && a->kind == NodeKind::InitList; })
+            || class_has_unfolded_operator_member(cls)
+            || !(verdict_is_closure_class(cls) || class_has_no_conversion_function(*cls, 0, &st, registry))) return false;
+        const NodePtr named_call = member_operator_call(call, deep_copy(*callee), "operator()", nullptr);
+        named_call->children[1] = deep_copy(*list);
+        return call_provably_has_no_viable_candidate(st, *named_call, const_cast<Scope*>(scope), scope);
+    };
     auto sole_operator_refuses = [&](const Declaration* cls) -> bool {
         if (!cls || cls->kind != DeclKind::Type || cls->is_template
             || !cls->ast_node || class_has_unfolded_operator_member(cls)
@@ -2429,6 +2442,8 @@ bool object_call_provably_ill_formed(SymbolTable& st, const Node& call,
             || object->kind == NodeKind::QualifiedName
             || object->kind == NodeKind::TemplateId)
         && (sole_operator_refuses(
+                class_decl_for_type(*object, st, scope, registry))
+            || operators_refuse_list(
                 class_decl_for_type(*object, st, scope, registry))
             || constraints_refuse(
                 class_decl_for_type(*object, st, scope, registry)))) {

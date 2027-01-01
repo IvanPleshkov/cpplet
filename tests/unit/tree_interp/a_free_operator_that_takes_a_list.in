@@ -1,0 +1,30 @@
+// `t += {1.5}` is `operator+=(t, {1.5})` ([over.match.oper]/2, [expr.ass]/8): no list narrows for the parameter of a free
+// operator either ([over.ics.list], [dcl.init.list]/7). The requirement was satisfied where the call in it was not.
+struct P { int a, b; };
+struct Free {};
+Free& operator+=(Free& a, P) { return a; }
+struct Member { Member& operator+=(P) { return *this; } };
+struct Both { Both& operator+=(P) { return *this; } };
+struct Q { const char* text; };
+Both& operator+=(Both& a, Q) { return a; }
+struct Constant {};
+const Constant& operator-=(const Constant& a, P) { return a; }
+
+template <class T> concept narrows = requires(T& t) { t += {1.5}; };
+template <class T> concept takes_two = requires(T& t) { t += {1, 2}; };
+template <class T> concept takes_three = requires(T& t) { t += {1, 2, 3}; };
+template <class T> concept takes_text = requires(T& t) { t += {"a"}; };
+template <class T> concept called_narrows = requires(T& t) { operator+=(t, {1.5}); };
+template <class T> concept called_with_two = requires(T& t) { operator+=(t, {1, 2}); };
+template <class T> concept subtracts = requires(T& t) { t -= {1, 2}; };
+
+int main() {
+    if (narrows<Free> || !takes_two<Free> || takes_three<Free> || takes_text<Free>) return 50;
+    if (called_narrows<Free> || !called_with_two<Free>) return 51;
+    if (narrows<Member> || !takes_two<Member> || takes_three<Member>) return 52;
+    if (!takes_two<Both> || !takes_text<Both> || takes_three<Both>) return 53;
+    if (!subtracts<Constant> || !subtracts<const Constant> || subtracts<Free>) return 54;
+    Free f;
+    f += {1, 2};
+    return 42;
+}

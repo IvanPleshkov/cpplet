@@ -593,6 +593,8 @@ const char* call_braced_initialization_error(SymbolTable& st,
 // Is `type` a std::initializer_list, through any alias?
 bool is_initializer_list(const Node& type, SymbolTable& st, const Scope* scope);
 
+// `object.name(argument)`, placed at `at`, for an operator function `name`, which the caller keeps; none for a null argument.
+NodePtr member_operator_call(const Node& at, NodePtr object, std::string_view name, const Node* argument);
 // `object.operator->()`, placed at `at`: what `object->m` calls first where `object` is of a
 // class type ([over.ref]/1).
 NodePtr class_arrow_call(const Node& at, NodePtr object);

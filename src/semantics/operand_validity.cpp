@@ -2353,9 +2353,25 @@ private:
         const TypeView t = value_type(*e.children[0]);
         if (t.kind == Kind::Unknown) return false;
         if (!user_type(t)) return true;
+        return functions_refuse_list(e, "operator[]");
+    }
+
+    // Does no operator function `name` take the list in `x[{…}]`, `x += {…}`? A list has no type ([over.ics.list]): the
+    // operator is judged as the calls `x.operator+=({…})` and `operator+=(x, {…})`.
+    bool functions_refuse_list(const Node& e, const std::string& name) {
         const Node* const x = e.children[0].get();
-        const OperatorCandidates c = operator_candidates(st_, {x, x}, scope_, "operator[]", registry_, definition_point_);
-        return c.complete && !c.any();
+        const OperatorCandidates c = operator_candidates(st_, {x, x}, scope_, name, registry_, definition_point_);
+        if (!c.complete) return false;
+        const auto refuses = [&](const Node& call) {
+            return call_provably_has_no_viable_candidate(st_, call, const_cast<Scope*>(scope_), scope_)
+                || call_braced_initialization_error(st_, call, const_cast<Scope*>(scope_)); };   // (it narrows)
+        const NodePtr call = member_operator_call(e, deep_copy(*x), name, e.children[1].get());
+        if (!c.members.empty() && !refuses(*call)) return false;
+        if (c.non_members.empty()) return true;
+        const NodePtr access = std::move(call->children[0]);
+        call->children[0] = std::move(access->children[1]);
+        call->children[1]->children.insert(call->children[1]->children.begin(), std::move(access->children[0]));
+        return refuses(*call);
     }
 
     bool subscript_refused(const Node& e) {
@@ -2522,13 +2538,16 @@ private:
         if (!body || !access_known(*t.named, {"operator=", t.named->name})) return false;
         std::vector<Declaration*> declared;
         class_own_member_set(body, "operator=", declared);
-        for (const Declaration* d : declared) {
+        const bool each_refused = std::all_of(declared.begin(), declared.end(), [&](const Declaration* d) {
             if (!d || d->kind != DeclKind::Function || !d->ast_node || d->is_template
                 || ast_helpers::has_explicit_object_parameter(*d->ast_node)) return false;
-            if (d->is_deleted || refuses_object(*d, t)) continue;
+            if (d->is_deleted || refuses_object(*d, t)) return true;
             const std::vector<const Node*> types = parameter_types(*d);
             const Node* const p = types.size() == 1 ? types[0] : nullptr;
-            if (!p || !list_provably_unconvertible(list, *p, st_, scope_, d->owning_scope)) return false;
+            return p && list_provably_unconvertible(list, *p, st_, scope_, d->owning_scope); });
+        if (!each_refused) {
+            const NodePtr call = member_operator_call(e, deep_copy(*e.children[0]), "operator=", &list);
+            if (!call_provably_has_no_viable_candidate(st_, *call, const_cast<Scope*>(scope_), scope_)) return false;
         }
         if (t.is_const) return true;
         const semantics::AssignmentOperatorFacts facts = semantics::assignment_operator_facts(t.named, st_);
@@ -2541,12 +2560,9 @@ private:
     bool list_compound_assignment_refused(const Node& e) {
         const TypeView t = value_type(*e.children[0]);
         if (!compound_assignment(e.punct_id) || t.kind == Kind::Unknown) return false;
-        if (t.kind == Kind::Arithmetic) return t.is_const;
+        if (t.kind == Kind::Arithmetic) return t.is_const || e.children[1]->children.size() > 1;
         if (!user_type(t)) return true;
-        const Node* const x = e.children[0].get();
-        const OperatorCandidates c = operator_candidates(st_, {x, x}, scope_, "operator" + std::string(punct_spelling(e.punct_id)),
-                                                         registry_, definition_point_);
-        return c.complete && !c.any();
+        return functions_refuse_list(e, "operator" + std::string(punct_spelling(e.punct_id)));
     }
 
     // `x = 0`: a null pointer constant is more than its type.

@@ -3270,28 +3270,33 @@ void resolve_member_call(SymbolTable& st,
 
 }  // namespace overload_internal
 
-NodePtr class_arrow_call(const Node& at, NodePtr object) {
+NodePtr member_operator_call(const Node& at, NodePtr object, std::string_view name, const Node* argument) {
     auto access = std::make_unique<Node>();
     access->kind = NodeKind::MemberAccess;
     access->punct_id = PunctuatorId::Dot;
-    auto name = std::make_unique<Node>();
-    name->kind = NodeKind::NameRef;
-    name->text = "operator->";
+    auto op = std::make_unique<Node>();
+    op->kind = NodeKind::NameRef;
+    op->text = name;
     auto call = std::make_unique<Node>();
     call->kind = NodeKind::CallExpr;
     auto args = std::make_unique<Node>();
     args->kind = NodeKind::ArgList;
-    for (Node* n : {access.get(), name.get(), call.get(), args.get()}) {
+    for (Node* n : {access.get(), op.get(), call.get(), args.get()}) {
         n->start_loc = at.start_loc;
         n->end_loc = at.end_loc;
         n->tu_index = at.tu_index;
         n->tu_order = at.tu_order;
     }
+    if (argument) args->children.push_back(deep_copy(*argument));
     access->children.push_back(std::move(object));
-    access->children.push_back(std::move(name));
+    access->children.push_back(std::move(op));
     call->children.push_back(std::move(access));
     call->children.push_back(std::move(args));
     return call;
+}
+
+NodePtr class_arrow_call(const Node& at, NodePtr object) {
+    return member_operator_call(at, std::move(object), "operator->", nullptr);
 }
 
 // The class in which the call `x.m(args)`, `p->m(args)`, `x.Base::m(args)` looks for `m`, and what it finds.
