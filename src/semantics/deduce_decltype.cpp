@@ -197,11 +197,54 @@ bool names_dependent_unbound(const Node& n, int depth, const SymbolTable* st, co
     return false;
 }
 
+// The names that `n` declares, a lambda or a part of it.
+void collect_declared_names(const Node& n, std::unordered_set<std::string_view>& out) {
+    std::size_t at = 1;
+    switch (n.kind) {
+        case NodeKind::UsingAliasDecl: case NodeKind::ClassDecl: case NodeKind::EnumDecl: case NodeKind::TemplateTypeParam: at = 0; break;
+        case NodeKind::TypedefDecl: at = n.children.empty() ? 0 : n.children.size() - 1; break;
+        case NodeKind::VarDecl: case NodeKind::ParamDecl: case NodeKind::TemplateNonTypeParam: case NodeKind::FuncDef: case NodeKind::FuncDecl: break;
+        default: at = n.children.size(); break;
+    }
+    if (at < n.children.size() && n.children[at] && n.children[at]->kind == NodeKind::NameRef) out.insert(n.children[at]->text);
+    for (const auto& c : n.children)
+        if (c) collect_declared_names(*c, out);
+}
+
+// A lambda in the operand that is asked about, around the place where the walk is. What it declares is the operand's own: the type of
+// `with([](auto z) { using Q = decltype(z); return Q(z); })` depends on no `z` and no `Q`.
+struct LambdaInOperand {
+    const Node& lambda;
+    const LambdaInOperand* const around;
+    mutable std::unordered_set<std::string_view> names;
+    bool declares(std::string_view name) const {
+        if (names.empty()) collect_declared_names(lambda, names);
+        return names.count(name) != 0;
+    }
+};
+thread_local const LambdaInOperand* t_lambda_in_operand = nullptr;
+
+bool declared_in_lambda_of_operand(const Declaration& d) {
+    for (const LambdaInOperand* l = t_lambda_in_operand; l; l = l->around)
+        for (const Scope* s = d.owning_scope; s; s = s->lambda_enclosing ? s->lambda_enclosing : s->parent)
+            if (s->ast_node.get() == &l->lambda) return true;
+    return false;
+}
+bool named_in_lambda_of_operand(const Node& name) {
+    if (name.resolved_decl) return declared_in_lambda_of_operand(*name.resolved_decl);
+    for (const LambdaInOperand* l = t_lambda_in_operand; l; l = l->around)
+        if (l->declares(name.text)) return true;
+    return false;
+}
+
 // Is the type of the variable `d` a dependent one?
 bool variable_is_type_dependent(const Declaration& d, int depth, const SymbolTable* st) {
     const Node& an = *d.ast_node;
     // A parameter whose type is substituted already (constraint.cpp `parameter_scope_of_atom`).
     if (an.kind == NodeKind::ParamDecl && d.synthesized_type && !c6f4b_any_dependent(*d.synthesized_type)) return false;
+    // (The declaration itself is a part of the operand, and the walk sees it. A copy that a lambda holds is asked about below.)
+    if (t_lambda_in_operand && an.kind != NodeKind::Capture && d.owning_scope && d.owning_scope->kind != ScopeKind::Class
+        && declared_in_lambda_of_operand(d)) return false;
     // `auto x` of a generic lambda, in the expression that is written in the program.
     if (an.kind == NodeKind::ParamDecl && !an.children.empty() && an.children[0] && type_contains_auto_anchor(*an.children[0])) return true;
     if ((an.kind == NodeKind::VarDecl || an.kind == NodeKind::ParamDecl || an.kind == NodeKind::FieldDecl)
@@ -237,7 +280,9 @@ bool variable_is_type_dependent(const Declaration& d, int depth, const SymbolTab
 // instance is re-marked).
 bool operand_is_type_dependent(const Node& n, int depth, const SymbolTable* st, const Scope* scope, bool names_count) {
     if (names_count && n.is_dependent
-        && !names_value_dependent_only_nttp(n, st, scope)) {
+        && !names_value_dependent_only_nttp(n, st, scope)
+        // A `decltype` in a lambda of the operand has its mark from a name in it, which is asked about by itself.
+        && !(t_lambda_in_operand && (n.kind == NodeKind::DecltypeExpr || (n.kind == NodeKind::NameRef && named_in_lambda_of_operand(n))))) {
         return true;
     }
     // The declared type of a variable template is over the template's own
@@ -250,11 +295,21 @@ bool operand_is_type_dependent(const Node& n, int depth, const SymbolTable* st, 
     if (n.kind == NodeKind::NameRef && n.resolved_decl && n.resolved_decl->ast_node
         && variable_is_type_dependent(*n.resolved_decl, depth, st)) return true;
     if (n.kind == NodeKind::NameRef) return names_dependent_unbound(n, depth, st, scope);
-    for (const auto& c : n.children) {
-        if (c && operand_is_type_dependent(*c, depth, st, scope,
-                                           names_count)) {
-            return true;
-        }
+    if (n.kind == NodeKind::LambdaExpr) {
+        const LambdaInOperand lambda{n, t_lambda_in_operand, {}};
+        t_lambda_in_operand = &lambda;
+        const bool dependent = std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) {
+            return c && operand_is_type_dependent(*c, depth, st, scope, names_count); });
+        t_lambda_in_operand = lambda.around;
+        return dependent;
+    }
+    if (n.kind == NodeKind::DecltypeExpr && n.decltype_definition_scope) scope = n.decltype_definition_scope;
+    const bool path = n.kind == NodeKind::QualifiedName || n.kind == NodeKind::MemberAccess;
+    for (std::size_t i = 0; i < n.children.size(); ++i) {
+        const Node* const c = n.children[i].get();
+        // The `t` of `h.t` and of `A::t` is no name to look up here.
+        if (!c || (path && i > 0 && c->kind == NodeKind::NameRef && !c->resolved_decl && !c->is_dependent)) continue;
+        if (operand_is_type_dependent(*c, depth, st, scope, names_count)) return true;
     }
     return false;
 }

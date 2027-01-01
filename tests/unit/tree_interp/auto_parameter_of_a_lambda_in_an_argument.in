@@ -1,0 +1,40 @@
+// `with([](auto z) { return z; })` has one type in each instance: the `z` is a name of the lambda alone.
+template <class A, class B> struct is_same { static constexpr bool value = false; };
+template <class A> struct is_same<A, A> { static constexpr bool value = true; };
+template <class T> struct Box { T v; Box(T x) : v(x) {} };
+template <class F> auto with(F f) { return f(3); }
+template <class F, class T> auto with(F f, T t) { return f(t); }
+struct Runs { template <class F> auto with(F f) const { return f(4); } };
+
+template <class X> auto result(X) { Box r(with([](auto z) { return z; })); return r.v; }
+template <class X> auto of_the_parameter(X x) { Box r(with([](auto z) { return z; }, x)); return r.v; }
+template <class X> auto with_a_capture(X x) { Box r(with([x](auto z) { return z + x; })); return r.v; }
+template <class X> auto with_a_local(X x) { Box r(with([](auto z) { auto w = z; return w; }, x)); return r.v; }
+template <class X> auto lambda_in_a_lambda(X x) { Box r(with([](auto z) { return with([](auto y) { return y; }, z); }, x)); return r.v; }
+template <class X> auto lambda_with_a_name(X x) { auto l = [](auto z) { return z; }; Box r(with(l, x)); return r.v; }
+template <class X> auto with_a_type(X x) { Box r(with([](auto z) { using Q = decltype(z); Q q = z; return q; }, x)); return r.v; }
+template <class X> auto with_a_parameter(X x) { Box r(with([]<class Z>(Z z) { Z q = z; return q; }, x)); return r.v; }
+int in_no_template() {
+    Box a(with([]<class Z>(Z z) { Z q = z; return q; }));
+    Box b(with([](auto z) { using Q = decltype(z); struct In { Q q; }; return In{z}.q; }));
+    return a.v + b.v;
+}
+template <class X> struct D : Runs {
+    auto go(X x) const { Box r(this->with([x](auto z) { return Box(z + x); })); return r.v; }
+};
+
+int main() {
+    if (result('a') != 3) return 50;
+    if (of_the_parameter(5) != 5 || of_the_parameter(2.5) != 2.5) return 51;
+    if (with_a_capture(4) != 7 || with_a_capture(0.5) != 3.5) return 52;
+    if (with_a_local('a') != 'a' || !is_same<decltype(with_a_local('a')), char>::value) return 53;
+    if (lambda_in_a_lambda(2.5) != 2.5 || lambda_in_a_lambda(2) != 2) return 54;
+    if (lambda_with_a_name(2.5) != 2.5 || lambda_with_a_name(2) != 2) return 55;
+    if (D<int>{}.go(1) != 5 || D<double>{}.go(0.5) != 4.5) return 56;
+    auto in_a_lambda = [](auto x) { Box r(with([](auto z) { return z; }, x)); return r.v; };
+    if (in_a_lambda(1.5) != 1.5 || in_a_lambda(7) != 7) return 57;
+    if (with_a_type(2.5) != 2.5 || with_a_type('a') != 'a') return 58;
+    if (with_a_parameter(2.5) != 2.5 || with_a_parameter('a') != 'a') return 59;
+    if (in_no_template() != 6) return 60;
+    return 42;
+}

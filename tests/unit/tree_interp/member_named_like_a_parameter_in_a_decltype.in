@@ -1,0 +1,38 @@
+// The `t` of `h.t` is a member of `h`, no name of the function, whatever else is called `t`: `B` has a type in each instance.
+template <class A, class B> struct is_same { static constexpr bool value = false; };
+template <class A> struct is_same<A, A> { static constexpr bool value = true; };
+template <bool, class A, class B> struct conditional { using type = A; };
+template <class A, class B> struct conditional<false, A, B> { using type = B; };
+template <class T> struct Box { T v; Box(T x) : v(x) {} };
+template <class T> struct Hold { T t; Hold(T x) : t(x) {} };
+struct Yes { short v = 1; };
+struct No { double v = 2; };
+
+template <class T> int whole(T x) {
+    Hold<T> h{x};
+    using B = Box<decltype(h.t)>;
+    typename conditional<is_same<B, Box<int>>::value, Yes, No>::type a;
+    return sizeof(a);
+}
+template <class T> int member(T t) {
+    Hold<T> h(t);
+    using B = Box<decltype(h.t)>;
+    typename conditional<is_same<B, Box<int>>::value, Yes, No>::type a{};
+    return sizeof(a.v);
+}
+template <class T> int captured(T t) {
+    Hold<T> h(t);
+    using B = Box<decltype(h.t)>;
+    typename conditional<is_same<B, Box<int>>::value, Yes, No>::type a{};
+    return [c = a.v] { return int(sizeof(c)); }();
+}
+
+int main() {
+    if (whole('a') != 8) return 50;
+    if (whole(1) != 2) return 51;
+    if (member(1) != 2) return 52;
+    if (member('a') != 8) return 53;
+    if (captured(1) != 2) return 54;
+    if (captured('a') != 8) return 55;
+    return 42;
+}
