@@ -1,0 +1,58 @@
+// `auto&& [a, b] = e;` of a class with a `tuple_size` calls `get<0>(e)`, looked up in the associated namespaces only
+// ([dcl.struct.bind]/4): a variable, a parameter or a member function `get` around it is another name.
+#include <functional>
+#include <map>
+#include <string>
+#include <tuple>
+#include <utility>
+
+struct Call { int operator()(int k) const { return k; } };
+int plain(int k) { return k; }
+
+int of_parameter(std::function<int(int)> get) {
+    std::map<int, std::function<int(int)>> all{{1, get}, {2, plain}};
+    int sum = 0;
+    for (auto& [key, f] : all) sum += key * f(10) + get(1);
+    for (const auto& [key, f] : all) sum += f(key);
+    for (auto&& [key, f] : std::map<int, std::string>{{3, "abc"}}) sum += key * int(f.size());
+    return sum;
+}
+template <class P> long of_template(P p) {
+    auto get = [](auto k) { return k; };
+    auto&& [a, b] = std::move(p);
+    auto [c, d] = std::move(p);
+    return get(a) * 1000 + b * 100 + c * 10 + d;
+}
+struct Holder {
+    std::pair<int, std::string> p{4, "four"};
+    template <int> int get() const { return -1; }
+    int get() const { return 7; }
+    int all() const { const auto& [n, s] = p; return n * 100 + int(s.size()) * 10 + get(); }
+};
+std::tuple<int, char, long> make() { return {1, 'b', 3}; }
+
+int main() {
+    if (of_parameter([](int k) { return k + 1; }) != 11 + 2 + 20 + 2 + 2 + 2 + 9) return 50;
+    if (of_template(std::pair<int, long>(1, 2)) != 1212) return 51;
+    if (Holder().all() != 447) return 52;
+    {
+        Call get;
+        std::pair<int, long> p{5, 6};
+        auto&& [a, b] = std::move(p);
+        a = get(8);
+        if (p.first != 8 || b != 6) return 53;
+    }
+    {
+        int (*get)(int) = plain;
+        auto [a, b, c] = make();
+        auto&& [d, e, f] = make();
+        if (get(a) != 1 || b != 'b' || c + d + f != 7 || e != 'b') return 54;
+    }
+    {
+        int get = 2;
+        const std::pair<int, std::string> p{get, "x"};
+        auto&& [a, b] = std::move(p);
+        if (a + get != 4 || b != "x") return 55;
+    }
+    return 42;
+}

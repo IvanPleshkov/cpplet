@@ -1845,6 +1845,8 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                     if (tid.kind != NodeKind::TemplateId) return false;
                     if (tid.children.empty() || !tid.children[0]) return false;
                     const Node& head = *tid.children[0];
+                    // The `get<0>(e)` of a structured binding: a local `get` is not found ([dcl.struct.bind]/4).
+                    if (head.is_adl_only) return false;
                     if (head.resolved_decl) {
                         return head.resolved_decl->kind == DeclKind::Type
                             || head.resolved_decl->kind == DeclKind::TypeAlias;
