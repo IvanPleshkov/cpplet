@@ -1,0 +1,110 @@
+// A class with two conversion function templates: one that the object cannot call is no candidate ([over.match.funcs]/4), a
+// reference is bound directly where one of them allows it ([over.match.ref]/1), and `const T&` is more specialized than `T&`
+// ([temp.deduct.partial]/9). In both orders of the declarations.
+struct Point { int k = 0; };
+template <class T> T& kept() { static T object{}; return object; }
+
+int ran = 0;
+struct Box {
+    template <class T> operator T&() { ran = 1; return kept<T>(); }
+    template <class T> operator const T&() const { ran = 2; return kept<T>(); }
+};
+struct Xob {
+    template <class T> operator const T&() const { ran = 2; return kept<T>(); }
+    template <class T> operator T&() { ran = 1; return kept<T>(); }
+};
+struct Row {
+    template <class T> operator const T&() const { ran = 2; return kept<T>(); }
+    template <class T> operator T() const { ran = 3; return T(); }
+};
+struct Wor {
+    template <class T> operator T() const { ran = 3; return T(); }
+    template <class T> operator const T&() const { ran = 2; return kept<T>(); }
+};
+struct Cell {
+    template <class T> operator T() const { ran = 3; return T(); }
+    template <class T> operator T&() { ran = 1; return kept<T>(); }
+};
+struct Lec {
+    template <class T> operator T&() { ran = 1; return kept<T>(); }
+    template <class T> operator T() const { ran = 3; return T(); }
+};
+struct Plain {
+    int first = 77;
+    operator Point() const { ran = 3; return Point{5}; }
+    operator const Point&() { ran = 1; return kept<Point>(); }
+};
+struct Turn {
+    template <class T> operator T&() & { ran = 1; return kept<T>(); }
+    template <class T> operator T() && { ran = 3; return T(); }
+};
+
+template <class T> struct Holds { const T& r; };
+template <class T, class S> const T& returned(const S& s) { return s; }
+template <class T> bool takes(const T& x) { return &x == &kept<T>(); }
+
+template <class S, class T> bool binds() {
+    const S s{};
+    const T& a = s;
+    if (&a != &kept<T>() || ran != 2) return false;
+    ran = 0;
+    Holds<T> h{s};
+    if (&h.r != &kept<T>() || ran != 2) return false;
+    ran = 0;
+    if (&returned<T>(s) != &kept<T>() || ran != 2) return false;
+    ran = 0;
+    return takes<T>(s) && ran == 2;
+}
+
+const Row row{};
+const Wor wor{};
+struct FromRow { const Point& m = row; };
+struct FromWor { const Point& m = wor; };
+
+template <class T> int seen(const T&) { return ran; }
+template <class S, class T> bool makes() {
+    const S s{};
+    ran = 0;
+    const T& a = s;
+    if (&a == &kept<T>() || ran != 3) return false;
+    ran = 0;
+    const T& b(s);
+    if (&b == &kept<T>() || ran != 3) return false;
+    ran = 0;
+    return seen<T>(s) == 3;
+}
+
+template <class S> bool objects() {
+    const S s{};
+    ran = 0;
+    Point p = s;
+    Point q(s);
+    int i = s;
+    return p.k + q.k + i == 0 && ran == 2;
+}
+
+int main() {
+    if (!binds<Box, Point>() || !binds<Xob, Point>()) return 50;
+    if (!binds<Box, int>() || !binds<Xob, int>()) return 51;
+    if (!binds<Row, Point>() || !binds<Wor, Point>()) return 52;
+    if (!binds<Row, int>() || !binds<Wor, int>()) return 53;
+    if (!objects<Box>() || !objects<Xob>()) return 54;
+    Box b;
+    Point& p = b;
+    int& i = b;
+    if (&p != &kept<Point>() || &i != &kept<int>() || ran != 1) return 55;
+    Turn t;
+    Point& r = t;
+    if (&r != &kept<Point>() || ran != 1) return 56;
+    const int& n = Turn();
+    if (n != 0 || ran != 3) return 57;
+    FromRow in_row;
+    FromWor in_wor;
+    if (&in_row.m != &kept<Point>() || &in_wor.m != &kept<Point>()) return 58;
+    if (&static_cast<const Point&>(row) != &kept<Point>() || &static_cast<const Point&>(wor) != &kept<Point>()) return 59;
+    if (!makes<Cell, Point>() || !makes<Lec, Point>()) return 60;
+    if (!makes<Cell, int>() || !makes<Lec, int>()) return 61;
+    const Plain plain{};
+    if (static_cast<const Point&>(plain).k != 5 || ran != 3) return 62;
+    return 42;
+}

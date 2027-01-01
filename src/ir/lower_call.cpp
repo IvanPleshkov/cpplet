@@ -6773,7 +6773,11 @@ std::optional<ObjectBinding> Lowerer::conversion_function_yielding(
         if (m && !m->is_template_instance) consider(m, false);
     // A template is asked for where it is used: when no function gives a `cls`.
     if (!best && callable_select::class_declares_conversion_template(source->class_def, 0, /*class_yielding_only=*/true, direct))
-        consider(instantiate_class_conversion_template(source->class_def, module_->types.struct_of(const_cast<Class*>(cls)), e), true);
+        consider(instantiate_class_conversion_template(
+                     source->class_def, module_->types.struct_of(const_cast<Class*>(cls)), e, /*dst_bt=*/nullptr,
+                     /*dst_decl=*/nullptr, /*bound_to=*/{}, [&](const Function& f) {
+                         return (direct || !f.is_explicit) && object_can_call(f, const_operand, rvalue ? 2 : 1);
+                     }), true);
     if (one_is_best) *one_is_best = best && !tied;
     return best;
 }
@@ -8657,13 +8661,16 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
                     param_decl->children[0].get());
             } else {
                 // The IR type of an `M&` is the one of a `const M&`, the declared types are not.
+                SemanticBindingVeto declared;   // owns the type of an implicit parameter
+                declared.st = &st_;
+                const Node* written = nullptr;
                 if (callee && pidx < callee->params.size() && callee->params[pidx]) {
-                    SemanticBindingVeto declared;
-                    declared.st = &st_;
-                    if (const Node* const t = declared.parameter_type(*callee, *callee->params[pidx]))
-                        lowered = convert_to_lvalue_of(std::move(lowered), pt, *a, ConvInit::Copy, *a, t);
+                    written = declared.parameter_type(*callee, *callee->params[pidx]);
+                    if (written) lowered = convert_to_lvalue_of(std::move(lowered), pt, *a, ConvInit::Copy, *a, written);
                 }
-                lowered = apply_user_conversion(std::move(lowered), pt, *a);
+                lowered = apply_user_conversion(std::move(lowered), pt, *a, ConvInit::Copy, /*operand=*/nullptr,
+                                                /*dst_decl=*/nullptr, /*selected_conversion=*/nullptr,
+                                                InitCategory::AsWritten, /*bound_to=*/{pt, written});
             }
         }
         // #267 — the mirror direction: a non-class argument at a

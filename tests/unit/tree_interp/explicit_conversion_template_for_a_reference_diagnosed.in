@@ -1,0 +1,21 @@
+// An `explicit` conversion function template converts nothing in a copy-initialization ([over.match.ref]/1), and a template
+// that gives a value is no candidate for `int&` at all. Each line with a comment is an error.
+struct S {
+    int i = 5;
+    template <class T> explicit operator T() const { return T(7); }
+};
+int f(int& v) { return v; }
+int g(const int& v) { return v; }
+struct A { int& r; };
+
+int main() {
+    S s;
+    int& a = s;             // error
+    int& b = S{};           // error
+    volatile int& c = s;    // error
+    const int& d = s;       // error
+    A e{s};                 // error
+    return f(s)             // error
+        + f(S{})            // error
+        + g(s);             // error
+}

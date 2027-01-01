@@ -571,12 +571,17 @@ IrNodePtr Lowerer::temporary_of_reference_cast(const Node& n, const IrNode& oper
         };
         if (of_target(from->class_def) || callable_select::class_is_base_of(from->class_def, to->class_def)) return nullptr;
         // A template decides by what it yields for the class: an object, or a reference to bind.
+        const bool is_const = ast_receiver_is_const(*n.children[1]);
+        const int category = conversion_source_category(&operand, *n.children[1]);
         if (callable_select::class_declares_conversion_template(from->class_def)) {
-            const Function* const f = instantiate_class_conversion_template(from->class_def, to, n);
+            const Function* f = instantiate_class_conversion_template(
+                from->class_def, to, n, /*dst_bt=*/nullptr, /*dst_decl=*/nullptr, /*bound_to=*/{ref_type, n.children[0].get()},
+                [&](const Function& m) { return object_can_call(m, is_const, category); });
+            if (!f) f = instantiate_class_conversion_template(from->class_def, to, n);   // the cast refuses it, or none
             if (!f || !f->return_type || f->return_type->kind == TypeKind::Reference) return nullptr;
         }
         for (const Function* m : callable_select::conversion_functions_in_hierarchy(from->class_def)) {
-            const TypePtr r = m ? m->return_type : nullptr;
+            const TypePtr r = m && object_can_call(*m, is_const, category) ? m->return_type : nullptr;
             if (r && r->kind == TypeKind::Reference && r->pointee && r->pointee->kind == TypeKind::Struct
                 && of_target(r->pointee->class_def)) return nullptr;
         }

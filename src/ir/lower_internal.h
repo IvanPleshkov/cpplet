@@ -3295,6 +3295,9 @@ private:
     // structurally but the user-visible IL variable is replaced by
     // a synthetic one.
     IrNodePtr build_il_call_arg_block(const Node& init_list, TypePtr il_type);
+    // Does a conversion function template of `from` give an lvalue for `object`, the value of `e`, that the reference `ref`
+    // to a class, declared as `declared`, is bound to?
+    bool lvalue_conversion_template(Class* from, TypePtr ref, const Node* declared, const IrNode& object, const Node& e);
     // The binding of a reference member to its initializer `init`.
     IrNodePtr bind_reference_member(const Node& init, TypePtr ref_t, const Node* decl_type);
     // The value of an aggregate's element of type `std::initializer_list<E>`
@@ -3601,12 +3604,22 @@ private:
     // ([temp.deduct.conv]); null at a site that has only the IR type.
     // `dst_cv`: the cv of every pointee level of a pointer destination
     // (`declared_pointer_cv`), where the site can read it. `dst_decl`: the
-    // declaration of the destination, or its type.
+    // declaration of the destination, or its type: a template that cannot give it is no candidate. `bound_to`: the
+    // reference that the result initializes, and what it is declared as where that is known: one that cannot be bound
+    // comes last, and the caller reports it. `usable`: may the object be converted by it here? One that is better and not
+    // usable is no candidate ([over.match.funcs.general]/4, [over.match.conv]/1).
+    using UsableConversion = std::function<bool(const Function&)>;
+    struct BoundReference {
+        TypePtr type;
+        const Node* declared;
+    };
     Function* try_instantiate_conversion_template(Class* cls, TypePtr dst,
                                                   const Node& loc_src,
                                                   const Node* dst_bt = nullptr,
                                                   const std::vector<unsigned>* dst_cv = nullptr,
-                                                  const Node* dst_decl = nullptr);
+                                                  const Node* dst_decl = nullptr,
+                                                  const BoundReference& bound_to = {},
+                                                  const UsableConversion& usable = {});
     // The same for a CLASS destination `dst` ([over.match.copy]/1.2:
     // `T b = o;` through `template<class X> operator X()`), asked of
     // `cls` and then of its bases, nearest class first ([class.conv.fct]
@@ -3616,7 +3629,9 @@ private:
     Function* instantiate_class_conversion_template(Class* cls, TypePtr dst,
                                                     const Node& loc_src,
                                                     const Node* dst_bt = nullptr,
-                                                    const Node* dst_decl = nullptr) {
+                                                    const Node* dst_decl = nullptr,
+                                                    const BoundReference& bound_to = {},
+                                                    const UsableConversion& usable = {}) {
         std::vector<unsigned> cv;
         const bool cv_known = dst && dst->kind == TypeKind::Pointer && declared_pointer_cv(dst_decl, cv);
         std::vector<Class*> tier{cls};
@@ -3626,7 +3641,7 @@ private:
             for (Class* c : tier) {
                 if (Function* f =
                         try_instantiate_conversion_template(c, dst, loc_src, dst_bt,
-                                                            cv_known ? &cv : nullptr, dst_decl)) {
+                                                            cv_known ? &cv : nullptr, dst_decl, bound_to, usable)) {
                     return f;
                 }
                 for (Class* b : c->bases) {
@@ -6627,8 +6642,8 @@ private:
                 IrNodePtr converted = apply_user_conversion(
                     std::move(expr), scalar ? referent : ref_type, src,
                     init_ctx, operand ? operand : &src,
-                    scalar && referent->kind == TypeKind::Pointer
-                        ? dest_type_ast : nullptr);
+                    !scalar || referent->kind == TypeKind::Pointer ? dest_type_ast : nullptr,
+                    /*selected_conversion=*/nullptr, InitCategory::AsWritten, /*bound_to=*/{ref_type, dest_type_ast});
                 if (!converted || !converted->type
                     || converted->kind == IrKind::Placeholder) {
                     return converted;
@@ -7137,6 +7152,13 @@ private:
     static bool viable_on_object(const Function* m, bool src_const) {
         return !src_const || m->is_const_method;
     }
+    // And its `&` or `&&` allows the category, 1 for an lvalue and 2 for an rvalue (0: not known).
+    static bool object_can_call(const Function& m, bool src_const, int src_category) {
+        using RQ = Function::RefQualifier;
+        return viable_on_object(&m, src_const)
+            && !(m.ref_qualifier == RQ::Lvalue && !m.is_const_method && src_category == 2)
+            && !(m.ref_qualifier == RQ::Rvalue && src_category == 1);
+    }
 
     // #1706 — the ONE tail of a functional cast `T(x)` to a builtin
     // scalar / pointer `T` (both lower_call.cpp legs: the direct
@@ -7553,7 +7575,7 @@ private:
             Class* cls, const TypePtr& dst, bool allow_explicit,
             bool src_const, int src_category, const Node* dst_decl,
             const Node& src, const Node* operand = nullptr,
-            bool ignore_volatile = false) {
+            bool ignore_volatile = false, const BoundReference& bound_to = {}) {
         callable_select::ScalarConversionQuery q(module_->target.info);
         q.cls = cls;
         q.dst = dst;
@@ -7657,7 +7679,9 @@ private:
                 if (!spec) {
                     spec = try_instantiate_conversion_template(c, dst, src, dst_bt,
                                                                dst_cv_known ? &dst_cv : nullptr,
-                                                               dst_decl);
+                                                               dst_decl, bound_to, [&](const Function& f) {
+                        return (allow_explicit || !f.is_explicit) && object_can_call(f, src_const, src_category);
+                    });
                 }
                 for (Class* b : c->bases) {
                     if (!b || std::find(visited.begin(), visited.end(), b)
@@ -7751,7 +7775,8 @@ private:
                                     const Node* operand = nullptr,
                                     const Node* dst_decl = nullptr,
                                     Function** selected_conversion = nullptr,
-                                    InitCategory cat = InitCategory::AsWritten) {
+                                    InitCategory cat = InitCategory::AsWritten,
+                                    const BoundReference& bound_to = {}) {
         if (!expr || !expr->type || !dst) return expr;
         // A `const F&` parameter reaches here typed `Reference(Struct)`;
         // the referent's class owns the conversion operator and `AddrOf`
@@ -7811,12 +7836,10 @@ private:
         const int src_category = init_category_is_xvalue(cat)
             ? 2 : conversion_source_category(expr.get(), operand ? *operand : src);
         auto ref_viable = [&](const Function* m) {
-            using RQ = Function::RefQualifier;
-            if (m->ref_qualifier == RQ::Lvalue && !m->is_const_method
-                && src_category == 2) {
-                return false;
-            }
-            return !(m->ref_qualifier == RQ::Rvalue && src_category == 1);
+            return object_can_call(*m, /*src_const=*/false, src_category);
+        };
+        const UsableConversion usable = [&](const Function& m) {
+            return (allow_explicit || !m.is_explicit) && object_can_call(m, src_const, src_category);
         };
         // The first conversion function skipped ONLY for constness —
         // what `report_cv_blocked_conversion` names.
@@ -7874,7 +7897,7 @@ private:
             const callable_select::ScalarConversionPick p =
                 pick_class_scalar_conversion(cls, dst, allow_explicit,
                                              src_const, src_category,
-                                             dst_decl, src, operand);
+                                             dst_decl, src, operand, /*ignore_volatile=*/false, bound_to);
             if (p.fn) {
                 op_fn = p.fn;
             } else if (p.unproven) {
@@ -7967,12 +7990,17 @@ private:
                     }
                 }
                 if (!allow_explicit) {
-                    const callable_select::ScalarConversionPick pe =
-                        pick_class_scalar_conversion(cls, dst,
-                                                     /*allow_explicit=*/true,
-                                                     src_const, src_category,
-                                                     dst_decl, src, operand);
-                    Function* blocked = pe.fn ? pe.fn : pe.first;
+                    Function* blocked = nullptr;
+                    // (Without the declaration, too: of `int& r = s;` no template that gives a value is a candidate.)
+                    for (const Node* const decl : {dst_decl, static_cast<const Node*>(nullptr)}) {
+                        if (blocked) break;
+                        const callable_select::ScalarConversionPick pe =
+                            pick_class_scalar_conversion(cls, dst,
+                                                         /*allow_explicit=*/true,
+                                                         src_const, src_category,
+                                                         decl, src, operand);
+                        blocked = pe.fn ? pe.fn : pe.first;
+                    }
                     if (blocked && blocked->is_explicit
                         && !deleted_call_reported_.count(NodeKey{&src})) {
                         deleted_call_reported_.insert(NodeKey{&src});
@@ -8084,7 +8112,8 @@ private:
                 && callable_select::class_declares_conversion_template(
                        cls, 0, /*class_yielding_only=*/true, allow_explicit)) {
                 Function* spec =
-                    instantiate_class_conversion_template(cls, dst, src);
+                    instantiate_class_conversion_template(cls, dst, src, /*dst_bt=*/nullptr, /*dst_decl=*/nullptr,
+                                                          /*bound_to=*/{}, usable);
                 if (spec && is_conversion_op(spec)
                     && (allow_explicit || !spec->is_explicit)
                     && returns_class_or_ref_to(spec->return_type, dst_cls)
@@ -8231,8 +8260,15 @@ private:
             if (!op_fn && same_kind.empty() && other_kind.empty()
                 && callable_select::class_declares_conversion_template(cls, 0, /*class_yielding_only=*/true,
                                                                        allow_explicit)) {
-                Function* const spec = instantiate_class_conversion_template(cls, dst->pointee, src);
+                const BoundReference reference{dst, dst_decl ? dst_decl : bound_to.declared};
+                Function* spec = instantiate_class_conversion_template(cls, dst->pointee, src, /*dst_bt=*/nullptr,
+                                                                       dst_decl, reference, usable);
+                // None binds the reference that is declared: the error names the best of them.
+                if (!spec && dst_decl)
+                    spec = instantiate_class_conversion_template(cls, dst->pointee, src, /*dst_bt=*/nullptr,
+                                                                 /*dst_decl=*/nullptr, reference, usable);
                 const TypePtr rt = spec ? spec->return_type : nullptr;
+                if (rt && rt->kind != TypeKind::Reference) return expr;   // the caller makes that object
                 if (rt && rt->kind == TypeKind::Reference && (allow_explicit || !spec->is_explicit)
                     && is_conversion_op(spec) && returns_class_or_ref_to(rt, dst_cls)
                     && (rt->ref_is_rvalue == dst->ref_is_rvalue || !dst->ref_is_rvalue)

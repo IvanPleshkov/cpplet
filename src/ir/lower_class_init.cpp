@@ -910,6 +910,18 @@ void Lowerer::lower_omitted_elements_in_place(Class* cls, const std::vector<std:
 }
 
 // Contract in lower_internal.h.
+bool Lowerer::lvalue_conversion_template(Class* from, TypePtr ref, const Node* declared, const IrNode& object, const Node& e) {
+    if (ref->pointee->kind != TypeKind::Struct
+        || !callable_select::class_declares_conversion_template(from, 0, /*class_yielding_only=*/true)) return false;
+    const bool is_const = ast_receiver_is_const(e);
+    const int category = conversion_source_category(&object, e);
+    const Function* const f = instantiate_class_conversion_template(
+        from, ref->pointee, e, /*dst_bt=*/nullptr, /*dst_decl=*/nullptr, /*bound_to=*/{ref, declared},
+        [&](const Function& m) { return !m.is_explicit && object_can_call(m, is_const, category); });
+    return f && f->return_type && f->return_type->kind == TypeKind::Reference && !f->return_type->ref_is_rvalue;
+}
+
+// Contract in lower_internal.h.
 IrNodePtr Lowerer::bind_reference_member(const Node& init, TypePtr ref_t, const Node* decl_type) {
     IrNodePtr value = reference_list_temporary(init, ref_t, decl_type, init);
     if (!value) {
@@ -926,7 +938,8 @@ IrNodePtr Lowerer::bind_reference_member(const Node& init, TypePtr ref_t, const 
         if (ref_t && from && from->kind == TypeKind::Struct && from->class_def) {
             const std::vector<Function*> fns =
                 callable_select::conversion_functions_in_hierarchy(from->class_def);
-            if (std::none_of(fns.begin(), fns.end(), returns_ref))
+            if (std::none_of(fns.begin(), fns.end(), returns_ref)
+                && !lvalue_conversion_template(from->class_def, ref_t, decl_type, *value, init))
                 value = convert_class_to_class(std::move(value), ref_t->pointee, init);
         }
         if (value && value->kind != IrKind::Placeholder)
@@ -4601,7 +4614,8 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
                                                        const Node& loc_src,
                                                        const Node* dst_bt,
                                                        const std::vector<unsigned>* dst_cv,
-                                                       const Node* dst_decl) {
+                                                       const Node* dst_decl, const BoundReference& bound_to,
+                                                       const UsableConversion& usable) {
     static const bool dbg = std::getenv("CPPLET_DBG_PICK") != nullptr;
     if (dbg) std::fprintf(stderr, "[conv-tmpl] cls=%s ast=%p dst=%d\n",
                           cls ? std::string(cls->name).c_str() : "?", cls ? (const void*)cls->ast_back : nullptr,
@@ -4610,6 +4624,9 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
     std::optional<unsigned> referent_cv;
     bool lvalue = false;
     const Node* const dst_type = declared_object_type(dst_decl, referent_cv, &lvalue);
+    std::optional<unsigned> bound_cv;
+    bool bound_lvalue = false;
+    declared_object_type(bound_to.declared, bound_cv, &bound_lvalue);
     // T, deduced from the destination ([temp.deduct.conv]/1-3: cv and
     // a reference already peeled by `declared_scalar_builtin`). From
     // the DECLARED node when the site has one — a copy of the
@@ -4681,6 +4698,7 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
         bool names_parameter;
         const Declaration* decl;
         bool first;    // one that a reference binds directly, before one that makes a value
+        bool binds;
     };
     std::vector<Candidate> candidates;
     NodePtr target;
@@ -4721,7 +4739,12 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
             if (own_cv && (*own_cv & ~*referent_cv)) continue;
             if (lvalue ? *referent_cv != 1u && !(own_cv && reference) : own_cv && reference) continue;
         }
-        const bool first = referent_cv ? own_cv && reference == lvalue : !own_cv || *own_cv == 0;
+        // `int&` binds no `const int&`, no `int&&` and no value.
+        const bool binds = !bound_cv || (!(own_cv.value_or(0) & ~*bound_cv)
+                                         && ((own_cv && reference) || *bound_cv == 1u || !bound_lvalue));
+        const bool first = referent_cv ? own_cv && reference == lvalue
+            : bound_to.type ? own_cv && binds && reference != bound_to.type->ref_is_rvalue
+                            : !dst_decl || !own_cv || *own_cv == 0;   // nothing is known: as they are declared
         // `operator const U*()` yields no `int*` ([temp.deduct.conv]/4).
         if (dst_cv) {
             const std::vector<unsigned> cv = deduced_pointer_cv(*w->children[0], names, *dst_cv);
@@ -4760,22 +4783,23 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
             if (!met.satisfied && !met.undecided) continue;
         }
         candidates.push_back({member.get(), std::move(mapping), std::move(pack_mapping),
-                              std::move(storage), names_parameter, decl, first});
+                              std::move(storage), names_parameter, decl, first, binds});
     }
     const auto better = [&](const Candidate& a, const Candidate& b) {
-        if (a.first != b.first && (referent_cv || !conversion_template_more_specialized(*b.member, *a.member, st_.target_info())))
-            return a.first;
-        if (conversion_template_more_specialized(*a.member, *b.member, st_.target_info()))
-            return true;
+        if (a.first != b.first && (referent_cv || bound_to.type)) return a.first;
+        if (conversion_template_more_specialized(*a.member, *b.member, st_.target_info())) return true;
+        if (conversion_template_more_specialized(*b.member, *a.member, st_.target_info())) return false;
+        if (a.first != b.first) return a.first;
         return a.decl && b.decl
-            && !conversion_template_more_specialized(*b.member, *a.member, st_.target_info())
             && is_more_constrained(a.decl->associated_constraints(), {}, {},
                                    b.decl->associated_constraints(), {}, {}, st_,
                                    a.decl->owning_scope, a.member->children[0].get(),
                                    b.member->children[0].get());
     };
     std::stable_sort(candidates.begin(), candidates.end(), better);
+    bool refused = false;
     for (Candidate& c : candidates) {
+        if (refused && !c.binds) continue;   // the caller reports the one that the object cannot call
         Function* f = instantiate_member_template_late(
                 *c.member, c.mapping, c.packs, cls, outer_inst, loc_src);
         if (f && (!c.names_parameter || dst->kind == TypeKind::Struct || dst->kind == TypeKind::Pointer)) {
@@ -4790,6 +4814,10 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
             if (!same) continue;
         }
         if (dbg) std::fprintf(stderr, "[conv-tmpl]   instantiated -> %p\n", (const void*)f);
+        if (f && usable && !usable(*f)) {
+            refused = true;
+            continue;
+        }
         if (f) {
             // Explicitness was copied from the instantiated declaration
             // by instantiate_member_template_late, including explicit(cond).
@@ -8247,7 +8275,11 @@ bool Lowerer::no_conversion_to_class(Class* to, Class* from, const IrNode& objec
     }
     if (!callable_select::class_declares_conversion_template(from, 0, /*class_yielding_only=*/true, allow_explicit))
         return true;
-    const Function* const made = instantiate_class_conversion_template(from, module_->types.struct_of(to), e);
+    const TypePtr target = module_->types.struct_of(to);
+    const Function* made = instantiate_class_conversion_template(
+        from, target, e, /*dst_bt=*/nullptr, /*dst_decl=*/nullptr, /*bound_to=*/{},
+        [&](const Function& f) { return takes_the_object(&f); });
+    if (!made) made = instantiate_class_conversion_template(from, target, e);   // one that does not take it, or none
     return made ? !takes_the_object(made)
                 : !callable_select::class_declares_conversion_template(from, 0, /*class_yielding_only=*/true);
 }

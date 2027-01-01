@@ -747,8 +747,8 @@ IrNodePtr Lowerer::convert_argument_via_user_function(
         }
         if (class_conversion && param_t->kind == TypeKind::Reference) {
             arg = apply_user_conversion(std::move(arg), param_t, src,
-                                        ConvInit::Copy, nullptr, nullptr,
-                                        &converted_by);
+                                        ConvInit::Copy, nullptr, nullptr, &converted_by,
+                                        InitCategory::AsWritten, /*bound_to=*/{param_t, parameter_ast});
             if (!arg || !arg->type) return arg;
             at = arg->type;
             if (at->kind == TypeKind::Reference) at = at->pointee;

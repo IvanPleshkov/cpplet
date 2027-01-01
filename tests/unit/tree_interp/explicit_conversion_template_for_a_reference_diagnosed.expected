@@ -1,0 +1,8 @@
+<unknown>:13:5: error: no viable conversion in copy-initialisation: the only conversion function of 'S' that matches is explicit: 'operator T<int>'
+<unknown>:14:5: error: no viable conversion in copy-initialisation: the only conversion function of 'S' that matches is explicit: 'operator T<int>'
+<unknown>:15:5: error: no viable conversion in copy-initialisation: the only conversion function of 'S' that matches is explicit: 'operator T<int>'
+<unknown>:16:5: error: no viable conversion in copy-initialisation: the only conversion function of 'S' that matches is explicit: 'operator T<int>'
+<unknown>:17:9: error: no viable conversion in copy-initialisation: the only conversion function of 'S' that matches is explicit: 'operator T<int>'
+<unknown>:18:14: error: no viable conversion in copy-initialisation: the only conversion function of 'S' that matches is explicit: 'operator T<int>'
+<unknown>:19:13: error: no viable conversion in copy-initialisation: the only conversion function of 'S' that matches is explicit: 'operator T<int>'
+<unknown>:20:13: error: no viable conversion in copy-initialisation: the only conversion function of 'S' that matches is explicit: 'operator T<int>'
