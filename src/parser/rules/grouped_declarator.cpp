@@ -112,6 +112,8 @@ bool decode(const Nodes& ns, std::size_t& at, Declarator& out, int depth,
         if (n->kind == NodeKind::BracketGroup) {
             suffix.push_back(Step{NodeKind::ArrayType, n});
             ++at;
+        } else if (n->kind == NodeKind::ParenGroup && !suffix.empty()) {
+            break;   // `int (*p)(int)(&f)`: no function returns a function and no array has one, so this is the initializer
         } else if (n->kind == NodeKind::ParenGroup) {
             Step step{NodeKind::FunctionType, n};
             ++at;
@@ -712,7 +714,12 @@ public:
                 && base->kind != NodeKind::QualifiedType
                 && !(prev && prev->kind == NodeKind::TokenKw))
                 return {};
-            if (!of_typedef && p.kind == NodeKind::Block && is_punct(term, PunctuatorId::Semicolon)
+            // `int (*p)(int)(&f);`, `int (&r)[3](a), i;`
+            const bool initialized = d.grouped && !of_typedef && !param_context && term
+                && (term->kind == NodeKind::ParenGroup || term->kind == NodeKind::ParenExpr)
+                && count + 1 < ns.size()
+                && (is_punct(ns[count + 1], PunctuatorId::Semicolon) || is_punct(ns[count + 1], PunctuatorId::Comma));
+            if (!of_typedef && p.kind == NodeKind::Block && (is_punct(term, PunctuatorId::Semicolon) || initialized)
                 && (base->kind == NodeKind::NameRef || base->kind == NodeKind::QualifiedName)) {
                 bool type_evidence = false;
                 for (const Step& step : d.steps) {
@@ -726,7 +733,7 @@ public:
             }
             if (!term && !param_context) return {};
             if (term && !(is_punct(term, PunctuatorId::Assign)
-                           || is_punct(term, PunctuatorId::Semicolon)
+                           || is_punct(term, PunctuatorId::Semicolon) || initialized
                            || (param_context && is_punct(term, PunctuatorId::Comma))
                            || (template_parameter && is_punct(term, PunctuatorId::Greater))
                            || term->kind == NodeKind::Block

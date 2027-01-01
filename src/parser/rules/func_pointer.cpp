@@ -165,6 +165,14 @@ NodePtr wrap_in_array_dims(NodePtr elem, const std::vector<Node*>& dims) {
     return elem;
 }
 
+// `(&f)` behind a declarator and in front of `;` or `,`: `int i, (*p)(int)(&f);`, `int i, (&r)[3](a);`. Behind a
+// name that is no type for certain the same tokens may be a chain of calls, `h(&x)(y)(z);`.
+bool is_initializer_in_parentheses(const Node& p, std::size_t k) {
+    const Node* const behind = peek(p, k, 1);
+    return p.children[k]->kind == NodeKind::ParenExpr
+        && (is_punct(behind, PunctuatorId::Semicolon) || is_punct(behind, PunctuatorId::Comma));
+}
+
 // `Type (*Name)(Params) [= Init] ;` → VarDecl.
 class FuncPointerDeclRule : public Rule {
 public:
@@ -241,6 +249,14 @@ public:
             init_idx = k;
             k = index_alive_offset(p, k, 1);
             if (k == static_cast<std::size_t>(-1)) return {};
+        } else if (is_initializer_in_parentheses(p, k)
+                   && (!is_expr_kind(t->kind)
+                       || (params_pg->children.size() == 1 && params_pg->children[0]
+                           && (params_pg->children[0]->kind == NodeKind::ParamList
+                               || (is_type_kind(params_pg->children[0]->kind)
+                                   && !is_expr_kind(params_pg->children[0]->kind)))))) {
+            init_idx = k;
+            k = index_alive_offset(p, k, 1);
         }
         // A `,` here ends this declarator inside a MULTI-DECLARATOR
         // list — `int (*fp)(void) = f, n = 1;`. `multi-decl` cannot
@@ -1592,6 +1608,9 @@ public:
             init_idx = index_alive_offset(p, k, 1);
             k = index_alive_offset(p, k, 2);
             if (k == static_cast<std::size_t>(-1)) return {};
+        } else if (!is_expr_kind(t->kind) && is_initializer_in_parentheses(p, k)) {
+            init_idx = k;
+            k = index_alive_offset(p, k, 1);
         }
         // `,` ends this declarator inside a multi-declarator list —
         // `int (*pa)[3] = &arr, n = 1;`. Same split as

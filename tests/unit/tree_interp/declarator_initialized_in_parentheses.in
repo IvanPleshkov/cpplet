@@ -1,0 +1,19 @@
+// `int (*p)(int)(&f);`, `int (&r)[3](a);`: a declarator in parentheses takes its value in parentheses too (#3523).
+struct K { int v; int get(int a) const { return v + a; } int add(int a) { return v += a; } }; int twice(int a) { return 2 * a; } int keep(K k) { return k.v; } K make(int a) { return K{a}; }
+int row[3] = {1, 2, 3}; K pair[2] = {{4}, {5}}; template<class T> T same(T a) { return a; }
+int (*at_file)(int)(&twice); int (&file_row)[3](row); static int (*const constant)(int)(twice); int (K::*file_member)(int)(&K::add); K (&file_pair)[2](pair); int first = 1, (*second)(int)(twice), (&third)[3](row);
+namespace n { int (*inside)(K)(keep); K (*maker)(int)(make); } inline int (&function)(int)(twice);
+template<class T> T from(T (&a)[2]) { T (&r)[2](a); T (*p)[2](&a); T (*f)(T)(same<T>); return f(r[0]) + (*p)[1]; }
+struct Calls { int n = 0; Calls& operator()(int* p) { n += *p; return *this; } Calls& operator[](int i) { n += i; return *this; } };
+int main() {
+    if (at_file(4) != 8 || file_row[2] != 3 || constant(1) != 2 || file_pair[1].v != 5 || second(3) != 6 || third[1] != 2 || function(5) != 10 || n::inside(K{6}) != 6 || n::maker(7).v != 7 || first != 1) return 50;
+    int (*p)(int)(&twice); int (&r)[3](row); int (*q)[3](&row); int (**pp)(int)(&p); int (*table[2])(int)(nullptr); table[1] = p; if (p(1) + r[1] + (*q)[2] + (*pp)(2) + table[1](1) != 13) return 51;
+    static int (*kept)(int)(twice); const int (&c)[3](row); int eight[2] = {8, 9}; int (&&moved)[2](static_cast<int (&&)[2]>(eight)); int (*none)()(0); void (*nothing)()(nullptr); if (kept(2) != 4 || c[0] != 1 || moved[1] != 9 || none || nothing) return 52;
+    int (K::*member)(int)(&K::add); int (K::*reader)(int) const(&K::get); K k{3}; if ((k.*member)(2) != 5 || (k.*reader)(1) != 6 || (k.*file_member)(1) != 6) return 53;
+    int i = 2, (*later)(int)(twice), (&also)[3](row), j(3); int (*one)(int)(twice), (*two)(int)(p), last = 4; if (later(i) + also[2] + j + one(1) + two(1) + last != 18) return 54;
+    int matrix[2][2] = {{1, 2}, {3, 4}}; int (*line)[2](matrix); int (&all)[2][2](matrix); if (line[1][0] != 3 || all[0][1] != 2) return 55;
+    int (*picked)(int)(i ? twice : same<int>); int (*generic)(int)(same<int>); int two_of[2] = {1, 2}; if (picked(1) != 2 || generic(9) != 9 || from(two_of) != 3) return 56;
+    int (*quiet)(int) noexcept(false) = twice; for (int (*f)(int)(twice); i < 5; ++i) j = f(j); if (quiet(1) != 2 || j != 24) return 57;
+    Calls h; int x = 1, *y = &x; h(&x)(&x); h(&x)[2](&x); h(y)[1][1]; if (*y) (void)(h); if (h.n != 9) return 58;
+    return 42;
+}

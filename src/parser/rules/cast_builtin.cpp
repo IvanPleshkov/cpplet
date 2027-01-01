@@ -124,6 +124,12 @@ public:
         // pure-builtin form is safe anywhere and keeps its historical
         // (unguarded) reach.
         if (!pure_builtin && i > 0 && !paren_group_may_start_cast(p, i)) return {};
+        // The parameters of `int (*p)(int) noexcept(false);` and of `int i, (*p)(int)(f);`.
+        const Node* const before = peek(p, i, -1);
+        const Node* const type = peek(p, i, -2);
+        if (pure_builtin && before && before->kind == NodeKind::ParenExpr
+            && ((type && is_type_kind(type->kind))
+                || comma_continues_declaration(p, index_alive_offset(p, i, -1)))) return {};
         // `auto` is never a valid cast destination — leaves room for
         // `decltype(auto)` to form via decltype-expr instead of being
         // mis-claimed as a `(auto) operand` cast.
