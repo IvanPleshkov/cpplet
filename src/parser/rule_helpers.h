@@ -1176,13 +1176,17 @@ inline bool left_is_expr_operand(const Node& parent, std::size_t i,
 // `template-decl` to hoist into the TemplateDecl's own RequiresClause
 // slot, because every CtorDef consumer reads the body as
 // `children.back()`. A NON-template ctor has no head to hoist into.
+// The `>` of a head that waits for an operator in it, `template <class U,
+// bool B = !v<U>>`, stands for it: `deduction-guide` made a guide without
+// parameters of what follows (#3554).
+inline bool closes_list(const Node* n);
 inline bool under_template_head(const Node& parent, std::size_t i) {
     constexpr std::size_t npos = static_cast<std::size_t>(-1);
     std::size_t cur = index_alive_offset(parent, i, -1);
     while (cur != npos) {
         const Node* n = parent.children[cur].get();
         if (!n) return false;
-        if (n->kind == NodeKind::TemplateParamList) return true;
+        if (n->kind == NodeKind::TemplateParamList || closes_list(n)) return true;
         if (n->kind == NodeKind::TokenKw) {
             switch (n->keyword_id) {
                 case KeywordId::Explicit:

@@ -1,0 +1,40 @@
+// #3554 The template head of a deduction guide with an operator in it, `template <class U, class = en<!whole<U>>>`,
+// was lost: what followed became a guide without template parameters, which took part for each `U`.
+template <bool, class T = void> struct en {}; template <class T> struct en<true, T> { using type = T; };
+template <bool B, class T = void> using en_t = typename en<B, T>::type;
+template <class T> constexpr bool whole = false; template <> constexpr bool whole<int> = true;
+
+template <class T> struct G { T v; template <class U> G(U, int) {} };
+template <class U, typename en<whole<U>, int>::type = 0> G(U, int) -> G<long long>;
+template <class U, typename en<!whole<U>, int>::type = 0> G(U, int) -> G<char>;
+
+template <class T> struct H { T v; template <class U> H(U, int) {} };   // the other way round
+template <class U, class = en_t<!whole<U>>, int = 0> H(U, int) -> H<char>;
+template <class U, class = en_t<sizeof(U) == 4 && whole<U>>> H(U, int) -> H<long long>;
+
+template <class T> struct I { T v; template <class U> I(U, int) {} };
+template <class U, int N = sizeof(U) * 2> explicit(N > 8) I(U, int) -> I<char[N]>;
+template <class U, bool B = !whole<U>> requires (B) I(U, char) -> I<char[3]>;
+
+template <class T> struct A { T v; template <class U, int N> A(const U (&)[N]) {} };
+template <class U, int N, en_t<(N > 2)>* = nullptr> A(const U (&)[N]) -> A<U[N]>;
+template <class U, int N, en_t<!(N > 2)>* = nullptr> A(const U (&)[N]) -> A<U>;
+
+struct Outer {
+    template <class T> struct In { T v; template <class U> In(U, int) {} };
+    template <class U, class = en_t<!whole<U>>> In(U, int) -> In<char>;
+    template <class U, class = en_t<+whole<U>>, int = 0> In(U, int) -> In<long long>;
+};
+template <class T> int f(T t) { return sizeof(Outer::In(t, 1)); }
+template <class T> int g(T t) { G x(t, 1); auto* p = new H(t, 1); int n = sizeof(x) * 10 + sizeof(decltype(*p)); delete p; return n; }
+
+int main() {
+    if (sizeof(G(1, 1)) != 8 || sizeof(G(1.5, 1)) != 1) return 50;
+    if (sizeof(H(1, 1)) != 8 || sizeof(H(1.5, 1)) != 1) return 51;
+    if (sizeof(I(1, 1)) != 8 || sizeof(I('a', 1)) != 2 || sizeof(I('a', 'b')) != 3) return 52;
+    int two[2] = {}, three[3] = {};
+    if (sizeof(A(two)) != 4 || sizeof(A(three)) != 12) return 53;
+    if (f(1) != 8 || f('a') != 1) return 54;
+    if (g(1) != 88 || g('a') != 11) return 55;
+    return 42;
+}
