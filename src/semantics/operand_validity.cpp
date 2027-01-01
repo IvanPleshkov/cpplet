@@ -1747,6 +1747,12 @@ private:
         return c && c->kind == DeclKind::Type && c->ast_node && c->ast_node->kind == NodeKind::ClassDecl;
     }
 
+    // Are the two one type, the cv and the reference included?
+    bool same_type(const TypeView& a, const TypeView& b) {
+        return a.kind == b.kind && a.ref == b.ref && a.is_const == b.is_const && a.is_volatile == b.is_volatile
+            && (a.kind == Kind::Class || a.kind == Kind::Enum
+                    ? same_named(a, b) : a.core && b.core && same_canonical_type(*a.core, *b.core, st_.target_info()));
+    }
     // What an operand of the type `t` can be to a built-in operation: itself, or what the
     // conversion functions of a class give that can be called for it ([over.match.oper]/3.3,
     // [over.match.conv]/1.1), the `explicit` ones for a `direct` initialisation. False where one of
@@ -1760,7 +1766,18 @@ private:
             return true;
         }
         std::vector<const Declaration*> todo{t.named}, seen;
+        std::vector<std::pair<const Declaration*, const Declaration*>> met;   // the functions, each with its class
         const Declaration* first = nullptr;
+        // [class.conv.fct]/5: the function of a class hides that of its base to the same type, whatever object each takes.
+        const auto hidden = [&](const Declaration& d, const Declaration& base) {
+            if (&base == t.named || d.is_template) return false;
+            const TypeView given = given_by_conversion(*d.ast_node->children[0], base.introduced_scope);
+            return given.core && std::any_of(met.begin(), met.end(), [&](const auto& m) {
+                if (m.second == &base || m.first->is_template || !class_derives(m.second, &base, st_)) return false;
+                const TypeView own = given_by_conversion(*m.first->ast_node->children[0], m.second->introduced_scope);
+                return own.core && same_type(own, given);
+            });
+        };
         while (!todo.empty()) {
             const Declaration* const c = todo.back();
             todo.pop_back();
@@ -1787,8 +1804,9 @@ private:
                 for (const Declaration* d : decls) {
                     if (!d || d->kind != DeclKind::Function || !d->ast_node) continue;
                     if (d->ast_node->children.empty() || !d->ast_node->children[0]) return false;
+                    met.emplace_back(d, c);
                     if (::conversion_refused(*d, st_)) continue;
-                    if (refuses_object(*d, t)) continue;
+                    if (refuses_object(*d, t) || hidden(*d, *c)) continue;
                     const PunctuatorId ref = d->ast_node->punct_id;
                     if (!first) first = d;
                     if (uneven && (d->is_const_method != first->is_const_method || ref != first->ast_node->punct_id
@@ -1917,7 +1935,7 @@ private:
         std::vector<BuiltInCandidate> candidates;
         for (const TypeView& v : x.given)
             if (fits(v) && promoted(v)) add_candidate(candidates, {*promoted(v), {}});
-        return built_in_tie({x}, candidates) || converts_by_deleted({x}, candidates);
+        return refuses_the_best({x}, candidates, [&](const auto& best) { return fits(x.given[best[0]]); });
     }
 
     // A condition is the initialisation of a `bool` ([conv.general]/4): of the functions that
@@ -2106,31 +2124,39 @@ private:
 
         bool several() const { return of_class && given.size() > 1; }
     };
-    // Is a set of conversion functions one that `built_in_tie` can weigh?
+    // Which of two conversion functions takes the object better, whatever they give ([over.match.best.general]/2.1)?
+    // 1: the one of `a`, which is not `const` as that of `b` is; 0: both alike. None: not known.
+    static std::optional<int> better_for_the_object(const TypeView& a, const TypeView& b) {
+        if (!a.by || !b.by) return a.by || b.by ? std::nullopt : std::optional<int>(0);
+        const Node &f = *a.by->ast_node, &g = *b.by->ast_node;
+        if (ast_helpers::has_explicit_object_parameter(f) || ast_helpers::has_explicit_object_parameter(g)
+            || f.punct_id != g.punct_id || f.is_volatile_method != g.is_volatile_method) return std::nullopt;
+        return int(b.by->is_const_method) - int(a.by->is_const_method);
+    }
+    // Is a set of conversion functions one that `best_built_in` can weigh?
     bool weighable(const BuiltInOperand& o) {
         if (!o.several()) return true;
         for (std::size_t i = 0; i < o.given.size(); ++i) {
             const TypeView& t = o.given[i];
             const std::optional<BuiltInParameter> p = promoted(t);
-            if (o.uneven || (!p && t.kind != Kind::Enum)) return false;
-            // The function of a base class that one of the class hides has its type.
+            if (!p && t.kind != Kind::Enum) return false;
             for (std::size_t j = 0; j < i; ++j)
-                if (similar(t, o.given[j]) != false && (!p || same_parameter(*p, *promoted(o.given[j])))) return false;
+                if (!better_for_the_object(t, o.given[j])) return false;
         }
         return true;
     }
     // Is none of the built-in candidates the best, or is the conversion that it needs ambiguous
     // ([over.match.oper]/3.3, [over.best.ics]/10)? They are those for the promoted types of the operands, as g++
-    // has them; the other ones of [over.built] can only add a tie.
-    bool built_in_tie(const std::vector<BuiltInOperand>& operands, const std::vector<BuiltInCandidate>& candidates) {
-        return !candidates.empty() && !best_built_in(operands, candidates);
-    }
-    // Does the best one convert an operand by a deleted function? That one takes part in the choice like any other.
-    bool converts_by_deleted(const std::vector<BuiltInOperand>& operands, const std::vector<BuiltInCandidate>& candidates) {
+    // has them; the other ones of [over.built] can only add a tie. Or does the best one convert an operand by a deleted
+    // function, which takes part in the choice like any other, or by one that gives what the operator does not take
+    // (`fits`), the `double` of `p[a]`: the conversion to the type of the parameter is not made ([over.match.oper]/7).
+    template <class Fits>
+    bool refuses_the_best(const std::vector<BuiltInOperand>& operands, const std::vector<BuiltInCandidate>& candidates, Fits fits) {
         const auto best = best_built_in(operands, candidates);
-        for (std::size_t i = 0; best && i < operands.size(); ++i)
+        if (!best) return !candidates.empty();
+        for (std::size_t i = 0; i < operands.size(); ++i)
             if (operands[i].of_class && is_deleted_conversion(operands[i].given[(*best)[i]])) return true;
-        return false;
+        return !fits(*best);
     }
     static bool is_deleted_conversion(const TypeView& t) { return t.by && t.by->is_deleted; }
     // The conversion function of each operand for the best candidate.
@@ -2142,7 +2168,14 @@ private:
             for (std::size_t f = 0; f < operands[i].given.size(); ++f) {
                 const TypeView& t = operands[i].given[f];
                 const Rank rank = conversion_rank(t, operands[i].zero, c[i]);
-                if (rank > best.rank || rank == Impossible) continue;
+                if (rank == Impossible) continue;
+                const int object = best.rank == Impossible ? 1
+                    : better_for_the_object(t, operands[i].given[best.function]).value_or(0);
+                if (object < 0 || (object == 0 && rank > best.rank)) continue;
+                if (object > 0) {
+                    best = {f, rank, false};
+                    continue;
+                }
                 // `Base*` is nearer to `void*` than `Derived*` ([over.ics.rank]/4.2).
                 const bool ordered = rank == best.rank && points(t) && points(operands[i].given[best.function])
                     && target_of(t).kind == Kind::Class && target_of(operands[i].given[best.function]).kind == Kind::Class
@@ -2241,7 +2274,13 @@ private:
             return std::any_of(o.given.begin(), o.given.end(), is_deleted_conversion); };
         if ((!l.several() && !r.several() && !deleted(l) && !deleted(r)) || (compound_assignment(op) && l.of_class)) return false;
         const auto candidates = built_in_candidates(op, subscript, l, r);
-        return candidates && (built_in_tie({l, r}, *candidates) || converts_by_deleted({l, r}, *candidates));
+        return candidates && refuses_the_best({l, r}, *candidates, [&](const auto& best) {
+            return fit_together(op, subscript, l, l.given[best[0]], r, r.given[best[1]]); });
+    }
+    // Does `l @ r` or `l[r]` take `x` and `y`, which the operands give?
+    bool fit_together(PunctuatorId op, bool subscript, const BuiltInOperand& l, const TypeView& x, const BuiltInOperand& r,
+                      const TypeView& y) {
+        return subscript ? (steps(x) && integral(y)) || (integral(x) && steps(y)) : !built_in_refuses(op, x, y, l.zero, r.zero);
     }
 
     template <class Keeps>
@@ -2265,8 +2304,7 @@ private:
         const auto moves = [&](const TypeView& x, const TypeView& y) {
             return moving && steps(x) && y.kind == Kind::Arithmetic; };
         const auto fits = [&](const TypeView& x, const TypeView& y) {
-            return subscript ? (steps(x) && integral(y)) || (integral(x) && steps(y))
-                             : !built_in_refuses(op, x, y, l.zero, r.zero); };
+            return fit_together(op, subscript, l, x, r, y); };
         const auto taken = [&](const TypeView& x, const TypeView& y) {
             return fits(x, y) || moves(x, y) || (either_way && moves(y, x)); };
         const std::vector<TypeView> left = l.given, right = r.given;

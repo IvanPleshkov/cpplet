@@ -1,0 +1,42 @@
+// #3505: of two conversion functions the one that takes the object better is the best for every built-in
+// operator, whatever the two give ([over.match.best.general]/2.1). `t + 1` was satisfied where that one is deleted.
+enum E { e0, e1 };
+template <class A> concept adds = requires(A a) { a + 1; };
+template <class A> concept negates = requires(A a) { -a; };
+template <class A> concept complements = requires(A a) { ~a; };
+template <class A> concept compares = requires(A a) { a < 1; };
+template <class A> concept indexes = requires(A a, int* p) { p[a]; };
+template <class A> concept points = requires(A a) { *a; };
+
+struct Issue { operator int&() = delete; operator const int&() const { static int i = 1; return i; } };
+struct Usable { operator int&() { static int i = 3; return i; } operator const int&() const = delete; };
+struct Alike { operator int&() const { static int i = 3; return i; } operator const int&() const { static int i = 4; return i; } };
+struct TwoWays { operator int() { return 5; } operator int() const { return 6; } };
+struct Real { operator double() { return 1.5; } operator int() const { return 2; } };
+struct Long { operator long() const { return 7; } operator short() = delete; };
+struct Enumeration { operator E() { return e1; } operator int() const = delete; };
+struct Pointer { operator int*() = delete; operator const int*() const { static int i = 8; return &i; } };
+struct Base { operator const int&() const { static int i = 9; return i; } };
+struct Derived : Base { operator int&() = delete; };
+
+int main() {
+    if (adds<Issue> || negates<Issue> || complements<Issue> || compares<Issue> || indexes<Issue>) return 50;
+    if (!adds<const Issue> || !negates<const Issue> || !compares<const Issue>) return 51;
+    if (!adds<Usable> || !complements<Usable> || adds<const Usable> || complements<const Usable>) return 52;
+    if (adds<Alike> || adds<const Alike>) return 53;
+    if (!adds<TwoWays> || !adds<const TwoWays>) return 54;
+    // `p[real]`: the better function gives a `double`, which is no index.
+    if (!adds<Real> || indexes<Real> || !indexes<const Real> || complements<Real> || !complements<const Real>) return 55;
+    if (adds<Long> || !adds<const Long>) return 56;
+    if (!adds<Enumeration> || adds<const Enumeration>) return 57;
+    if (points<Pointer> || !points<const Pointer>) return 58;
+    if (adds<Derived> || !adds<const Derived>) return 59;
+    TwoWays t;
+    const TwoWays c;
+    if (t + 1 != 6 || c + 1 != 7) return 60;
+    Usable u;
+    if (u + 1 != 4) return 61;
+    Real r;
+    if (r + 1 != 2.5) return 62;
+    return 42;
+}
