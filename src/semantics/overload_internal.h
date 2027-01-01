@@ -512,6 +512,11 @@ void by_value_param_views(const Node*& arg, const Node*& param, SymbolTable& st,
 // Each `decltype` in `n` becomes the type it denotes, where that is known.
 void name_decltypes(NodePtr& n, SymbolTable& st, const Scope* scope);
 
+// Names the types in `condition`, that of an exception specification with the arguments of a specialization in it: what an
+// alias stands for, the class that is deduced for `Box(t)`, and with `own_parameters`, where `scope` declares the
+// parameters of the function with their types, each `decltype(t)`.
+void name_types_of_condition(NodePtr& condition, SymbolTable& st, const Scope* scope, bool own_parameters);
+
 // Sum the per-position conversion ranks for an arg sequence against
 // a candidate's declared params. Returns kRankIncompat if any
 // position is incompatible; otherwise the sum. Un-inferable arg

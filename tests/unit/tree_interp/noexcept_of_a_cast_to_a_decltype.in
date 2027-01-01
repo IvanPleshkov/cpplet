@@ -1,0 +1,52 @@
+// #3553 `noexcept(decltype(N(t))(t))` asks the constructor of that type ([expr.type.conv]/2, [except.spec]/6):
+// the type was not read, and a call of nothing throws nothing.
+template <class T> struct N {
+    T v;
+    N(T x) noexcept(sizeof(T) == 4) : v(x) {}
+    N() noexcept(sizeof(T) == 1) : v() {}
+};
+template <class T> struct D { T v; D(T x) noexcept : v(x) {} ~D() noexcept(sizeof(T) == 4) {} };
+struct Int { int i; operator int() const { return i; } };
+template <class T> N<T> mk(T t) noexcept;
+template <class T> T&& dv() noexcept;
+template <bool B> struct bc { static constexpr bool v = B; };
+
+template <class T> constexpr int f(T t) {
+    N<T> n(t);
+    int r = 0;
+    r = r * 2 + noexcept(decltype(N(t))(t));
+    r = r * 2 + noexcept(decltype(N<T>(t)){t});
+    r = r * 2 + noexcept(decltype(mk(t))(t));
+    r = r * 2 + noexcept(decltype(n)(t));
+    r = r * 2 + noexcept(decltype(N(dv<T>()))(t));
+    r = r * 2 + noexcept(decltype(decltype(N(t))(t))(t));
+    r = r * 2 + noexcept((decltype(N(t)))t);
+    r = r * 2 + noexcept(static_cast<decltype(N(t))>(t));
+    r = r * 2 + noexcept(decltype(D(t))(t));
+    return r;
+}
+template <class T> int of_nothing(T t) { return noexcept(decltype(N(t))()) * 2 + noexcept(decltype(N(t)){}); }
+template <class T> int in_if(T t) { if constexpr (noexcept(decltype(N(t))(t))) return 1; else return 2; }
+template <class T> int as_argument(T t) { return bc<noexcept(decltype(N(t))(t))>::v ? 1 : 2; }
+template <class T> int specified(T t) noexcept(noexcept(decltype(N(t))(t))) { return 1; }
+template <class T> int reference(T t) { return noexcept(decltype((t))(t)); }
+
+int main() {
+    if (f(1) != 511) return 50;
+    if (f('a') != 0) return 51;
+    if (of_nothing(1) != 0 || of_nothing('a') != 3) return 52;
+    if (in_if(1) != 1 || in_if('a') != 2) return 53;
+    if (as_argument(1) != 1 || as_argument('a') != 2) return 54;
+    if (!noexcept(specified(1)) || noexcept(specified('a'))) return 55;
+    // Outside of a template, where the class is deduced later.
+    int i = 1;
+    char c = 'a';
+    N<char> n(c);
+    if (!noexcept(decltype(N(i))(i)) || noexcept(decltype(N(c))(c)) || noexcept(decltype(n)(c))) return 56;
+    if (noexcept(decltype(N(i))()) || !noexcept(decltype(N(c)){})) return 57;
+    if (noexcept((decltype(N(c)))c) || noexcept(decltype(D(c))(c))) return 58;
+    // A type that is no class, and an object that is converted.
+    Int o{3};
+    if (!noexcept(decltype(i)(c)) || noexcept(decltype(i)(o)) || !reference(1)) return 59;
+    return 42;
+}

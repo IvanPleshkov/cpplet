@@ -1,0 +1,40 @@
+// #3553 [except.spec]/13: the condition of a noexcept-specifier is that of the specialization, and `sizeof(Box<T>)` makes
+// the class. Where nothing else made it, or its arguments are deduced from `t`, the function read as one that may throw.
+template <class T> struct Box { T v; constexpr Box(T x) noexcept(sizeof(T) == 8) : v(x) {} };
+template <class T> T&& dv() noexcept;
+template <class T> constexpr bool big = sizeof(Box<T>) > 4;
+template <class T> struct is_big { static constexpr bool value = sizeof(Box<T>[2]) > 8; };
+
+template <class T> int plain(T) noexcept(sizeof(Box<T>) > 4) { return 1; }
+template <class T> int variable(T) noexcept(big<T>) { return 1; }
+template <class T> int trait(T) noexcept(is_big<T>::value) { return 1; }
+template <class T> int deduced(T t) noexcept(sizeof(Box(t)) > 4) { return 1; }
+template <class T> int type(T) noexcept(sizeof(decltype(Box(dv<T>()))) > 4) { return 1; }
+template <class T> int parameter(T t) noexcept(sizeof(Box<decltype(t)>(t)) > 4) { return 1; }
+template <class T> int both(T t) noexcept(sizeof(decltype(Box<decltype(t)>(t))) > 4) { return 1; }
+template <class T> int nested(T t) noexcept(noexcept(Box(t))) { return 1; }
+template <class... A> int pack(A... a) noexcept((noexcept(Box(a)) && ...)) { return 1; }
+struct S { template <class T> int m(T t) noexcept(sizeof(Box(t)) > 4) { return 1; } };
+
+// The same where the function is not called, and one class for each.
+template <class T> struct Own { T v; };
+template <class T> int first(T) noexcept(sizeof(Own<T>) > 4);
+template <class T> struct Fn { Fn(T) noexcept(sizeof(Own<Own<T>>) > 4) {} };
+template <class T> int ask(T t) { return noexcept(Fn(t)) ? 1 : 2; }
+
+int main() {
+    if (!noexcept(first(1LL)) || noexcept(first(1))) return 50;
+    if (!noexcept(Fn(1LL)) || noexcept(Fn(1)) || ask(1LL) != 1 || ask(1) != 2) return 51;
+    if (!noexcept(plain(1LL)) || noexcept(plain(1)) || noexcept(plain('a'))) return 52;
+    if (!noexcept(variable(1LL)) || noexcept(variable(1))) return 53;
+    if (!noexcept(trait(1LL)) || noexcept(trait(1))) return 54;
+    if (!noexcept(deduced(1LL)) || noexcept(deduced(1))) return 55;
+    if (!noexcept(type(1LL)) || noexcept(type(1))) return 56;
+    if (!noexcept(parameter(1LL)) || noexcept(parameter(1))) return 57;
+    if (!noexcept(both(1LL)) || noexcept(both(1))) return 58;
+    if (!noexcept(nested(1LL)) || noexcept(nested(1))) return 59;
+    if (!noexcept(pack(1LL, 2LL)) || noexcept(pack(1LL, 2)) || !noexcept(pack())) return 60;
+    if (!noexcept(S().m(1LL)) || noexcept(S().m(1))) return 61;
+    if (!noexcept(Box(1LL)) || noexcept(Box(1))) return 62;
+    return 42;
+}

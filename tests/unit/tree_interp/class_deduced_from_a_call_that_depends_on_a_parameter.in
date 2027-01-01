@@ -1,0 +1,31 @@
+// `Box(g(t))` in the signature of a template: each instance has the class that its own `g(t)` gives, not the one of the
+// first `g` that the name finds at the template.
+template <class T> struct Box { T v; Box(T x) noexcept : v(x) {} };
+template <int N> struct I { static constexpr int v = N; };
+
+template <class T> long long g(T) { return 1; }
+char g(char) { return 2; }
+
+template <class T> long long h(T) { return 1; }
+template <class T> requires (sizeof(T) < 4) char h(T) { return 2; }
+
+template <class T> int specification(T t) noexcept(sizeof(decltype(Box(g(t)))) > 4) { return 1; }
+template <class T> int constrained(T t) noexcept(sizeof(decltype(Box{h(t)})) > 4) { return 1; }
+template <class T> auto result(T t) -> I<sizeof(decltype(Box(g(t))))> { return {}; }
+template <class T> auto constrained_result(T t) -> I<sizeof(decltype(Box(h(t))))> { return {}; }
+template <class T> int of_a_member(T t) noexcept(sizeof(decltype(Box(g(t)).v)) > 4) { return 1; }
+template <class T> auto result_of_a_member(T t) -> I<sizeof(decltype(Box(g(t)).v))> { return {}; }
+template <class T> auto member_of_a_known_class(T) -> I<sizeof(decltype(Box<short>(1).v))> { return {}; }
+template <class T> int body(T t) { return sizeof(decltype(Box(g(t)))); }
+
+int main() {
+    if (!noexcept(specification(1)) || noexcept(specification('a'))) return 50;
+    if (!noexcept(constrained(1)) || noexcept(constrained('a'))) return 51;
+    if (decltype(result(1))::v != sizeof(long long) || decltype(result('a'))::v != 1) return 52;
+    if (decltype(constrained_result(1))::v != sizeof(long long) || decltype(constrained_result('a'))::v != 1) return 53;
+    if (!noexcept(of_a_member(1)) || noexcept(of_a_member('a'))) return 54;
+    if (body(1) != sizeof(long long) || body('a') != 1) return 55;
+    if (decltype(result_of_a_member(1))::v != sizeof(long long) || decltype(result_of_a_member('a'))::v != 1) return 56;
+    if (decltype(member_of_a_known_class(1))::v != sizeof(short)) return 57;
+    return 42;
+}

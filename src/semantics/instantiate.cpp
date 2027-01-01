@@ -1022,6 +1022,10 @@ bool refold_waiting_instances(SymbolTable& st, InstanceRegistry& registry, Diagn
                 inst->explicit_condition = nullptr;
             }
         }
+        if (inst->awaits_explicit_conditions) {
+            inst->awaits_explicit_conditions = semantics::decide_explicit_conditions(*inst->tree, st);
+            waiting |= inst->awaits_explicit_conditions;
+        }
         if (!inst->awaits_variable_pick) continue;
         const long no_verdict = semantics::variable_picks_without_a_verdict();
         const long no_type = semantics::arguments_without_a_type();

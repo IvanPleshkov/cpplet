@@ -1,0 +1,20 @@
+// The condition of `explicit(c)` is that of each specialization, also where it needs a class that nothing else has made.
+template <class T> struct Box { T v; Box(T x) noexcept(sizeof(T) == 1) : v(x) {} ~Box() noexcept(sizeof(T) < 4) {} };
+template <class T> struct S { explicit(noexcept(Box<T>(T(1)))) S(T) {} };
+template <class T> struct C { explicit(!noexcept(Box<T>(T(1)).v)) operator int() const { return 3; } T t{}; };
+template <class T> struct D { explicit(noexcept(Box<T>(T(1)))) D(T) {} explicit(!noexcept(Box<T>(T(1)))) D(T*) {} };
+template <class T> struct O { struct I { explicit(noexcept(Box<T>(T(1)))) I(T) {} }; };
+int over(S<char>) { return 1; } int over(double) { return 2; }
+int over2(S<short>) { return 1; } int over2(...) { return 2; }
+template <class T> int conv(T t) { S<T> s = t; (void)s; return 1; }
+template <class T> concept To = requires(T t) { [](S<T>){}(t); };
+int main() {
+    if (over('a') != 2) return 50;
+    if (over2(short(1)) != 1) return 51;
+    if (!__is_convertible(C<char>, int) || __is_convertible(C<int>, int)) return 52;
+    if (!__is_convertible(int, D<int>) || __is_convertible(int*, D<int>) || __is_convertible(char, D<char>) || !__is_convertible(char*, D<char>)) return 53;
+    if (!__is_convertible(int, O<int>::I) || __is_convertible(char, O<char>::I)) return 54;
+    if (conv(5) != 1) return 55;
+    if (!To<long> || To<char>) return 56;
+    return 42;
+}

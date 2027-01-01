@@ -10,6 +10,7 @@
 #include "semantics/lookup.h"
 #include "semantics/fold_variable_templates.h"
 #include "semantics/overload.h"
+#include "semantics/resolve_auto.h"
 #include "semantics/scope.h"
 #include "semantics/specialize.h"
 #include "semantics/substitute.h"
@@ -75,6 +76,7 @@ bool may_be_a_reference_in_an_instance(const Node& type) {
 }
 // The type of the argument `arg`, no reference ([expr.type]/1), and whether it is an lvalue.
 NodePtr ctad_argument_type(const Node& arg, SymbolTable& st, const Scope* scope, bool* lvalue = nullptr) {
+    if (typed_by_a_dependent_call(arg)) return nullptr;   // `Box(g(t))` in a template: each instance finds its own `g`
     UnevaluatedOperandScope typing(scope);
     NodePtr type = infer_operand_type(arg, st, scope);
     // `Box{…}` whose own arguments are not deduced yet has no type, and

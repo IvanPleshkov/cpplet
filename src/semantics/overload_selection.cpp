@@ -63,14 +63,27 @@ bool return_needs_deduction(const Node& n) {
     return false;
 }
 
-void name_decltypes(NodePtr& n, SymbolTable& st, const Scope* scope) {
+// `in_answer`: `n` is a part of the type of a `decltype`, `Box<decltype(t)>` for `decltype(Box<decltype(t)>(t))`; what stands
+// for that one may hold it again.
+static void name_decltypes(NodePtr& n, SymbolTable& st, const Scope* scope, bool in_answer) {
     if (!n) return;
-    if (n->kind != NodeKind::DecltypeExpr) {
-        for (NodePtr& c : n->children) name_decltypes(c, st, scope);
-        return;
+    if (n->kind == NodeKind::DecltypeExpr) {
+        if (tree_has_dependent_name_ref(*n)) return;
+        NodePtr type = infer_decltype_type(*n, st, scope, st.instance_registry());
+        if (!type) return;
+        n = std::move(type);
+        if (in_answer || n->kind == NodeKind::DecltypeExpr) return;
+        in_answer = true;
     }
-    if (tree_has_dependent_name_ref(*n)) return;
-    if (NodePtr type = infer_decltype_type(*n, st, scope, st.instance_registry())) n = std::move(type);
+    for (NodePtr& c : n->children) name_decltypes(c, st, scope, in_answer);
+}
+
+void name_decltypes(NodePtr& n, SymbolTable& st, const Scope* scope) { name_decltypes(n, st, scope, false); }
+
+void name_types_of_condition(NodePtr& condition, SymbolTable& st, const Scope* scope, bool own_parameters) {
+    if (own_parameters) name_decltypes(condition, st, scope);
+    reduce_alias_types_deep(condition, st);
+    if (semantics::deduce_classes_in(st, *condition, scope)) reduce_alias_types_deep(condition, st);
 }
 
 namespace {
@@ -1276,9 +1289,19 @@ bool expression_provably_selects_deleted(const Node& e, SymbolTable& st, const S
     const bool comparison = use.comparison, builtin_fallback = use.builtin_fallback;
     std::vector<NodePtr> types;
     if (!typed(operands, types)) return false;
-    if (throwing)
-        if (const Declaration* const chosen = choose_operator(e, st, scope, &e).function)
-            if (declared_throwing(*chosen, st, nullptr)) return true;
+    if (throwing) {
+        const OperatorChoice choice = choose_operator(e, st, scope, &e);
+        if (choice.function && declared_throwing(*choice.function, st, nullptr)) return true;
+        if (choice.function && choice.function->is_template) {
+            // `noexcept(sizeof(T) > 4)` is asked with the arguments that are deduced.
+            std::vector<const Node*> given = operands;
+            if (choice.reversed) std::reverse(given.begin(), given.end());
+            if (choice.member) given.erase(given.begin());
+            UnevaluatedOperandScope unevaluated(scope);
+            const PickResult pick = pick_best({choice.function}, given, st, scope, nullptr, registry);
+            if (pick.template_decl && declared_nothrow(*pick.template_decl, st, &pick, given.size()) == false) return true;
+        }
+    }
     const auto barred = [&](const Declaration* d, bool member, const Declaration* object_class = nullptr) {
         return (member ? deleted_or_inaccessible(d, access_from, object_class, st) : decl_is_deleted(d))
             || (comparison && d && defaulted_comparison_is_deleted(*d, st))

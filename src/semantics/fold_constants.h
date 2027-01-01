@@ -547,8 +547,8 @@ void stamp_exception_specs(Node& root, SymbolTable& st);
 // Puts `true` or `false` in for `c` of `explicit(c)` ([dcl.fct.spec]/3) before each member of a
 // class in `tree` and stamps its Declaration: the scope builder and the IR read a literal only
 // (`explicit_condition_is_false`). A condition that cannot be computed stays. The TU, and each
-// instance when it is made.
-void decide_explicit_conditions(Node& tree, SymbolTable& st);
+// instance when it is made. True where one may have a value later, when a class it asked for is made.
+bool decide_explicit_conditions(Node& tree, SymbolTable& st);
 
 // #2943 — pass 3: a `noexcept(e)` whose operand depends on a template
 // parameter ([temp.dep.constexpr]/3: `noexcept(T())`, `noexcept(f())`

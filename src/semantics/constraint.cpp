@@ -6360,7 +6360,8 @@ bool put_values_of_constraints(const Node& from, NodePtr& to, const Substitution
 // The value of `expr`, which names no template parameter, with every template of the
 // translation unit at hand: `C<int>::v` of a base of the class, `C<int>{}` converted to an
 // arithmetic type, `C<int>{}.v`.
-// `trait_waits`: it has none, and rests on a trait of the compiler that has no answer yet.
+// `trait_waits`: it has none, and rests on a trait of the compiler that has no answer yet, or on a class that is not made
+// yet and is asked for, `big<T>` with `sizeof(Box<T>) > 4`.
 NodePtr constant_with_all_templates(const Node& expr, SymbolTable& st, const Scope* scope, bool* trait_waits = nullptr) {
     if (!st.tu_root() || tree_has_dependent_name_ref(expr)) return nullptr;
     // `!N` with 0 for `N` names nothing any more.
@@ -6377,7 +6378,10 @@ NodePtr constant_with_all_templates(const Node& expr, SymbolTable& st, const Sco
         if (NodePtr value = semantics::try_fold_constant(*wrapper.children[0], st, scope, /*enumerators=*/true)) return value;
         // `v = is_same_v<T, U>` is a trait of the compiler once the names are gone,
         // and its answer may name the next template (`conditional_t<…>::value`).
-        if (!semantics::holds_type_trait(wrapper)) return nullptr;
+        if (!semantics::holds_type_trait(wrapper)) {
+            if (trait_waits && !semantics::in_final_fold() && semantics::request_classes_of_objects(wrapper, st)) *trait_waits = true;
+            return nullptr;
+        }
         std::string shape;
         append_node_shape(wrapper, shape);
         if (shape == before) break;

@@ -7,6 +7,7 @@
 #include "ir/constant_evaluator.h"
 #include "ir/ir.h"
 #include "ir/softfloat.h"
+#include "semantics/apply_ctad.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/bind_capture_types.h"
 #include "semantics/ast_layout.h"
@@ -7267,6 +7268,13 @@ bool holds_type_trait(const Node& n) {
 bool request_classes_of_objects(const Node& n, SymbolTable& st) {
     bool waits = false;
     for (const auto& c : n.children) if (c && request_classes_of_objects(*c, st)) waits = true;
+    // `sizeof(Box<T>)`, which needs it complete.
+    if (n.kind == NodeKind::SizeofType && !n.children.empty() && n.children[0]) {
+        const Node* type = n.children[0].get();
+        while ((type->kind == NodeKind::ArrayType || type->kind == NodeKind::QualifiedType || type->kind == NodeKind::ReferenceType
+                || type->kind == NodeKind::ParenExpr) && !type->children.empty() && type->children[0]) type = type->children[0].get();
+        return request_class_and_bases(*type, st, &st.root()) || waits;
+    }
     if (n.kind != NodeKind::CallExpr || n.children.size() != 2 || !n.children[0]) return waits;
     const Node& made = *n.children[0];
     const Declaration* const of = made.kind == NodeKind::TemplateId && !made.children.empty() && made.children[0]
@@ -7303,7 +7311,7 @@ std::optional<bool> decide_for_call(const IndexedDecl& d, const Node& call,
     // (`sizeof(typename W<long>::type)`) is read through the primary's
     // body, as `function_is_nothrow` and a substituted constraint atom
     // read it.
-    reduce_alias_types_deep(condition, st);
+    overload_internal::name_types_of_condition(condition, st, in, in != d.scope);
     // #2943 — a condition over a dependent `noexcept(e)` operand
     // (`noexcept(noexcept(T()))`) waited on the pattern; with the
     // arguments substituted its operand is the selected
@@ -7748,7 +7756,7 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
             }
         }
     }
-    std::string_view name = callee_name(callee);
+    const std::string_view name = callee_name(callee);
     // `f(1)` of an object `f` calls no function of that name, wherever one is declared:
     // `expression_proven_throwing` reads the operator function.
     if ((callee.kind == NodeKind::NameRef || callee.kind == NodeKind::QualifiedName) && index.lookup(name)) {
@@ -7762,37 +7770,6 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
     if (callee.kind == NodeKind::MemberAccess && index.lookup(name)) {
         if (!st && index.names_object(name)) return Throws::Undecided;
         if (st && callee_is_object(*st, callee, scope)) return Throws::No;
-    }
-    // #3166 — `decltype(x)(…)` constructs x's declared type
-    // ([dcl.type.decltype]/1.3: an unparenthesized id-expression names
-    // the declared type of the entity), so it calls that class's
-    // constructor, read like `Thr(…)`. Before pins nothing names x.
-    if (callee.kind == NodeKind::DecltypeExpr && callee.children.size() == 1
-        && callee.children[0] && callee.children[0]->kind == NodeKind::NameRef) {
-        if (!st) return Throws::Undecided;
-        const Declaration* d = callee.children[0]->resolved_decl;
-        const Node* var = d ? d->ast_node.get() : nullptr;
-        if (var && (var->kind == NodeKind::ParamDecl || var->kind == NodeKind::VarDecl)
-            && var->children.size() >= 2 && var->children[0]) {
-            const Node* t = through_pinned_aliases(var->children[0].get());
-            if (t && ast_helpers::is_auto_builtin(*t)) {
-                // A deduced declaration's type is the initializer's: read
-                // when that constructs a named class (`auto t = Thr{};`),
-                // otherwise nothing here reads it.
-                const Node* init = var->kind == NodeKind::VarDecl && var->children.size() >= 3
-                    ? var->children[2].get() : nullptr;
-                const Node* ctor = init && init->kind == NodeKind::CallExpr
-                    && !init->children.empty() ? init->children[0].get() : nullptr;
-                if (ctor && ctor->resolved_decl
-                    && ctor->resolved_decl->kind == DeclKind::Type) {
-                    name = callee_name(*ctor);
-                } else if (!settle) {
-                    return Throws::Undecided;
-                }
-            } else if (t) {
-                name = callee_name(*t);
-            }
-        }
     }
     if (callee.kind == NodeKind::MemberAccess && callee.is_destructor_name) {
         if (!st) return Throws::Undecided;
@@ -7821,6 +7798,9 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
                 return d.fn->kind == NodeKind::CtorDecl || d.fn->kind == NodeKind::CtorDef; })) return Throws::Undecided;
         const NodePtr in_parens = st ? list_as_arguments(callee, *call.children[1], index, *st, scope) : nullptr;
         const NodePtr deduced = st ? specialization_copied(callee, *call.children[1], *st, scope) : nullptr;
+        // `Box(1)`: the class is deduced later, and with it what its constructor says.
+        if (st && !deduced && is_undeduced_class(callee, scope) && (!settle || g_a_later_fold_answers))
+            return settle ? Throws::Later : Throws::Undecided;
         const std::optional<bool> nothrow = st
             ? construction_nothrow(deduced ? *deduced : callee, in_parens ? *in_parens : *call.children[1], *st, scope,
                                    &waits)
@@ -8170,9 +8150,18 @@ Throws operand_may_throw(const Node& n, const NoexceptIndex& index, SymbolTable*
             break;
     }
     Throws out = Throws::No;
+    // `decltype(X(t))(t)` calls what `X<int>(t)` calls: the type says which constructor.
+    if ((n.kind == NodeKind::CallExpr || n.kind == NodeKind::CastExpr || n.kind == NodeKind::NamedCast) && n.children.size() == 2
+        && n.children[0] && n.children[0]->kind == NodeKind::DecltypeExpr) {
+        if (!st) return Throws::Undecided;
+        bool unknown = false;
+        if (const NodePtr read = with_type_of_decltype(n, *st, scope, unknown)) return operand_may_throw(*read, index, st, scope, settle);
+        if (unknown && !settle) return Throws::Undecided;
+        if (unknown && g_a_later_fold_answers) out = Throws::Later;
+    }
     if (n.kind == NodeKind::CallExpr) {
-        out = merge(call_may_throw(n, index, st, scope, settle),
-                    temporary_destructor_may_throw(n, index, st, scope, settle));
+        out = merge(out, merge(call_may_throw(n, index, st, scope, settle),
+                               temporary_destructor_may_throw(n, index, st, scope, settle)));
     }
     if (n.kind == NodeKind::NewExpr) out = new_may_throw(n, st, scope, settle);
     if (n.kind == NodeKind::DeleteExpr) out = delete_may_throw(n, st, scope, settle);
@@ -8611,7 +8600,8 @@ static NodePtr* explicit_condition(Node& mods, const Node*& declared) {
     return found;
 }
 
-static void decide_explicit_conditions(Node& n, SymbolTable& st, Scope* cls) {
+static bool decide_explicit_conditions(Node& n, SymbolTable& st, Scope* cls) {
+    bool waits = false;
     if (n.kind == NodeKind::ClassDecl) {
         cls = st.scope_for(&n);
         if (cls && cls->kind != ScopeKind::Class) cls = nullptr;
@@ -8634,15 +8624,18 @@ static void decide_explicit_conditions(Node& n, SymbolTable& st, Scope* cls) {
                     for (Declaration* const d : decls)
                         if (d && d->ast_node == declared) d->is_explicit = *v;
                 }
+            } else {
+                waits = !tree_has_dependent_name_ref(**condition);
             }
         }
     }
     for (const auto& c : n.children)
-        if (c) decide_explicit_conditions(*c, st, cls);
+        if (c && decide_explicit_conditions(*c, st, cls)) waits = true;
+    return waits;
 }
 
 // Contract in fold_constants.h.
-void decide_explicit_conditions(Node& tree, SymbolTable& st) { decide_explicit_conditions(tree, st, nullptr); }
+bool decide_explicit_conditions(Node& tree, SymbolTable& st) { return decide_explicit_conditions(tree, st, nullptr); }
 
 const Node* exception_spec_of(const Node& fn) {
     return exception_spec_child(const_cast<Node&>(fn));

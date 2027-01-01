@@ -79,6 +79,8 @@ struct Instance {
     // `explicit(c)` of a constructor template, with the arguments of this instance, where the value of `c` waits for a
     // class: `!is_convertible_v<decltype(get<0>(t)), T>`. Till it is known `decl` is explicit. The same pass asks again.
     NodePtr explicit_condition;
+    // The same for the constructors and the conversion functions in the tree of a class.
+    bool awaits_explicit_conditions = false;
     // True once `instantiate_all` has scanned this instance's body for
     // nested TemplateId requests. Guards against re-scanning the same
     // tree on every cache hit — instances whose body still contains

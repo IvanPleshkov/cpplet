@@ -398,6 +398,6 @@ void read_constants_of_specializations(Node& tree, SymbolTable& st, const Scope*
 
 // The value of `expr`, which names no template parameter, converted to `bool`, read with every
 // template of the translation unit at hand. None where it cannot be computed; `trait_waits`
-// says that a trait of the compiler has no answer yet.
+// says that a trait of the compiler has no answer yet, or that a class it asked for is not made yet.
 std::optional<bool> condition_with_all_templates(const Node& expr, SymbolTable& st, const Scope* scope,
                                                  bool* trait_waits = nullptr);

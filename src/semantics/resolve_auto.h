@@ -162,6 +162,10 @@ int resolve_auto_types(SymbolTable& st, Node& root);
 bool resolve_auto_var_decl(Node& vd, SymbolTable& st, const Scope* scope);
 bool type_has_auto_placeholder(const Node& t);
 
+// Is the type of `e`, an expression in a template, the one of a call `f(t)` whose function each specialization finds by its
+// arguments ([temp.dep.candidate])? What the name finds here is one candidate, and may be another function.
+bool typed_by_a_dependent_call(const Node& e, int depth = 0);
+
 // `auto* p = 1;`, `auto* f() { return 1; }`: is there known to be no `auto` that makes a pointer of
 // `type`, as long as the type of `init` has none where the pattern has a `*` ([dcl.type.auto.deduct]/3)?
 // `why` names both. False for a pattern without a `*` and while the type of `init` is not known.

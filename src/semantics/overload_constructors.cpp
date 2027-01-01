@@ -4337,9 +4337,32 @@ static bool call_operator_proven_throwing(const Node& object, const Node& type, 
     return false;
 }
 
+// See overload.h.
+NodePtr with_type_of_decltype(const Node& e, SymbolTable& st, const Scope* scope, bool& unknown) {
+    const bool cast = e.kind == NodeKind::CastExpr || (e.kind == NodeKind::NamedCast && e.keyword_id == KeywordId::StaticCast);
+    if ((e.kind != NodeKind::CallExpr && !cast) || e.children.size() != 2 || !e.children[0] || !e.children[1]
+        || e.children[0]->kind != NodeKind::DecltypeExpr) return nullptr;
+    NodePtr type = infer_decltype_type(*e.children[0], st, scope, st.instance_registry());
+    if (!type || type->kind == NodeKind::DecltypeExpr || tree_has_dependent_name_ref(*type) || semantics::is_undeduced_class(*type, scope)) {
+        unknown = true;
+        return nullptr;
+    }
+    auto read = std::make_unique<Node>();
+    copy_node_payload(*read, e, CopyResolvedDecl::Yes);
+    // `T(x)` is the cast `(T)x` ([expr.type.conv]/2), also for a `T` that is a reference.
+    const bool of_one = e.kind == NodeKind::CallExpr && e.children[1]->kind == NodeKind::ArgList && e.children[1]->children.size() == 1
+        && e.children[1]->children[0] && type->kind != NodeKind::NameRef && type->kind != NodeKind::QualifiedName && type->kind != NodeKind::TemplateId;
+    if (of_one) read->kind = NodeKind::CastExpr;
+    read->children.push_back(std::move(type));
+    read->children.push_back(deep_copy(of_one ? *e.children[1]->children[0] : *e.children[1]));
+    return read;
+}
+
 bool expression_proven_throwing(const Node& e, SymbolTable& st, const Scope* scope,
                                 const Scope* definition_scope) {
     const UnevaluatedOperandScope unevaluated(scope);
+    bool unknown = false;
+    if (const NodePtr read = with_type_of_decltype(e, st, scope, unknown)) return expression_proven_throwing(*read, st, scope, definition_scope);
     switch (e.kind) {
     case NodeKind::ThrowExpr:
         return true;
@@ -4654,7 +4677,7 @@ bool function_is_nothrow(const Node& function, SymbolTable& st,
             // (`sizeof(typename W<long>::type)`, `U = typename
             // W<T>::type`) is read through the primary's body, as a
             // substituted constraint atom is (constraint.cpp).
-            reduce_alias_types_deep(substituted, st);
+            name_types_of_condition(substituted, st, scope, scope != outer);
         }
     }
     const Node& condition = substituted ? *substituted : *spec->children[0];

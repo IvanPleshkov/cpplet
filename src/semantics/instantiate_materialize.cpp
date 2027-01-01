@@ -2742,7 +2742,7 @@ Instance* materialize_one(const Node& template_decl,
     }
     inst->awaits_variable_pick |= semantics::variable_picks_without_a_verdict() != still_no_verdict
         || semantics::arguments_without_a_type() != still_no_type;
-    semantics::decide_explicit_conditions(*inst->tree, st);
+    inst->awaits_explicit_conditions = semantics::decide_explicit_conditions(*inst->tree, st);
 
     // C++20 pack-capture lambdas — per-instance closure synthesis.
     // The original closure class lives at root with no fields (we

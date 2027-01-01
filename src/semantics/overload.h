@@ -495,6 +495,10 @@ bool callee_is_object(SymbolTable& st, const Node& name, const Scope* scope, con
 bool expression_proven_throwing(const Node& expr, SymbolTable& st, const Scope* scope,
                                 const Scope* definition_scope);
 
+// `decltype(e)(x)`, `decltype(e){x}` and the casts to it, with the type that stands for. Null for any other expression, and
+// where the type is not known: `unknown` is set then.
+NodePtr with_type_of_decltype(const Node& expr, SymbolTable& st, const Scope* scope, bool& unknown);
+
 // Does the initialization of an object of the class `type` from the expressions of `list`, with
 // the destruction of the object, a `temporary`, call no function that may throw? Null for any
 // other type and where it is not known; `waits` as below.

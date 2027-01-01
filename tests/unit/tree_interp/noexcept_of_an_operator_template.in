@@ -1,0 +1,36 @@
+// #3553 `noexcept(a + b)` with an operator that is a template: its condition is that of the specialization
+// ([except.spec]/13). It was not asked, so the expression could not throw.
+template <class T> struct Box { T v; };
+struct S {};
+template <class T> int operator+(S, T) noexcept(sizeof(T) > 4) { return 1; }
+template <class T> int operator+(T, S) noexcept(sizeof(Box<T>) == 1) { return 1; }
+struct V {
+    template <class T> int operator-(T) noexcept(sizeof(T) > 4) { return 1; }
+    template <class T> int operator[](T) noexcept(sizeof(Box<T>) > 4) { return 1; }
+    template <class T> int operator()(T) noexcept(sizeof(T) > 4) { return 1; }
+};
+template <class T> Box<T> operator*(Box<T> a, Box<T> b) noexcept(noexcept(a.v * b.v)) { return {a.v * b.v}; }
+template <class T> Box<T> operator-(Box<T> a) noexcept(sizeof(T) == 1) { return a; }
+template <class T> Box<T>& operator++(Box<T>& a) noexcept(sizeof(T) == 1) { return a; }
+template <class T> Box<T> operator++(Box<T>& a, int) noexcept(sizeof(T) == 4) { return a; }
+template <class T> bool operator==(Box<T>, int) noexcept(sizeof(T) == 1) { return true; }
+struct Num { int n; Num operator*(Num o) const { return {n * o.n}; } };
+template <class T> int in_a_template(Box<T> a) { return noexcept(a * a) * 2 + noexcept(-a); }
+
+int main() {
+    if (noexcept(S() + 1) || !noexcept(S() + 1LL)) return 50;
+    if (noexcept(1 + S()) || !noexcept('a' + S())) return 51;
+    if (noexcept(V() - 1) || !noexcept(V() - 1LL)) return 52;
+    if (noexcept(V()[1]) || !noexcept(V()[1LL])) return 53;
+    if (noexcept(V()(1)) || !noexcept(V()(1LL))) return 54;
+    Box<int> i{1};
+    Box<char> c{'a'};
+    Box<Num> n{{1}};
+    if (!noexcept(i * i) || noexcept(n * n)) return 55;
+    if (noexcept(-i) || !noexcept(-c)) return 56;
+    if (noexcept(++i) || !noexcept(++c) || !noexcept(i++) || noexcept(c++)) return 57;
+    // The rewritten ones, `1 == c` and `c != 1`.
+    if (noexcept(i == 1) || !noexcept(c == 1) || noexcept(1 == i) || !noexcept(1 == c) || noexcept(i != 1) || !noexcept(c != 1)) return 58;
+    if (in_a_template(i) != 2 || in_a_template(c) != 3 || in_a_template(n) != 0) return 59;
+    return 42;
+}

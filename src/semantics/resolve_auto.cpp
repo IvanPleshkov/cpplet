@@ -1503,9 +1503,9 @@ static NodePtr pointee_for_pointer_pattern(const Node& type, NodePtr inferred, S
     return match_pointer_pattern(type, std::move(inferred), st, scope, reg, refused);
 }
 
-// Is the type of `e`, an expression in a template, the one of a call `f(t)` whose function each specialization finds by its
-// arguments ([temp.dep.candidate])? What the name finds here is one candidate, and may be another function.
-bool typed_by_a_dependent_call(const Node& e, int depth = 0) {
+}  // namespace
+
+bool typed_by_a_dependent_call(const Node& e, int depth) {
     switch (e.kind) {
         case NodeKind::NameRef: {   // `auto r = f(t); return r;`
             const Node* const v = e.resolved_decl && e.resolved_decl->kind == DeclKind::Variable ? e.resolved_decl->ast_node.get() : nullptr;
@@ -1528,6 +1528,8 @@ bool typed_by_a_dependent_call(const Node& e, int depth = 0) {
     return std::any_of(e.children.begin(), e.children.end(),
                        [&](const NodePtr& c) { return c && typed_by_a_dependent_call(*c, depth); });
 }
+
+namespace {
 
 // ... of a `return` in `n`, the body of a function?
 bool returns_a_dependent_call(const Node& n) {

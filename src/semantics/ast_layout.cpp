@@ -179,7 +179,7 @@ bool type_shape(const Node& t, const Scope* scope, Ctx& c, int depth,
             return true;
         }
         case NodeKind::DecltypeExpr: {
-            NodePtr denoted = infer_decltype_type(t, c.st, scope);
+            NodePtr denoted = infer_decltype_type(t, c.st, scope, c.st.instance_registry());
             return denoted && type_shape(*denoted, scope, c, depth + 1,
                                          out, rec_out);
         }
@@ -623,7 +623,7 @@ SizeAlign layout_of(const Node& type, SymbolTable& st, const Scope* scope, AstLa
             resolved = true;
             break;
         }
-        denoted = infer_decltype_type(*t, st, scope);
+        denoted = infer_decltype_type(*t, st, scope, st.instance_registry());
         t = denoted.get();
     }
     // sizeof/alignof ask for the referent, even through an alias or
