@@ -6094,8 +6094,12 @@ static NodePtr fold_intrinsic_call(const Node& call, SymbolTable& st, std::strin
             const bool alias = c && c->ast_node
                 && ast_helpers::alias_target_of(*c->ast_node);
             if (!alias && (t.kind != NodeKind::TemplateId || (c && !c->is_template))) return c;
-            const Declaration* inst = class_instance_for_type(
-                t, st, enclosing_scope ? enclosing_scope : &st.root(), st.instance_registry());
+            const Scope* const from = enclosing_scope ? enclosing_scope : &st.root();
+            // `remove_cv_t<std::nullptr_t>` names no class, and none is made for it.
+            const Node* meant = alias ? peel_type_alias_chain(&t, st, from, st.instance_registry()) : nullptr;
+            if (meant && meant->kind == NodeKind::DecltypeExpr) meant = type_behind_alias_template(*meant, st);
+            if (meant && (meant->kind == NodeKind::BuiltinType || meant->kind == NodeKind::PointerType)) return nullptr;
+            const Declaration* inst = class_instance_for_type(t, st, from, st.instance_registry());
             if (!inst || inst->is_template) awaits = true;
             return inst;
         };

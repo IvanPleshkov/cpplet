@@ -1,0 +1,27 @@
+// `is_base_of_v<remove_cvref_t<std::nullptr_t>, Ring<int>::iterator>`: no class is made for `std::nullptr_t`, and the
+// answer waited for one: "cannot determine the value of this concept-id".
+#include <cstddef>
+#include <type_traits>
+template <class T> class Ring {
+    template <bool K> class it { public: T* p = nullptr; };
+public:
+    using iterator = it<false>;
+};
+struct Base {};
+template <class T> struct Open { template <bool K> struct it : Base { T* p; }; using iterator = it<true>; };
+template <class A, class B> concept from = std::is_base_of_v<std::remove_cvref_t<A>, std::remove_cvref_t<B>>;
+template <class A, class B> concept from_one = std::is_base_of_v<std::remove_cv_t<A>, B>;
+using Null = decltype(nullptr);
+using Pointer = std::add_pointer_t<int>;
+template <class A> int row() {
+    return from<A, Ring<int>::iterator> + from<A, Ring<long>::iterator&> + from_one<A, Ring<char>::iterator>
+        + 10 * (from<A, Open<int>::iterator> + from<const A&, Open<long>::iterator> + from_one<A, Open<char>::iterator>);
+}
+
+int main() {
+    if (row<std::nullptr_t>() != 0 || row<const std::nullptr_t>() != 0 || row<Null>() != 0) return 50;
+    if (row<int>() != 0 || row<Pointer>() != 0 || row<int*>() != 0) return 51;
+    if (row<Base>() != 30) return 52;
+    if (from<Ring<int>::iterator, std::nullptr_t> || !from<Ring<int>::iterator, Ring<int>::iterator>) return 53;
+    return 42;
+}
