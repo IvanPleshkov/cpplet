@@ -809,8 +809,10 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
             if (!filled) return false;
             // `bool = (sizeof(T) > 1)` as the `true` a written one is by now:
             // the path `Out<int>::M<char, …>` is looked up with values.
+            // (`const int& R = c` is `c`, not its value.)
             if (in_a_class
-                && params.children[i]->kind == NodeKind::TemplateNonTypeParam) {
+                && params.children[i]->kind == NodeKind::TemplateNonTypeParam
+                && !semantics::nttp_param_is_reference(*params.children[i])) {
                 if (NodePtr value = semantics::fold_template_arg(
                         *filled, st.target_info())) {
                     filled = std::move(value);

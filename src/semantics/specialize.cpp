@@ -1283,18 +1283,32 @@ bool holds_alias_template_id(const Node& n, const SymbolTable* st) {
         || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && holds_alias_template_id(*c, st); });
 }
 
+bool is_member_of_template(const Declaration& d);
+
+// A template-id of a member of a class template, `base<int>::two<char>` or `B::two<char>` with `using B = base<int>;`.
+bool is_id_of_member_of_template(const Node& n) {
+    if (n.kind != NodeKind::TemplateId || n.children.size() < 2 || !n.children[0]
+        || n.children[0]->kind != NodeKind::QualifiedName) return false;
+    const Declaration* const named = class_template_primary_of(*n.children[0]);
+    return !named || is_member_of_template(*named);
+}
+
 // Gives `base<int>::two<char>` in `n` the default arguments that `base<int>` has for its `two`, in which a parameter of
-// `base` may be. Was there one?
+// `base` may be, and the name `two` its template. Did anything change?
 bool add_defaults_of_members(Node& n, SymbolTable& st) {
     bool changed = false;
     for (const NodePtr& c : n.children) changed = (c && add_defaults_of_members(*c, st)) || changed;
-    if (n.kind != NodeKind::TemplateId || n.children.size() < 2 || n.children[0]->kind != NodeKind::QualifiedName
-        || class_template_primary_of(*n.children[0])) return changed;
+    if (!is_id_of_member_of_template(n)) return changed;
     const Declaration* named = nullptr;
     NodePtr whole = complete_member_template_id(n, st, &named);
     if (!whole) return changed;
     if (whole->children[1]->children.size() > n.children[1]->children.size()) {
         n.children[1] = std::move(whole->children[1]);
+        changed = true;
+    }
+    // Which value an argument has, and whether it is the object itself, its parameter says: `const int& r = c`.
+    if (!class_template_primary_of(*n.children[0])) {
+        n.children[0]->children.back()->resolved_decl = named;
         changed = true;
     }
     auto&& args = n.children[1]->children;
@@ -1316,14 +1330,13 @@ bool add_defaults_of_members(Node& n, SymbolTable& st) {
     return changed;
 }
 
-bool names_member_by_path(const Node& n) {
-    return (n.kind == NodeKind::TemplateId && !n.children.empty() && n.children[0]
-            && n.children[0]->kind == NodeKind::QualifiedName && !n.children[0]->resolved_decl)
-        || std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return c && names_member_by_path(*c); });
+bool holds_id_of_member_of_template(const Node& n) {
+    return is_id_of_member_of_template(n)
+        || std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return c && holds_id_of_member_of_template(*c); });
 }
 
 NodePtr with_defaults_of_members(const Node& type, SymbolTable& st) {
-    if (!names_member_by_path(type) || tree_has_dependent_name_ref(type)) return nullptr;
+    if (!holds_id_of_member_of_template(type) || tree_has_dependent_name_ref(type)) return nullptr;
     NodePtr out = deep_copy(type);
     if (!add_defaults_of_members(*out, st)) return nullptr;
     semantics::fold_template_arg_constants(*out, st);   // `int N = int(sizeof(T))`
@@ -2707,7 +2720,8 @@ bool try_match_spec_list(SymbolTable& st,
                 };
                 const Node* bound = peel_all(it->second);
                 const Node* given = peel_all(&arg);
-                if (bound && given && types_equal_with_identity(*bound, *given, st.target_info())) {
+                // (`in<char, E(2)>` and `in<char, E::b>` are one type.)
+                if (bound && given && same_deduction(pattern.text, *bound, *given, st.target_info())) {
                     return true;
                 }
             }
@@ -5091,6 +5105,11 @@ NodePtr peel_named_aliases(NodePtr type) {
         if (!target) break;
         type = deep_copy(*target);
     }
+    // `O::In`, too.
+    if (type && type->kind == NodeKind::QualifiedName && type->children.size() > 1 && type->children[0]
+        && type->children[0]->kind == NodeKind::NameRef && type->children[0]->resolved_decl
+        && type->children[0]->resolved_decl->kind == DeclKind::Type)
+        type->children[0] = peel_named_aliases(std::move(type->children[0]));
     return type;
 }
 

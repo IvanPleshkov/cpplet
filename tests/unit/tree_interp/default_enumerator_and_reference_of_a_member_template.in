@@ -1,0 +1,50 @@
+// #3504 `outer<short>::en<char>` and `outer<short>::en<char, E::b>` are one type, where the default `E(sizeof(T))`
+// is that value ([temp.type]/1): an enumeration, a character type and a reference were two.
+template <class A, class B> struct same { static constexpr bool v = false; };
+template <class A> struct same<A, A> { static constexpr bool v = true; };
+template <class A, class B> constexpr bool same_v = false; template <class A> constexpr bool same_v<A, A> = true;
+enum class E { a, b = 2, c }; enum P { p0, p2 = 2 }; enum class B : bool { no, yes };
+const int c1 = 3, c2 = 3; int g1 = 4; void fn(int) {} void fn2(int) {}
+
+template <class T> struct outer {
+    template <class X, E e = E(sizeof(T))> struct en { static constexpr E v = e; };
+    template <class X, P p = P(sizeof(T))> struct pl {};
+    template <class X, B b = B(sizeof(T) == 2)> struct eb {};
+    template <class X, char c = 'a' + sizeof(T)> struct ch { static constexpr char v = c; };
+    template <class X, wchar_t c = L'a' + sizeof(T)> struct wc {};
+    template <class X, auto r = E(sizeof(T))> struct au {};
+    template <class X, const int& r = c1> struct rf { static const int* get() { return &r; } };
+    template <class X, int& r = g1> struct rg { static int* get() { return &r; } };
+    template <class X, void (&f)(int) = fn> struct rh {};
+    struct in {
+        template <class X, E e = E(sizeof(T))> struct en {};
+        template <class X, char c = 'a' + sizeof(T)> struct ch {};
+        template <class X, const int& r = c1> struct rf {};
+    };
+};
+using O = outer<short>;
+template <class T> int in_a_template() {
+    using D = outer<T>;
+    if (!same<typename D::template en<char>, typename D::template en<char, E::b>>::v) return 1;
+    if (!same_v<typename D::template ch<char, 'c'>, typename D::template ch<char>>) return 2;
+    if (!same_v<typename D::template rf<char, c1>, typename D::template rf<char>>) return 3;
+    if (same_v<typename D::template rf<char, c2>, typename D::template rf<char>>) return 4;
+    return 0;
+}
+
+int main() {
+    if (!same<O::en<char>, O::en<char, E::b>>::v || !same<O::en<char, E(2)>, O::en<char>>::v) return 50;
+    if (!same_v<O::pl<char>, O::pl<char, p2>> || !same_v<O::eb<char, B::yes>, O::eb<char>>) return 51;
+    if (!same<O::ch<char>, O::ch<char, 'c'>>::v || !same_v<O::wc<char, L'c'>, O::wc<char>>) return 52;
+    if (!same_v<O::au<char>, O::au<char, E::b>>) return 53;
+    if (!same<O::rf<char>, O::rf<char, c1>>::v || !same_v<O::rg<char, g1>, O::rg<char>> || !same_v<O::rh<char>, O::rh<char, fn>>) return 54;
+    if (!same<O::in::en<char>, O::in::en<char, E::b>>::v || !same_v<O::in::ch<char, 'c'>, O::in::ch<char>>
+        || !same_v<O::in::rf<char, c1>, O::in::rf<char>>) return 55;
+    if (same<O::en<char>, O::en<char, E::c>>::v || same<O::pl<char>, O::pl<char, p0>>::v || same<O::eb<char>, O::eb<char, B::no>>::v) return 56;
+    if (same<O::ch<char>, O::ch<char, 'd'>>::v || same<O::au<char>, O::au<char, 2>>::v) return 57;
+    if (same<O::rf<char>, O::rf<char, c2>>::v || same<O::rh<char>, O::rh<char, fn2>>::v) return 58;
+    if (same<O::en<char>, outer<int>::en<char>>::v || same<O::en<char>, O::en<int>>::v) return 59;
+    if (O::rf<char>::get() != &c1 || O::rg<char>::get() != &g1 || O::en<char>::v != E::b || O::ch<char>::v != 'c') return 60;
+    if (int n = in_a_template<short>()) return 60 + n;
+    return 42;
+}
