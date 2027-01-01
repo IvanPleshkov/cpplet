@@ -683,19 +683,8 @@ bool build_concept_arg_mapping(const Declaration& concept_d,
     storage.push_back(std::move(sub.tree));
     const Node& sargs = *storage.back();
 
-    auto param_name = [](const Node* p) -> std::string_view {
-        if (!p) return {};
-        if (p->kind == NodeKind::TemplateTypeParam && !p->children.empty()
-            && p->children[0]->kind == NodeKind::NameRef) {
-            return p->children[0]->text;
-        }
-        if (p->kind == NodeKind::TemplateNonTypeParam
-            && p->children.size() >= 2
-            && p->children[1]->kind == NodeKind::NameRef) {
-            return p->children[1]->text;
-        }
-        return {};
-    };
+    const auto param_name = [](const Node* p) {
+        return p ? ast_helpers::template_param_name(*p) : std::string_view{}; };
     auto bind_value = [&](std::size_t param_i, std::size_t arg_i) {
         std::string_view pn = param_name(params.children[param_i].get());
         if (pn.empty() || !sargs.children[arg_i]) return;
@@ -1437,8 +1426,13 @@ bool names_member_of_class_to_be_made(const Node& type, SymbolTable& st, const S
 
 bool names_type_not_known_yet(const SubstitutionMap& mapping, const SubstitutionPackMap& packs, SymbolTable& st,
                               const Scope* scope) {
+    // `has<size_of_t, int>`: a template is no type, and what its alias names is asked with the arguments it gets.
+    const auto names_template = [](const Node& n) {
+        const Node* const leaf = n.kind == NodeKind::QualifiedName && !n.children.empty() ? n.children.back().get() : &n;
+        const Declaration* const d = n.resolved_decl ? n.resolved_decl : leaf ? leaf->resolved_decl : nullptr;
+        return leaf && leaf->kind == NodeKind::NameRef && d && d->is_template; };
     const auto awaits = [&](const Node* arg) {
-        return arg && ((type_awaits_arguments(*arg, st, scope) && has_untyped_decltype(*arg, st, scope))
+        return arg && !names_template(*arg) && ((type_awaits_arguments(*arg, st, scope) && has_untyped_decltype(*arg, st, scope))
                        || (names_member_of_class_to_be_made(*arg, st, scope) && !type_provably_ill_formed(*arg, st, scope))); };
     return std::any_of(mapping.begin(), mapping.end(), [&](const auto& m) { return awaits(m.second); })
         || std::any_of(packs.begin(), packs.end(), [&](const auto& p) {

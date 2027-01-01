@@ -1,0 +1,58 @@
+// A default argument that follows a template template parameter is an argument of the template-id as any
+// other: without it a partial specialization is not matched, and `is_detected<Op, T>::value` is false for
+// every `Op`.
+template <class T> struct Plain {};
+template <class T> struct Need { static_assert(sizeof(T) < 100); };
+template <class T> requires (sizeof(T) > 2) struct Big {};
+template <int N> struct Num {};
+template <class T> struct Two2 { T a, b; };
+template <class...> using Void = void;
+template <bool B> struct bc { static constexpr bool value = B; };
+
+template <template <class> class C, class T = void> struct A1 { static const int v = 1; };
+template <template <class> class C> struct A1<C, void> { static const int v = 2; };
+
+template <template <class> class C, class T, class = void> struct det : bc<false> {};
+template <template <class> class C, class T> struct det<C, T, Void<C<T>>> : bc<true> {};
+template <template <class> class C, class T> constexpr bool det_v = det<C, T>::value;
+
+template <template <class> class C, class T, class = void> constexpr bool dv = false;
+template <template <class> class C, class T> constexpr bool dv<C, T, Void<C<T>>> = true;
+
+template <class T, template <class> class C = Plain> struct A2 { static const int v = 1; };
+template <class T> struct A2<T, Plain> { static const int v = 2; };
+
+template <template <class> class C, int N = 3> struct A3 { static const int v = N; };
+template <template <class> class C> struct A3<C, 3> { static const int v = 33; };
+
+template <template <class> class C, bool B = (sizeof(C<int>) > 1)> struct A4 { static const int v = 1; };
+template <template <class> class C> struct A4<C, false> { static const int v = 2; };
+
+template <template <class> class C, class T = C<int>> struct A5 { static const int v = 1; };
+template <template <class> class C> struct A5<C, Plain<int>> { static const int v = 2; };
+template <template <class> class C> struct A5<C, Need<int>> { static const int v = 3; };
+
+template <template <int> class C, class T = void> struct A6 { static const int v = 1; };
+template <template <int> class C> struct A6<C, void> { static const int v = 2; };
+
+template <class T> using ptr = T*;
+template <class T> using mem = typename T::type;
+struct W { using type = int; };
+template <template <class> class Op, class T, class = void> struct is_detected { static constexpr bool value = false; using type = char; };
+template <template <class> class Op, class T> struct is_detected<Op, T, Void<Op<T>>> { static constexpr bool value = true; using type = Op<T>; };
+template <template <class> class Op, class T> constexpr bool is_detected_v = is_detected<Op, T>::value;
+template <template <class> class Op, class T> using detected_t = typename is_detected<Op, T>::type;
+
+int main() {
+    if (!(A1<Plain>::v == 2 && A1<Plain, int>::v == 1 && A1<Plain, void>::v == 2)) return 50;
+    if (!(det<Plain, int>::value && det_v<Big, int> && !det_v<Big, char>)) return 51;
+    if (!(dv<Plain, int> && dv<Big, int> && !dv<Big, char>)) return 52;
+    if (!(A2<int>::v == 2 && A2<int, Need>::v == 1)) return 53;
+    if (!(A3<Plain>::v == 33 && A3<Plain, 4>::v == 4)) return 54;
+    if (!(A4<Plain>::v == 2 && A4<Two2>::v == 1)) return 55;
+    if (!(A5<Plain>::v == 2 && A5<Need>::v == 3 && A5<Big>::v == 1)) return 56;
+    if (!(A6<Num>::v == 2 && A6<Num, int>::v == 1)) return 57;
+    if (!(is_detected_v<ptr, int> && !is_detected_v<mem, int> && is_detected_v<mem, W> && !is_detected_v<ptr, int&>)) return 58;
+    if (!(sizeof(detected_t<mem, W>) == sizeof(int) && sizeof(detected_t<mem, int>) == 1)) return 59;
+    return 42;
+}

@@ -829,7 +829,8 @@ void pad_requested_with_primary_defaults(
     for (const auto& pp : tpl.children) {
         if (!pp) continue;
         if (pp->kind != NodeKind::TemplateTypeParam
-            && pp->kind != NodeKind::TemplateNonTypeParam) {
+            && pp->kind != NodeKind::TemplateNonTypeParam
+            && pp->kind != NodeKind::TemplateTemplateParam) {
             continue;
         }
         // [name, default] / [name] / [default] — the ONE shape rule.

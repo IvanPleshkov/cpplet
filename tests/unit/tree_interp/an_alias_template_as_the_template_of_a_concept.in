@@ -1,0 +1,30 @@
+// `requires { typename C<T>; }` with the alias template `size_of_t` for `C` is `typename size_of_t<T>`
+// ([temp.constr.atomic]/3): false where the `decltype` of the alias is ill-formed. It was true for every `T`, and the
+// partial specialization `requires has<size_of_t, T>` was taken for each of them.
+template <class T> T&& value() noexcept;
+template <class T> using size_of_t = decltype(value<T&>().size());
+template <class T> using sum_of_t = decltype(value<T&>() + value<T&>());
+template <class T> using member_of_t = typename T::type;
+template <template <class...> class C, class... T> concept has = requires { typename C<T...>; };
+template <class T> concept has_size = requires { typename size_of_t<T>; };
+struct Sized { int size() { return 3; } };
+struct Empty {};
+struct Typed { using type = int; };
+
+template <class T> struct kind { static constexpr int v = 1; };
+template <class T> requires has<size_of_t, T> struct kind<T*> { static constexpr int v = 2; };
+template <class T> struct plain { static constexpr int v = 3; };
+template <class T> requires has<size_of_t, T> struct plain<T> { static constexpr int v = 4; };
+template <class T> int chosen(T) requires has<size_of_t, T> { return 5; }
+template <class T> int chosen(T) { return 6; }
+
+int main() {
+    if (!has<size_of_t, Sized> || has<size_of_t, int> || has<size_of_t, Empty>) return 50;
+    if (!has_size<Sized> || has_size<int>) return 51;
+    if (!has<sum_of_t, int> || has<sum_of_t, Empty>) return 52;
+    if (!has<member_of_t, Typed> || has<member_of_t, int> || has<member_of_t, Empty>) return 53;
+    if (kind<Sized*>::v != 2 || kind<int*>::v != 1 || kind<Empty*>::v != 1) return 54;
+    if (plain<Sized>::v != 4 || plain<Empty>::v != 3) return 55;
+    if (chosen(Sized{}) != 5 || chosen(3) != 6) return 56;
+    return 42;
+}

@@ -1,0 +1,43 @@
+// A template template parameter of a concept stands for its argument in the requirements:
+// `requires { typename C<T>; }` asks the constraints of the template `C` is, with `T`.
+template <class T> constexpr bool small = sizeof(T) < 4;
+template <class T> concept Small = small<T>;
+
+template <class T> struct Plain {};
+template <class T> requires small<T> struct Only {};
+template <class T> requires small<T> using OnlyAlias = T;
+template <Small T> struct OnlyConcept {};
+template <class T> struct Member { using type = T; };
+
+template <template <class> class C, class T> concept Names = requires { typename C<T>; };
+template <template <class> class C, class T> concept Sized = requires { sizeof(C<T>); };
+template <template <class> class C, class T> concept Pointed = requires(C<T>* p) { p; };
+template <template <class> class C, class T> concept Nested = requires { requires sizeof(C<T>) > 0; };
+template <template <class> class C, class T> concept Through = Names<C, T>;
+template <class T, template <class> class... C> concept All = (requires { typename C<T>; } && ...);
+template <template <class> class C, class T> concept HasType = requires { typename C<T>::type; };
+
+template <template <class> class C, class T> constexpr int which() { return 1; }
+template <template <class> class C, class T> requires Names<C, T> constexpr int which() { return 2; }
+
+template <class T> struct Uses {
+    int n() const {
+        if constexpr (Names<Only, T>) { Only<T> x; (void)x; return 1; }
+        else return 2;
+    }
+};
+
+int main() {
+    if (!Names<Only, char> || Names<Only, int>) return 50;
+    if (!Names<OnlyAlias, char> || Names<OnlyAlias, int>) return 51;
+    if (!Names<OnlyConcept, char> || Names<OnlyConcept, int> || !Names<Plain, int>) return 52;
+    if (!Sized<Only, char> || Sized<Only, int> || Sized<OnlyAlias, int> || !Sized<Plain, int>) return 53;
+    if (!Pointed<Only, char> || Pointed<Only, int> || Pointed<OnlyConcept, int>) return 54;
+    if (!Nested<Only, char> || Nested<Only, int> || Nested<OnlyAlias, int>) return 55;
+    if (!Through<Only, char> || Through<Only, int> || Through<OnlyConcept, int>) return 56;
+    if (!All<char, Only, OnlyAlias, Plain> || All<int, Plain, Only> || !All<int, Plain>) return 57;
+    if (!HasType<Member, int> || HasType<Plain, int>) return 58;
+    if (which<Only, char>() != 2 || which<Only, int>() != 1 || which<Plain, int>() != 2) return 59;
+    if (Uses<char>{}.n() != 1 || Uses<int>{}.n() != 2) return 60;
+    return 42;
+}
