@@ -126,13 +126,16 @@ bool names_value_dependent_only_nttp(const Node& n, const SymbolTable* st,
 }  // namespace
 }  // namespace deduce_internal
 
-bool declared_in_template(const Declaration& d) {
-    const Scope* s = d.owning_scope;
-    if (!s) return true;
+// Is `s` in a template, or in a lambda with an `auto` parameter?
+static bool written_in_template(const Scope* s) {
     for (; s; s = s->lambda_enclosing ? s->lambda_enclosing : s->parent)
         if (s->kind == ScopeKind::TemplateParams
             || (s->ast_node && s->ast_node->kind == NodeKind::LambdaExpr && semantics::is_generic_lambda(*s->ast_node))) return true;
     return false;
+}
+
+bool declared_in_template(const Declaration& d) {
+    return !d.owning_scope || written_in_template(d.owning_scope);
 }
 
 const Declaration* alias_pin(const Node& type) {
@@ -237,6 +240,22 @@ bool named_in_lambda_of_operand(const Node& name) {
     return false;
 }
 
+// Is `lambda` written outside every template? `decltype([](auto x) { using T = decltype(x); return T(x); })` is one type there,
+// although `x` and `T` have none ([temp.dep.type]). `n` is a part of it with names that know where they are declared: the operand
+// may be a copy, so the lambda is known by its place in the program.
+bool lambda_outside_templates(const Node& lambda, const Node& n, const SymbolTable* st) {
+    const auto around = [](const Scope& s) { return s.lambda_enclosing ? s.lambda_enclosing : s.lambda_site ? s.lambda_site : s.parent; };
+    const Scope* const own = st && &n == &lambda ? st->scope_for(&lambda) : nullptr;
+    if (own) return !written_in_template(around(*own));
+    if (n.kind == NodeKind::NameRef && n.resolved_decl)
+        for (const Scope* s = n.resolved_decl->owning_scope; s; s = s->lambda_enclosing ? s->lambda_enclosing : s->parent) {
+            const bool body = s->ast_node && s->ast_node->kind == NodeKind::LambdaExpr && lambda.tu_order && s->ast_node->tu_order == lambda.tu_order;
+            const bool closure = s->kind == ScopeKind::Class && s->owning_decl && !lambda.text.empty() && s->owning_decl->name == lambda.text;
+            if (body || closure) return !written_in_template(around(*s));
+        }
+    return std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && lambda_outside_templates(lambda, *c, st); });
+}
+
 // Is the type of the variable `d` a dependent one?
 bool variable_is_type_dependent(const Declaration& d, int depth, const SymbolTable* st) {
     const Node& an = *d.ast_node;
@@ -279,6 +298,7 @@ bool variable_is_type_dependent(const Declaration& d, int depth, const SymbolTab
 // replaced by substitution; a variable's pin is the pattern's until the
 // instance is re-marked).
 bool operand_is_type_dependent(const Node& n, int depth, const SymbolTable* st, const Scope* scope, bool names_count) {
+    if (n.kind == NodeKind::LambdaExpr && semantics::is_generic_lambda(n) && lambda_outside_templates(n, n, st)) return false;
     if (names_count && n.is_dependent
         && !names_value_dependent_only_nttp(n, st, scope)
         // A `decltype` in a lambda of the operand has its mark from a name in it, which is asked about by itself.

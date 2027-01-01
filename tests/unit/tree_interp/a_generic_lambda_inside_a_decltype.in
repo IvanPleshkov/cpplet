@@ -1,0 +1,56 @@
+// Wave d32, a find in the std suite: outside every template `decltype([](auto x) { return x + 1; })` is one type, although the
+// type of `x` is none. A trait of it, written as an argument, was left open: "call target unresolved: __is_convertible_to".
+// The same with a template head, `decltype([]<class V>(V x) { V y = x; return y; })`, was left open in every version.
+#include <type_traits>
+template <class A, class B> constexpr bool conv = std::is_convertible_v<A, B>;
+using F = int (*)(int);
+template <class T> int f(T t) {
+    if (conv<decltype([n = 1](auto x) { return x + n; }), F>) return 1;
+    if (!conv<decltype([](auto x) { return x + 1; }), F>) return 2;
+    if (!conv<decltype([](auto x) { auto y = x; return [](auto z) { return z; }(y); }), F>) return 3;
+    auto g = [](auto x) { return x + 1; };
+    if (!conv<decltype(g), F>) return 4;
+    return 42;
+}
+template <class T> constexpr bool em = std::is_empty_v<T>;
+template <class T> constexpr int sz = sizeof(T);
+template <class T> struct tr { static constexpr int v = 1; };
+#define ALL(R) \
+    if (!em<decltype([](auto x) -> decltype(x.foo()) { return x.foo(); })>) return (R) + 1; \
+    if (!em<decltype([](auto x) -> decltype(x) { return x; })>) return (R) + 2; \
+    if (!em<decltype([](auto x) { using Q = decltype(x); Q q = x; return q; })>) return (R) + 3; \
+    if (!em<decltype([](auto x) { return tr<decltype(x)>::v; })>) return (R) + 4; \
+    if (!em<decltype([](auto x) -> decltype(x) { throw 1; })>) return (R) + 5; \
+    if (em<decltype([k = 1](auto x) -> decltype(x + 1) { return x + k; })>) return (R) + 6; \
+    if (sz<decltype([k = 1](auto x) { auto y = x; return [=](auto z) -> decltype(z) { return z + y + k; }; })> != 4) return (R) + 7; \
+    if (!em<decltype([](auto... x) { return (x + ... + 0); })>) return (R) + 8; \
+    if (!em<decltype([](auto&& x) { if constexpr (sizeof(x) == 1) return 1; else return 2; })>) return (R) + 9; \
+    if (!em<decltype([]<class V>(V x) { V y = x; return y; })>) return (R) + 10;
+template <class T> int all(T t) { ALL(0)
+    if (sz<decltype([t](auto x) -> decltype(x + t) { return x + t; })> != sizeof(T)) return 11;
+    return 42; }
+template <class T> struct C { int m(T t) { ALL(0)
+    if (sz<decltype([t](auto x) -> decltype(x + t) { return x + t; })> != sizeof(T)) return 11;
+    return 42; } };
+int main() {
+    if (int r = f(1); r != 42) return 50 + r;
+    auto l = [](auto q) {
+        if (conv<decltype([n = 1](auto x) { return x + n; }), F>) return 1;
+        if (!conv<decltype([](auto x) { return x + 1; }), F>) return 2;
+        auto g = [](auto x) { return x + 1; };
+        if (!conv<decltype(g), F>) return 4;
+        return 42;
+    };
+    if (int r = l(1); r != 42) return 60 + r;
+    if (!conv<decltype([](auto x) { auto y = x; return [](auto z) { return z; }(y); }), F>) return 70;
+    if (conv<decltype([k = 2](auto x) { auto y = x; return [&](auto z) { return z + k; }(y); }), F>) return 71;
+    if (!std::is_class_v<decltype([](auto x) { return x + 1; })>) return 72;
+    if (sizeof(decltype([n = 1](auto x) { return x + n; })) != sizeof(int)) return 73;
+    ALL(80)
+    if (int r = all(1); r != 42) return 90 + r;
+    if (int r = all(1L); r != 42) return 90 + r;
+    if (int r = C<long>{}.m(1); r != 42) return 100 + r;
+    auto inner = [](auto q) { ALL(0) return 42; };
+    if (int r = inner(1); r != 42) return 110 + r;
+    return 42;
+}
