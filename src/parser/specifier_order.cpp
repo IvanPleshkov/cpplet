@@ -26,43 +26,47 @@ bool is_class_or_enum_key(const Node* n) {
         || is_kw(n, KeywordId::Union) || is_kw(n, KeywordId::Enum);
 }
 
+bool is_cv(const Node* n) { return is_kw(n, KeywordId::Const) || is_kw(n, KeywordId::Volatile); }
+
 class Walk {
 public:
     explicit Walk(const std::vector<NodePtr>& t) : t_(t) {}
 
     // Where the decl-specifier-seq starts that goes on with the specifier at
-    // `k`; `k` itself when no type stands in front of it.
+    // `k`; `k` itself when neither a type nor a cv-qualifier stands in front.
     std::size_t start_of_specifiers(std::size_t k) const {
         std::size_t j = k;
-        bool type = false;
+        std::size_t qualified = k;   // the start of the specifiers behind a named type
+        bool type = false, cv = false;
         for (;;) {
             const Node* b = before(j);
-            if (is_kw(b, KeywordId::Const) || is_kw(b, KeywordId::Volatile)
-                || is_movable_specifier(b)) {
+            if (is_cv(b) || is_movable_specifier(b)) {
+                cv = cv || is_cv(b);
                 --j;
             } else if (is_type_keyword(b)) {
                 type = true;
                 --j;
             } else if (!type) {
+                qualified = j;
                 const std::size_t at = start_of_type(j);
-                if (at == j) return k;
+                if (at == j) break;
                 type = true;
                 j = at;
             } else {
                 break;
             }
         }
-        return starts_declaration(j) ? j : k;
+        if ((type || cv) && starts_declaration(j)) return j;
+        // `requires C<T> const static int f();`: `C<T>` is no type of this declaration.
+        return cv && qualified != k && starts_declaration(qualified) ? qualified : k;
+    }
+
+    static bool is_type_keyword(const Node* n) {
+        return n && n->kind == NodeKind::TokenKw && is_type_kw(n->keyword_id);
     }
 
 private:
     const Node* before(std::size_t i) const { return i > 0 ? t_[i - 1].get() : nullptr; }
-
-    static bool is_type_keyword(const Node* n) {
-        return n && n->kind == NodeKind::TokenKw
-            && (is_type_kw(n->keyword_id) || is_type_modifier_kw(n->keyword_id)
-                || n->keyword_id == KeywordId::Auto);
-    }
 
     // Not behind `requires`, `&&`, `=`, …: `requires C<T> constexpr int f();`
     bool starts_declaration(std::size_t j) const {
@@ -70,7 +74,8 @@ private:
         return !b || is_punct(b, PunctuatorId::Semicolon) || is_punct(b, PunctuatorId::LeftBrace)
             || is_punct(b, PunctuatorId::RightBrace) || is_punct(b, PunctuatorId::Colon)
             || is_punct(b, PunctuatorId::LeftParen) || is_punct(b, PunctuatorId::RightParen)
-            || is_punct(b, PunctuatorId::RightBracket) || closes_list(b);
+            || is_punct(b, PunctuatorId::RightBracket) || closes_list(b)
+            || (b->kind == NodeKind::TokenStringLit && is_kw(before(j - 1), KeywordId::Extern));
     }
 
     // The opening bracket of the closing one before `j`.
@@ -145,9 +150,40 @@ private:
     const std::vector<NodePtr>& t_;
 };
 
+// `unsigned const long n;`, in a declaration or in any other type: the words of one type stand together behind its
+// cv-qualifiers.
+void join_type_words(std::vector<NodePtr>& tokens) {
+    for (std::size_t first = 0; first < tokens.size(); ++first) {
+        if (!Walk::is_type_keyword(tokens[first].get())) continue;
+        std::size_t front = first, k = first + 1, last = first + 1;   // `last`: behind the last word of the type
+        for (; k < tokens.size() && (is_cv(tokens[k].get()) || Walk::is_type_keyword(tokens[k].get())); ++k)
+            if (!is_cv(tokens[k].get())) last = k + 1;
+        for (std::size_t at = first + 1; at < last; ++at)
+            if (is_cv(tokens[at].get())) {
+                std::rotate(tokens.begin() + front, tokens.begin() + at, tokens.begin() + at + 1);
+                ++front;
+            }
+        first = k - 1;
+    }
+}
+
+// `register` has no meaning ([dcl.stc]/1 before C++17), and g++ still takes it where a storage class can stand.
+void drop_register(std::vector<NodePtr>& tokens) {
+    std::size_t to = 0;
+    for (std::size_t k = 0; k < tokens.size(); ++k) {
+        const Node* next = k + 1 < tokens.size() ? tokens[k + 1].get() : nullptr;
+        if (is_kw(tokens[k].get(), KeywordId::Register) && next
+            && (next->kind == NodeKind::TokenId || next->kind == NodeKind::TokenKw)) continue;
+        if (to != k) tokens[to] = std::move(tokens[k]);
+        ++to;
+    }
+    tokens.resize(to);
+}
+
 }  // namespace
 
 void order_decl_specifiers(std::vector<NodePtr>& tokens) {
+    drop_register(tokens);
     const Walk walk(tokens);
     for (std::size_t k = 1; k < tokens.size(); ++k) {
         if (!is_movable_specifier(tokens[k].get())) continue;
@@ -155,4 +191,5 @@ void order_decl_specifiers(std::vector<NodePtr>& tokens) {
         if (to != k)
             std::rotate(tokens.begin() + to, tokens.begin() + k, tokens.begin() + k + 1);
     }
+    join_type_words(tokens);
 }

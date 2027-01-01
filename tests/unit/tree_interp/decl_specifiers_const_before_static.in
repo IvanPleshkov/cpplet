@@ -1,0 +1,39 @@
+// [dcl.spec.general]/1: a cv-qualifier stands before the storage class, or between the words of the type (#3543).
+template<class A, class B> constexpr bool same = false; template<class A> constexpr bool same<A, A> = true;
+int kind(const char*) { return 1; } int kind(char*) { return 2; }
+struct F { int v = 7; }; template<class T> struct G { T v = 8; typedef T type; }; namespace ns { struct H { int v = 9; }; }
+const static char* file_text = "*"; volatile static int file_count = 3; const inline unsigned long file_sum = 4; const constexpr int file_limit = 5;
+const static F file_f; const static G<int> file_g; const static ns::H file_h; const static struct F file_s; const static auto file_a = 6;
+unsigned const static long u1 = 1; unsigned static const long u2 = 2; static unsigned const long u3 = 3; long static const unsigned u4 = 4; long const unsigned static u5 = 5;
+long const static double d1 = 1; typedef unsigned const char Byte; const typedef unsigned char Byte2; extern "C" int inline c_one() { return 1; } extern "C" const inline int c_two() { return 2; }
+template<class T> concept Small = sizeof(T) < 9; template<class T> requires Small<T> const static T* constrained(T) { return nullptr; }
+struct S {
+    const static char* text() { return "*"; } const static int n = 10; static const inline int m = 11; const inline int static k = 12; static unsigned const long u = 13; const constexpr static int c = 14;
+    volatile mutable int seen = 0; const friend S& pick(const S& a, const S&) { return a; } const virtual char* name() const { return "S"; } const static S one; unsigned const long wide = 15;
+    operator unsigned const char*() const { return nullptr; }
+};
+const S S::one{};
+template<class T> struct V { const static T v; const static int w = 16; const static typename G<T>::type* p() { return nullptr; } }; template<class T> const T V<T>::v = 17;
+unsigned long total(unsigned const long* p, long const unsigned& r) { return *p + r; } template<unsigned const long N> unsigned long number() { return N; }
+int main() {
+    if (kind(file_text) != 1) return 50;
+    if (!same<decltype(file_count), volatile int> || !same<decltype(file_sum), const unsigned long> || file_limit != 5) return 51;
+    if (!same<decltype(file_f), const F> || !same<decltype(file_g), const G<int>> || !same<decltype(file_h), const ns::H> || !same<decltype(file_s), const F> || !same<decltype(file_a), const int>) return 52;
+    if (file_f.v + file_g.v + file_h.v + file_s.v + file_a != 37) return 53;
+    if (!same<decltype(u1), const unsigned long> || !same<decltype(u2), const unsigned long> || !same<decltype(u3), const unsigned long> || !same<decltype(u4), const unsigned long> || !same<decltype(u5), const unsigned long>) return 54;
+    if (u1 + u2 + u3 + u4 + u5 != 15 || !same<decltype(d1), const long double>) return 55;
+    if (!same<Byte, const unsigned char> || !same<Byte2, const unsigned char> || c_one() + c_two() != 3) return 56;
+    if (!same<decltype(constrained(1)), const int*>) return 57;
+    if (kind(S::text()) != 1 || S::n + S::m + S::k + S::u + S::c != 60) return 58;
+    const S s; s.seen = 1; S t; if (s.seen != 1 || &pick(s, t) != &s || !same<decltype(pick(s, t)), const S&> || kind(s.name()) != 1) return 59;
+    if (!same<decltype(S::one), const S> || !same<decltype(S::wide), const unsigned long> || static_cast<const unsigned char*>(s)) return 60;
+    if (!same<decltype(V<int>::v), const int> || V<int>::v + V<int>::w != 33 || !same<decltype(V<int>::p()), const int*>) return 61;
+    const static int a = 40, b[] = {1, 2}, *p = &a; volatile static int c = 3; const thread_local int d = 4; const constexpr int e = 5; const static struct P { int a; } q = {6};
+    if (*p + b[1] + c + d + e + q.a != 60 || !same<decltype(p), const int*>) return 62;
+    unsigned const long* w = new unsigned const long(18); long const unsigned x = (unsigned const char)*w; const unsigned long y = static_cast<unsigned const long&>(x);
+    if (total(w, x) + y != 54 || number<5>() != 5) return 63;
+    int laps = 0; for (const static int step = 2; laps < 4;) laps += step;
+    if (laps != 4) return 64;
+    auto next = [n = 41]() mutable constexpr { return ++n; };
+    return next();
+}

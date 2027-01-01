@@ -1,0 +1,10 @@
+// g++ takes `register` wherever a storage class can stand, in every version of C++ (#3543).
+int length(const register char* s) { register int n = 0; while (*s++) ++n; return n; }
+int twice(int register x, register int) { return 2 * x; }
+int main() {
+    register const char* text = "abc"; const register int three = 3; int register sum = 0;
+    for (register int i = 0; i < three; ++i) sum += i;
+    if (sum != 3) return 50;
+    if (length(text) != 3) return 51;
+    return twice(21, 0);
+}
