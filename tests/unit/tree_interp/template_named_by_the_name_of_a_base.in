@@ -1,0 +1,18 @@
+// `B::B<long>` in `struct D : B<int>`: the name of the base is that of its template, too ([temp.local]/1), and no member of it.
+template <class T> struct B {
+    T t;
+    static constexpr int n = sizeof(T);
+};
+struct D : B<int> {
+    typename B::B<long long> wide() { return {5}; }
+    auto narrow() -> typename B::template B<char> { return {6}; }
+    int constant() const { return B::n; }
+};
+
+int main() {
+    D d;
+    if (d.wide().t != 5 || sizeof(d.wide()) != sizeof(long long)) return 50;
+    if (d.narrow().t != 6 || sizeof(d.narrow()) != 1) return 51;
+    if (d.constant() != sizeof(int)) return 52;
+    return 42;
+}

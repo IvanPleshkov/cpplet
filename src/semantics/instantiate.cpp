@@ -249,33 +249,39 @@ static void drop_discarded_arms(Instance& inst, SymbolTable& st) {
 namespace instantiate_internal {
 namespace {
 
-// The names in the body of `cls` bound to a declaration around the class that a
-// member of a base hides ([basic.lookup.unqual]): the next marking binds them.
-void unpin_names_hidden_by_bases(Node& n, const Declaration& cls) {
+// The names in the members of `classes` and of those derived from them, and in the lambdas there, bound to a
+// declaration around the class that a member of a base hides ([basic.lookup.unqual]): the next marking binds them.
+// `in`: the scope of `n`.
+void unpin_names_hidden_by_bases(Node& n, const Scope* in, const std::vector<Declaration*>& classes, const SymbolTable& st) {
+    if (const Scope* const own = st.scope_for(&n)) in = own;
     if (n.kind == NodeKind::QualifiedName || n.kind == NodeKind::MemberAccess) {
         if (!n.children.empty() && n.children[0] && !n.is_global_qualified)
-            unpin_names_hidden_by_bases(*n.children[0], cls);
+            unpin_names_hidden_by_bases(*n.children[0], in, classes, st);
         for (std::size_t i = 1; i < n.children.size(); ++i)
             if (n.children[i] && n.children[i]->kind != NodeKind::NameRef)
-                unpin_names_hidden_by_bases(*n.children[i], cls);
+                unpin_names_hidden_by_bases(*n.children[i], in, classes, st);
         return;
     }
     if (n.kind == NodeKind::NameRef && n.resolved_decl && !n.is_global_qualified) {
-        const Scope* around = cls.introduced_scope->parent;
-        while (around && around != n.resolved_decl->owning_scope) around = around->parent;
+        const Declaration* cls = nullptr;   // the innermost of them around the name
+        const Scope* s = in;
+        for (; s && s != n.resolved_decl->owning_scope; s = s->lambda_enclosing ? s->lambda_enclosing : s->parent)
+            if (!cls && s->kind == ScopeKind::Class && s->owning_decl && is_or_derives_from(*s->owning_decl, classes))
+                cls = s->owning_decl;
         std::vector<Declaration*> members;
         bool ambiguous = false;
-        if (around) collect_class_base_members(&cls, n.text, members, ambiguous);
+        if (s && cls) collect_class_base_members(cls, n.text, members, ambiguous);
         if (!members.empty()) n.resolved_decl = nullptr;
     }
     for (const auto& c : n.children)
-        if (c) unpin_names_hidden_by_bases(*c, cls);
+        if (c) unpin_names_hidden_by_bases(*c, in, classes, st);
 }
 
 // #3048 — `struct A : pick<true>::type {}` for `using type = row<short>`: the
 // base is the instance `row<short>`, which no scope walk can name before it exists.
-void name_bases_of_instances(SymbolTable& st, const InstanceRegistry& registry) {
+void name_bases_of_instances(SymbolTable& st, const InstanceRegistry& registry, Node& root) {
     auto& waiting = st.classes_with_unnamed_base;
+    std::vector<Declaration*> with_new_base;
     const auto named = [&](Declaration* cls) {
         if (cls->template_decl_node || !cls->ast_node || !cls->introduced_scope
             || scope_inside_template(cls->owning_scope)) return true;
@@ -305,12 +311,15 @@ void name_bases_of_instances(SymbolTable& st, const InstanceRegistry& registry) 
                 all = false;
             }
         }
-        if (some)
-            for (const auto& c : cls->ast_node->children)
-                if (c && c->kind == NodeKind::ClassBody) unpin_names_hidden_by_bases(*c, *cls);
+        if (some) with_new_base.push_back(cls);
         return all;
     };
     waiting.erase(std::remove_if(waiting.begin(), waiting.end(), named), waiting.end());
+    if (with_new_base.empty()) return;
+    unpin_names_hidden_by_bases(root, &st.root(), with_new_base, st);
+    for (const auto& inst : registry.entries())   // `template <class T> struct D : Wrap<int>::type {...};`
+        if (inst && inst->tree && !inst->pruned)
+            unpin_names_hidden_by_bases(*inst->tree, inst->decl ? inst->decl->owning_scope : &st.root(), with_new_base, st);
 }
 
 }  // namespace
@@ -809,7 +818,7 @@ int instantiate_all(SymbolTable& st,
         g_deferred_pointee_ids = saved_deferred;
     }
 
-    name_bases_of_instances(st, registry);
+    name_bases_of_instances(st, registry, root);
     return created;
 }
 

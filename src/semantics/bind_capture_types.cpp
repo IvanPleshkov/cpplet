@@ -497,12 +497,22 @@ bool using_brings_member(const Scope* cls, std::string_view name) {
 void collect_members_of_unnamed_base(const Node& n, const Scope* cls, Scope* from, SymbolTable& st,
                                      std::unordered_set<const Node*>& out) {
     if (!cls || !cls->owning_decl || scope_inside_template(cls)
-        || !std::count(st.classes_with_unnamed_base.begin(), st.classes_with_unnamed_base.end(), cls->owning_decl)) return;
-    const auto means_nothing = [&](std::string_view name) {
+        || !is_or_derives_from(*cls->owning_decl, st.classes_with_unnamed_base)) return;
+    const auto names = [&](std::string_view name) {
         LookupRequest req;
         req.path = {name};
         req.from_scope = from;
-        return lookup(st, req).candidates.empty();
+        return lookup(st, req).candidates;
+    };
+    // `d` or `m(1)` with a `d` or an `m` of a namespace or of a class around `cls`, which the one of the base hides.
+    const auto is_around = [cls](const Scope* in) {
+        const Scope* s = cls->parent;
+        while (s && s != in) s = s->parent;
+        return s || scope_pred::is_namespace_like(in);
+    };
+    const auto is_hidden = [&](std::string_view name, const auto& found) {
+        return std::all_of(found.begin(), found.end(), [&](const Declaration* d) { return d && d->owning_scope && is_around(d->owning_scope); })
+            && is_object_member_of_base_by_type(st, *cls->owning_decl, name);
     };
     const auto in_namespace = [&](std::string_view name) {
         return std::any_of(st.all_decls().begin(), st.all_decls().end(), [&](const auto& d) {
@@ -527,8 +537,10 @@ void collect_members_of_unnamed_base(const Node& n, const Scope* cls, Scope* fro
             const bool with_arguments = at.kind == NodeKind::CallExpr && i == 0 && at.children.size() > 1
                 && at.children[1] && !at.children[1]->children.empty();
             if ((i >= values || (at.kind == NodeKind::MemberAccess && i == 0)) && c->kind == NodeKind::NameRef
-                && !c->is_global_qualified && c->text.substr(0, 2) != "__" && means_nothing(c->text)
-                && !(with_arguments && in_namespace(c->text))) out.insert(c);
+                && !c->is_global_qualified && c->text.substr(0, 2) != "__") {
+                const auto found = names(c->text);
+                if ((found.empty() && !(with_arguments && in_namespace(c->text))) || is_hidden(c->text, found)) out.insert(c);
+            }
             visit(*c, i >= values && !(at.kind == NodeKind::CallExpr && i == 0));   // `(T)(x)`
         }
     };

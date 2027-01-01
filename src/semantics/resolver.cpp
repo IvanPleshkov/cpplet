@@ -2689,6 +2689,21 @@ void report_two_entities(const Node& name, const std::vector<const Declaration*>
         }
 }
 
+// Does the alias template `name` of the class template `of`, `template <class U> using Q = B<U>;` in `B`, name `of` again?
+bool is_alias_of_its_class(const Declaration& of, std::string_view name, int depth = 0) {
+    const Scope* const body = scope_pred::class_body_of_template_params(of.introduced_scope);
+    const auto* const found = body ? body->find_direct(name) : nullptr;
+    const Declaration* const alias = found && !found->empty() && depth < 16 ? found->front() : nullptr;
+    const Node* const target = alias && alias->template_decl_node && alias->ast_node ? ast_helpers::alias_target_of(*alias->ast_node) : nullptr;
+    const std::function<bool(const Node&)> names_it = [&](const Node& n) {
+        return (n.kind == NodeKind::NameRef && (n.text == of.name || (n.text != name && is_alias_of_its_class(of, n.text, depth + 1))))
+            || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && names_it(*c); }); };
+    return target && names_it(*target);
+}
+
+// The `get` of `o.get<int>()` and of `C::get<int>` while it is walked: a member of `o` or `C`, not of the class around it.
+const Node* g_head_of_member_template = nullptr;
+
 void mark_walk(SymbolTable& st, Node& node, Scope* current,
                NodeKind parent_kind, std::size_t index_in_parent,
                const Node* parent_node = nullptr,
@@ -2937,7 +2952,7 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
         // `two<char>` with the class template `two` of the base `base<int>`, which has no instance yet: it is named by its
         // class now, or `decltype(x)::type` with `two<char> x;` would be asked for a class that nobody knows.
         if (!res.found_any() && !res.is_ambiguous && !defining && !wrong_scope_for_this_name && !node.is_dependent
-            && !node.is_global_qualified && parent_kind == NodeKind::TemplateId && index_in_parent == 0)
+            && !node.is_global_qualified && &node != g_head_of_member_template)
             if (NodePtr base = uninstantiated_base_hiding(st, here, nullptr, node.text)) {
                 node = std::move(*member_of_class(std::move(base), node));
                 return;
@@ -3018,15 +3033,26 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                 // A member of a class around the one with the base is hidden as well.
                 bool of_outer_class = false;
                 if (d->owning_scope && d->owning_scope->kind == ScopeKind::Class)
-                    for (const Scope* s = here; s && !of_outer_class; s = s->parent)
+                    for (const Scope* s = here; s && !of_outer_class; s = s->lambda_enclosing ? s->lambda_enclosing : s->parent)
                         of_outer_class = s == d->owning_scope;
                 if ((of_namespace || of_outer_class) && !d->is_dependent
-                    && !wrong_scope_for_this_name && !node.is_elaborated_type) {
+                    && !wrong_scope_for_this_name && !node.is_elaborated_type && &node != g_head_of_member_template) {
                     // #3257 — a type of a base that has no instance yet.
                     if (NodePtr base = uninstantiated_base_hiding(st, here, d, node.text)) {
                         node = std::move(*member_of_class(std::move(base), node));
                         return;
                     }
+                    // (`B::B<long>` and `using B::B;` name the template and the constructors; `B<int>::Q<long>` with an alias `Q`
+                    // of `B<U>` has no type where `B` has a constructor.)
+                    const Node* next = parent_kind == NodeKind::QualifiedName && index_in_parent == 0 && parent_node
+                            && parent_node->children.size() > 1 ? parent_node->children[1].get() : nullptr;
+                    if (next && next->kind == NodeKind::TemplateId && !next->children.empty()) next = next->children[0].get();
+                    if (next && !(next->kind == NodeKind::NameRef && next->text == node.text)
+                        && d->kind == DeclKind::Type && d->template_decl_node && !is_alias_of_its_class(*d, next->text))
+                        if (NodePtr base = base_of_template(st, here, *d)) {
+                            node = std::move(*base);
+                            return;
+                        }
                 }
                 // `using Base<T>::n;` shows the `n` of the template here, and that of a
                 // specialization in the instance.
@@ -3458,7 +3484,20 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
             g_in_requires_clause = saved_requires_clause;
         }
     } unevaluated_depth{node.kind};
-    for (std::size_t i = 0; i < node.children.size(); ++i) {
+    // The class of a lambda stands before the class or the function that the lambda is in: its names are bound after the
+    // names it sees there.
+    std::vector<std::size_t> order;
+    if (node.kind == NodeKind::Root || node.kind == NodeKind::NamespaceDecl) {
+        const auto is_closure = [&](const NodePtr& c) {
+            const Scope* const members = c && c->kind == NodeKind::ClassDecl ? st.scope_for(c.get()) : nullptr;
+            return members && members->lambda_enclosing;
+        };
+        for (const bool closures : {false, true})
+            for (std::size_t i = 0; i < node.children.size(); ++i)
+                if (is_closure(node.children[i]) == closures) order.push_back(i);
+    }
+    for (std::size_t at = 0; at < node.children.size(); ++at) {
+        const std::size_t i = order.empty() ? at : order[at];
         if (node.children[i]) {
             const bool child_declaration_head = node.kind == NodeKind::ExprStmt
                 || (declaration_head && i == 0
@@ -3482,8 +3521,11 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                 child_scope = here->parent;
             const bool constant = ast_helpers::requires_constant(node, i);
             g_constant_expression_depth += constant;
+            if (node.kind == NodeKind::TemplateId && i == 0)
+                g_head_of_member_template = wrong_scope_for_this_name ? node.children[0].get() : nullptr;
             mark_walk(st, *node.children[i], child_scope, node.kind, i, &node,
                       child_declaration_head);
+            g_head_of_member_template = nullptr;
             g_constant_expression_depth -= constant;
             if (node.kind == NodeKind::TemplateArgList || (node.kind == NodeKind::ArrayType && i == 1))
                 mark_variables_of_dependent_type(*node.children[i]);
@@ -3493,6 +3535,7 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
             }
             if (node.kind == NodeKind::QualifiedName && i == 0
                 && (ck == NodeKind::NameRef || ck == NodeKind::TemplateId)) {
+                if (node.children[0]->kind != ck) node.resolved_decl = nullptr;   // `C::n` is `Base<long>::C::n` now
                 name_through_uninstantiated_base(st, node);
             }
         }

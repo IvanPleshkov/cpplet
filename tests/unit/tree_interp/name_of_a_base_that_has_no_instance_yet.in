@@ -1,0 +1,96 @@
+// #3510, #3507: a name of a base is that of the base, also where the base has no instance when the name is read: in a
+// member specialized for one class, and where a template names the base.
+template <class A, class B> struct same { static constexpr bool v = false; };
+template <class A> struct same<A, A> { static constexpr bool v = true; };
+
+template <class T> const int w = 1;
+template <class T> struct two { static constexpr int n = 1; };
+template <class T> using al = char;
+template <class T> int fn() { return 1; }
+struct V { static constexpr int n = 1; };
+const int k = 1;
+
+template <class T> struct Base {
+    template <class U> static constexpr int w = 100 + sizeof(T) + sizeof(U);
+    template <class U, class W = T> struct two { using type = W; static constexpr int n = 200 + sizeof(W); W m{}; };
+    template <class U> using al = int[sizeof(T) + 1];
+    template <class U> static int fn() { return 300 + sizeof(T); }
+    struct V { static constexpr int n = 400 + sizeof(T); };
+    static constexpr int k = 500 + sizeof(T);
+    static constexpr int only_here = 600 + sizeof(T);
+};
+template <class T> struct Wrap { using type = Base<T>; };
+template <class T> using Id = Base<T>;
+
+template <class T> struct D : Base<T> { int h(int) { return 0; } template <class U> int g() { return 0; } static int s; };
+template <class T> int D<T>::s = 0;
+template <> int D<int>::h(int i) {
+    switch (i) {
+        case 0: return w<char>;
+        case 1: return two<char>::n;
+        case 2: return sizeof(al<char>) / sizeof(int);
+        case 3: return fn<char>();
+        case 4: return V::n;
+        case 5: return k;
+        case 6: return [] { return w<short>; }();
+        default: return w<char>;
+    }
+}
+template <> template <> int D<int>::g<char>() { return w<char> + only_here; }
+template <> int D<int>::s = w<char>;
+// The `fn` of an object is that of its class.
+template <> template <> int D<int>::g<long>() { D<long> o; D<long>* p = &o; return o.fn<char>() + p->fn<char>(); }
+template <> int D<long>::h(int) { return w<char>; }
+
+// The alias and the class between have the same base.
+template <class T> struct A : Id<T> { int h() { return 0; } };
+template <> int A<int>::h() { return V::n + two<char>::n; }
+template <class T> struct M : Wrap<T>::type { int h() { return 0; } };
+template <> int M<int>::h() { return w<char> + k; }
+
+// A base that a template names.
+struct In : Wrap<long>::type {
+    two<char> t;
+    int f() { return w<char> + k; }
+};
+
+// The name of the template in a class that is made of it is that of the class.
+struct Named : Base<long> {
+    int f() { return Base::w<short>; }
+    Base::two<short> t;
+};
+struct Found : Wrap<short>::type {
+    int f() { return Base::w<char> + Base::k + Base::V::n; }
+};
+
+// A name that the class does not get from a base is the one around it.
+template <class T> struct Other { static constexpr int unrelated = 2; };
+template <class T> struct O : Other<T> { int h() { return 0; } };
+template <> int O<int>::h() { return w<char> + k + V::n; }
+
+int main() {
+    D<int> d;
+    if (d.h(0) != 105) return 50;
+    if (d.h(1) != 204) return 51;
+    if (d.h(2) != 5) return 52;
+    if (d.h(3) != 304) return 53;
+    if (d.h(4) != 404) return 54;
+    if (d.h(5) != 504) return 55;
+    if (d.h(6) != 106) return 56;
+    if (d.g<char>() != 105 + 604) return 57;
+    if (D<int>::s != 105) return 58;
+    if (D<long>().h(0) != 101 + sizeof(long)) return 59;
+    if (A<int>().h() != 404 + 204) return 60;
+    if (M<int>().h() != 105 + 504) return 61;
+    In in;
+    if (!same<decltype(in.t), Base<long>::two<char>>::v) return 62;
+    if (!same<decltype(in.t)::type, long>::v) return 63;
+    if (in.f() != 101 + 500 + 2 * sizeof(long)) return 64;
+    Named n;
+    if (n.f() != 102 + sizeof(long)) return 65;
+    if (!same<decltype(n.t), Base<long>::two<short>>::v) return 66;
+    if (Found().f() != 103 + 502 + 402) return 67;
+    if (O<int>().h() != 3) return 68;
+    if (d.g<long>() != 600 + 2 * sizeof(long)) return 69;
+    return 42;
+}

@@ -12,6 +12,8 @@
 #include "parser/ast.h"
 #include "semantics/canonical_name.h"
 #include "semantics/deduce.h"
+#include "semantics/fold_constants.h"
+#include "semantics/instantiate.h"
 #include "semantics/overload.h"
 #include "semantics/resolve_auto.h"
 #include "semantics/constraint.h"
@@ -2838,6 +2840,9 @@ void pin_type_names(SymbolTable& st, Node& n, const Scope* at) {
         if (!qualified) req.path = {n.text};
         for (const auto& c : n.children) {
             if (!qualified) break;
+            if (c && c->kind == NodeKind::TemplateId)   // `Wrap<long>::type`
+                for (const auto& part : c->children)
+                    if (part && (c == n.children.front() || part->kind == NodeKind::TemplateArgList)) pin_type_names(st, *part, at);
             if (!c || c->kind != NodeKind::NameRef || c->is_dependent) return;
             req.path.push_back(c->text);
         }
@@ -2854,7 +2859,7 @@ void pin_type_names(SymbolTable& st, Node& n, const Scope* at) {
 }
 
 NodePtr type_in_instance(const Node& type, const Node& derived, const Declaration& of,
-                         const target::TargetInfo& ti) {
+                         const target::TargetInfo& ti, bool in_body) {
     const Node* id = &derived;
     if (id->kind == NodeKind::QualifiedName && !id->children.empty())
         id = id->children.back().get();
@@ -2881,7 +2886,13 @@ NodePtr type_in_instance(const Node& type, const Node& derived, const Declaratio
             if (c) self(self, *c);
     };
     mark(mark, *pattern);
-    SubstitutionResult r = substitute(*pattern, mapping, ti);
+    InjectedClassNameMap injected;
+    if (in_body) {
+        injected.name = of.name;
+        injected.decls[&of] = injected.synth_template_id = &derived;
+        if (pattern->kind == NodeKind::NameRef && pattern->text == of.name) pattern->resolved_decl = const_cast<Declaration*>(&of);
+    }
+    SubstitutionResult r = substitute(*pattern, mapping, {}, injected, ti);
     return r.ok ? std::move(r.tree) : nullptr;
 }
 
@@ -2928,15 +2939,164 @@ NodePtr base_with_type(SymbolTable& st, const Declaration* cls, std::string_view
     return base;
 }
 
-// Has `cls` a base like `Wrap<long>::type`, which depends on no parameter and has no declaration yet?
+// May a name in a class stand for `d`, a member of a base that ordinary lookup does not see yet, as a path through that base?
+// Not a part of an object or a function: `&m` is no `&Base<int>::m`, and a virtual function is called by its name.
+// `in_lambda`: what needs an object is no member of the object that the lambda is.
+bool is_named_by_path(const Declaration& d, bool in_lambda) {
+    return d.kind == DeclKind::Type || d.kind == DeclKind::TypeAlias || d.kind == DeclKind::Enumerator
+        || ((d.kind == DeclKind::Variable || d.kind == DeclKind::Function) && d.is_static_member)
+        || (d.template_decl_node && (d.kind == DeclKind::Variable || (d.kind == DeclKind::Function && !in_lambda)));
+}
+
+// What `Wrap<long>::type` is in the template `Wrap`: the class `struct type {...}` (`cls`), or `Base<long>` for
+// `using type = Base<T>;`, whose names need not be bound yet.
+NodePtr member_type_of_template(SymbolTable& st, const Node& type, const Declaration*& cls) {
+    const std::size_t parts = type.kind == NodeKind::QualifiedName ? type.children.size() : 0;
+    const Node* const around = parts > 1 ? type.children[parts - 2].get() : nullptr;
+    if (!around || around->kind != NodeKind::TemplateId || around->children.size() < 2 || type.children[parts - 1]->kind != NodeKind::NameRef)
+        return nullptr;
+    const Declaration* const primary = class_template_primary(*around->children[0]);
+    if (!primary || !is_instance_of_primary(st, *around, *primary)) return nullptr;
+    const Scope* const members = scope_pred::class_body_of_template_params(primary->introduced_scope);
+    const auto* const found = members ? members->find_direct(type.children[parts - 1]->text) : nullptr;
+    if (!found || found->size() != 1 || found->front()->template_decl_node || !found->front()->ast_node) return nullptr;
+    const Node* const target = ast_helpers::alias_target_of(*found->front()->ast_node);
+    if (!target) {
+        if (found->front()->kind == DeclKind::Type && found->front()->introduced_scope) cls = found->front();
+        return nullptr;
+    }
+    NodePtr named = deep_copy(*target);
+    pin_type_names(st, *named, members);
+    return type_in_instance(*named, *around, *primary, st.target_info(), /*in_body=*/true);
+}
+
+// `type`: null for a member that no path names.
+struct BaseWithMember {
+    NodePtr type;
+    const Declaration* member = nullptr;
+};
+
+// The bases of `cls`, or of the class `instance` that is made of it, in which `name` is declared, by the types themselves:
+// `Base<int>` for `struct D : Wrap<int>::type` and for the `Id<T>` of `D<int>`. A base whose type is not known is passed
+// over. `of_template`: the bases that are made of this class template, which have the name themselves. `around`: `instance`
+// is made of this template, in which `cls` is a class, `Wrap<int>` for `Wrap<int>::type`.
+void bases_by_type(SymbolTable& st, const Declaration& cls, std::string_view name, const Node* instance, bool of_this_class,
+                   bool in_lambda, const Declaration* of_template, std::vector<BaseWithMember>& out, const Declaration* around = nullptr,
+                   int depth = 0) {
+    SmallVec<const Node*, 4> specs;
+    base_specs_of(&cls, specs);
+    const Scope* const at = cls.introduced_scope ? cls.introduced_scope->parent : nullptr;
+    for (const Node* const spec : specs) {
+        if (!spec || spec->children.empty() || !spec->children[0] || spec->children[0]->kind == NodeKind::PackExpansion || depth > 64
+            || (!of_this_class && st.base_spec_was_dependent(spec))) continue;
+        NodePtr type = deep_copy(*spec->children[0]);
+        pin_type_names(st, *type, at);
+        if (around && type->kind == NodeKind::NameRef && at && at->find_direct(type->text)
+            && at == scope_pred::class_body_of_template_params(around->introduced_scope)) {
+            auto member = std::make_unique<Node>();   // `type` in `struct two : type {};` of `Wrap`: `Wrap<int>::type`
+            member->kind = NodeKind::QualifiedName;
+            member->children.push_back(deep_copy(*instance));
+            member->children.push_back(std::make_unique<Node>());
+            member->children[1]->kind = NodeKind::NameRef;
+            member->children[1]->text = type->text;
+            type = std::move(member);
+        } else if (instance) {
+            type = type_in_instance(*type, *instance, around ? *around : cls, st.target_info(), /*in_body=*/around != nullptr);
+        }
+        if (!type || member_lookup::names_template_param(*type, cls.introduced_scope)) continue;
+        semantics::fold_template_arg_constants(*type, st.target_info());   // `cond_t<(sizeof(long) > 4), A, B>`
+        const Declaration* nested = nullptr;
+        for (int hop = 0; hop < 16 && !nested; ++hop) {
+            const Node* const was = type.get();
+            if (NodePtr named = member_type_of_template(st, *type, nested)) type = std::move(named);
+            else if (!nested) reduce_inferred_alias_ids(type, st);
+            if (type.get() == was) break;
+        }
+        if (const Node* const named = nested ? nullptr : peel_type_alias_chain(type.get(), st, at, st.instance_registry()); named && named != type.get())
+            type = deep_copy(*named);
+        const Node* const id = type->kind == NodeKind::QualifiedName && !type->children.empty() ? type->children.back().get() : type.get();
+        const Declaration* of = nullptr;
+        bool made = false;   // of a template
+        const Node* const wrap = nested ? type->children[type->children.size() - 2].get() : nullptr;
+        if (id->kind == NodeKind::TemplateId && id->children.size() > 1) {
+            const Declaration* const primary = class_template_primary(*id->children[0]);
+            if (!primary) continue;
+            if (primary == of_template) {
+                out.push_back({std::move(type), primary});
+                continue;
+            }
+            std::vector<const Node*> args;
+            for (const auto& a : id->children[1]->children) args.push_back(a.get());
+            const SpecMatch pick = select_specialization(st, *primary, args);
+            if (pick.undecided || pick.ambiguous || pick.constraint_undecided
+                || !pick.spec_mapping.empty() || !pick.spec_pack_mapping.empty()) continue;
+            made = !pick.spec;
+            of = made ? primary : pick.spec;
+        } else if (id->kind == NodeKind::NameRef && id->resolved_decl && id->resolved_decl->kind == DeclKind::Type) {
+            of = id->resolved_decl;
+        } else {
+            of = nested;
+        }
+        Scope* in = of ? of->introduced_scope : nullptr;
+        if (in && scope_pred::is_template_params(in)) in = scope_pred::class_body_of_template_params(in);
+        if (!in) continue;
+        if (const auto* const own = in->find_direct(name); own && !own->empty()) {
+            const bool by_path = !of_template
+                && std::all_of(own->begin(), own->end(), [&](const Declaration* d) { return d && is_named_by_path(*d, in_lambda); });
+            if (!by_path) type = nullptr;
+            out.push_back({std::move(type), own->front()});
+            continue;
+        }
+        bases_by_type(st, *(in->owning_decl ? in->owning_decl : of), name, made ? type.get() : wrap, true, in_lambda, of_template, out,
+                      wrap ? class_template_primary(*wrap->children[0]) : nullptr, depth + 1);
+    }
+}
+
+// The one class among them; null also for two, where the name is ambiguous.
+NodePtr base_by_type(SymbolTable& st, const Declaration& cls, std::string_view name, const Node* instance, bool of_this_class,
+                     bool in_lambda, const Declaration* of_template = nullptr) {
+    std::vector<BaseWithMember> bases;
+    bases_by_type(st, cls, name, instance, of_this_class, in_lambda, of_template, bases);
+    std::string first;
+    for (const BaseWithMember& base : bases) {
+        std::string spelled;
+        if (!base.type || !canonical::spell(*base.type, spelled, st.target_info()) || (!first.empty() && spelled != first)) return nullptr;
+        first = std::move(spelled);
+    }
+    return bases.empty() ? nullptr : std::move(bases.front().type);
+}
+
+// Is `s` the scope of a function, or of the initializer in `template <> int D<int>::h = w<char>;`?
+bool is_scope_of_member_definition(const Scope& s) {
+    return s.kind == ScopeKind::Function || (s.kind == ScopeKind::Block && s.ast_node && s.ast_node->kind == NodeKind::VarDecl);
+}
+
+// The `D<int>` of `template <> int D<int>::h() {...}`, a member of the class template `cls`; `definition` is its scope.
+const Node* specialized_class(const Scope& definition, const Declaration& cls) {
+    if (!definition.ast_node || !cls.is_template) return nullptr;
+    for (const auto& child : definition.ast_node->children) {
+        const Node* const name = child && child->kind == NodeKind::TemplateId && !child->children.empty() ? child->children[0].get() : child.get();
+        if (!name || name->kind != NodeKind::QualifiedName) continue;
+        for (const auto& c : name->children)
+            if (c && c->kind == NodeKind::TemplateId && !c->children.empty() && class_template_primary(*c->children[0]) == &cls)
+                return tree_has_dependent_name_ref(*c) ? nullptr : c.get();
+    }
+    return nullptr;
+}
+
+// Has `cls`, or a base of it, a base like `Wrap<long>::type`, which depends on no parameter and has no declaration yet?
 bool has_base_without_declaration(SymbolTable& st, const Declaration& cls, bool of_one_class) {
+    if (!cls.template_decl_node && is_or_derives_from(cls, st.classes_with_unnamed_base)) return true;
     std::vector<member_lookup::BaseEdge> edges;
     if (!member_lookup::direct_bases(&cls, edges)) return true;
     SmallVec<const Node*, 4> specs;
     base_specs_of(&cls, specs);
+    const auto named = [](const Declaration* base) {   // the `B` of `using B = Base<long>` is no class
+        return base && !(base->ast_node && ast_helpers::alias_target_of(*base->ast_node));
+    };
     for (std::size_t i = 0; i < edges.size(); ++i)
-        if (!edges[i].base && !(specs[i] && (member_lookup::names_template_param(*specs[i], cls.introduced_scope)
-                                             || (!of_one_class && st.base_spec_was_dependent(specs[i]))))) return true;
+        if (!named(edges[i].base) && !(specs[i] && (member_lookup::names_template_param(*specs[i], cls.introduced_scope)
+                                                    || (!of_one_class && st.base_spec_was_dependent(specs[i]))))) return true;
     return false;
 }
 
@@ -2949,19 +3109,61 @@ NodePtr uninstantiated_base_with_type(SymbolTable& st, const Declaration* cls,
     return base_with_type(st, cls, name, instance, or_alias, /*unqualified=*/false, unknown);
 }
 
+bool is_or_derives_from(const Declaration& cls, const std::vector<Declaration*>& classes) {
+    if (classes.empty()) return false;
+    std::vector<const Declaration*> all{&cls};
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        if (std::find(classes.begin(), classes.end(), all[i]) != classes.end()) return true;
+        for (const Declaration* const base : all[i]->bases)
+            if (base && std::find(all.begin(), all.end(), base) == all.end()) all.push_back(base);
+    }
+    return false;
+}
+
+bool is_object_member_of_base_by_type(SymbolTable& st, const Declaration& cls, std::string_view name) {
+    std::vector<BaseWithMember> bases;
+    bases_by_type(st, cls, name, nullptr, /*of_this_class=*/true, /*in_lambda=*/true, nullptr, bases);
+    return std::any_of(bases.begin(), bases.end(), [](const BaseWithMember& base) {
+        return (base.member->kind == DeclKind::Variable || base.member->kind == DeclKind::Function) && !base.member->is_static_member; });
+}
+
 NodePtr uninstantiated_base_hiding(SymbolTable& st, const Scope* from,
                                    const Declaration* found, std::string_view name) {
     bool of_one_class = false;   // in `template <> int D<int>::f() {...}`
+    bool in_lambda = false;
+    const Scope* definition = nullptr;
     for (const Scope* s = from; s && !(found && s == found->owning_scope);
          s = s->lambda_enclosing ? s->lambda_enclosing : s->parent) {
         of_one_class = of_one_class || (s->ast_node && s->ast_node->is_concrete_member_specialization);
+        if (is_scope_of_member_definition(*s)) definition = s;
+        in_lambda = in_lambda || s->lambda_enclosing || (s->ast_node && s->ast_node->kind == NodeKind::LambdaExpr);
         if (s->kind != ScopeKind::Class || !s->owning_decl) continue;
         if (s->owning_decl->name == name) return nullptr;   // the injected-class-name
+        const Node* const instance = definition ? specialized_class(*definition, *s->owning_decl) : nullptr;
+        const bool all = of_one_class || instance;
         bool unknown = false;
-        if (NodePtr base = base_with_type(st, s->owning_decl, name, nullptr, /*or_alias=*/false, /*unqualified=*/true, unknown,
-                                          of_one_class))
+        if (NodePtr base = base_with_type(st, s->owning_decl, name, instance, /*or_alias=*/all, /*unqualified=*/true, unknown, all)) {
+            reduce_inferred_alias_ids(base, st);   // the `Base<int>` of an `Id<T>`
             return base;
-        if (unknown || has_base_without_declaration(st, *s->owning_decl, of_one_class)) return nullptr;   // it may be of that base
+        }
+        if (unknown || instance || has_base_without_declaration(st, *s->owning_decl, of_one_class))   // it may be of that base
+            return !instance || is_instance_of_primary(st, *instance, *s->owning_decl)
+                ? base_by_type(st, *s->owning_decl, name, instance, all, in_lambda) : nullptr;
+    }
+    return nullptr;
+}
+
+NodePtr base_of_template(SymbolTable& st, const Scope* from, const Declaration& tmpl) {
+    bool of_one_class = false;
+    const Scope* definition = nullptr;
+    for (const Scope* s = from; s && s != tmpl.owning_scope; s = s->lambda_enclosing ? s->lambda_enclosing : s->parent) {
+        of_one_class = of_one_class || (s->ast_node && s->ast_node->is_concrete_member_specialization);
+        if (is_scope_of_member_definition(*s)) definition = s;
+        if (s->kind != ScopeKind::Class || !s->owning_decl) continue;
+        if (s->owning_decl->name == tmpl.name) return nullptr;
+        const Node* const instance = definition ? specialized_class(*definition, *s->owning_decl) : nullptr;
+        if (instance && !is_instance_of_primary(st, *instance, *s->owning_decl)) return nullptr;
+        if (NodePtr base = base_by_type(st, *s->owning_decl, tmpl.name, instance, of_one_class || instance, false, &tmpl)) return base;
     }
     return nullptr;
 }

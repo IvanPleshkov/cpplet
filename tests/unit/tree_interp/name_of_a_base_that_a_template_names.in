@@ -1,0 +1,134 @@
+// #3510, #3507: the base of a class is `Wrap<long>::type`, a class that is known after an instance of `Wrap` is made.
+// Each name below is one of the base too, and hides that of the namespace: in a member function, in one that is
+// defined outside of the class, in a lambda and in an initializer.
+int d = 1;
+int m() { return 2; }
+int m(int x) { return x; }
+template <class U> int mt(U) { return 3; }
+template <class U> int st(U) { return 4; }
+constexpr int k = 5;
+struct C { static constexpr int n = 6; };
+template <class U> using al = char[7];
+template <class U> constexpr int w = 8;
+
+template <class T> struct Base {
+    int d = 10;
+    int m() const { return 20; }
+    int m(int x) const { return 2 * x; }
+    template <class U> int mt(U) const { return 30; }
+    template <class U> static int st(U) { return 40; }
+    static constexpr int k = 50 + sizeof(T);
+    struct C { static constexpr int n = 60; };
+    template <class U> using al = char[70];
+    template <class U> static constexpr int w = 80 + sizeof(U);
+};
+template <class T> struct Wrap { using type = Base<T>; };
+template <class T> struct Nest {
+    struct type {
+        int d = 11;
+        int m() const { return 21; }
+        static constexpr int k = 51;
+        template <class U> static constexpr int w = 81;
+        struct C { static constexpr int n = 61; };
+    };
+};
+template <bool b, class X, class Y> struct cond { using type = X; };
+template <class X, class Y> struct cond<false, X, Y> { using type = Y; };
+template <bool b, class X, class Y> using cond_t = typename cond<b, X, Y>::type;
+
+struct In : Wrap<char>::type {
+    int x = d + m();
+    int f() { return d + m() + m(4) + mt('a') + st('a') + k + C::n + sizeof(al<int>) + w<char>; }
+    int l() { return [this] { return d + m() + m(4) + mt('a') + st('a') + k + C::n + sizeof(al<int>) + w<char>; }(); }
+    int o();
+    int ol();
+    template <class Q> int t(Q q) { return [&] { return d + q + mt<Q>(q); }(); }
+    int own() { int d = 3; return [&](int k) { return d + k + m(1); }(4); }
+};
+int In::o() { return d + m() + m(4) + mt('a') + st('a') + k + C::n + sizeof(al<int>) + w<char>; }
+int In::ol() { auto f = [&] { return d + m() + [this] { return m(4) + k; }(); }; return f(); }
+
+struct Further : In {
+    int f() { return d + k + C::n; }
+    int l() { return [=, this] { return d + m() + k + C::n; }(); }
+    int o();
+};
+int Further::o() { return d + m(3) + w<short>; }
+
+struct Around {
+    static int d;
+    struct C { static constexpr int n = 9; };
+    struct Inner : Wrap<char>::type {
+        int f() { return d + C::n; }
+        int l() { return [this] { return d + C::n; }(); }
+    };
+};
+int Around::d = 12;
+
+struct OfNest : Nest<int>::type {
+    int f() { return d + m() + k + C::n + w<int>; }
+    int l() { return [this] { return d + m() + k + C::n + w<int>; }(); }
+    int o();
+};
+int OfNest::o() { return d + m() + k + C::n + w<int>; }
+
+struct Chosen : cond_t<(sizeof(long) > 1), Base<char>, Base<int>> {
+    int f() { return d + m() + k + C::n + w<char>; }
+    int o();
+};
+int Chosen::o() { return d + m() + k + C::n + w<char>; }
+
+using Alias = Base<short>;
+struct OfAlias : Alias {
+    int f() { return d + k + C::n; }
+};
+
+// The alias is the name of the class itself.
+int s() { return 13; }
+template <class T, int N> struct Self {
+    using type = Self;
+    static int s() { return N + sizeof(T); }
+    static constexpr int k = 2 * N;
+    struct C { static constexpr int n = 3 * N; };
+};
+struct OfSelf : Self<char, 7>::type {
+    static int f() { return s() + k + C::n; }
+};
+template <class T> struct Of : Self<char, 7>::type {
+    static int f() { return s() + k + C::n; }
+    int o() const;
+};
+template <class T> int Of<T>::o() const { return s() + k + C::n; }
+
+int main() {
+    constexpr int all = 10 + 20 + 8 + 30 + 40 + 51 + 60 + 70 + 81;
+    In i;
+    if (i.x != 30) return 50;
+    if (i.f() != all) return 51;
+    if (i.l() != all) return 52;
+    if (i.o() != all) return 53;
+    if (i.ol() != 10 + 20 + 8 + 51) return 54;
+    if (i.t(1) != 10 + 1 + 30) return 55;
+    if (i.own() != 3 + 4 + 2) return 56;
+    Further u;
+    if (u.f() != 10 + 51 + 60) return 57;
+    if (u.l() != 10 + 20 + 51 + 60) return 58;
+    if (u.o() != 10 + 6 + 82) return 59;
+    Around::Inner a;
+    if (a.f() != 70) return 60;
+    if (a.l() != 70) return 61;
+    OfNest n;
+    constexpr int nest = 11 + 21 + 51 + 61 + 81;
+    if (n.f() != nest) return 62;
+    if (n.l() != nest) return 63;
+    if (n.o() != nest) return 64;
+    Chosen c;
+    if (c.f() != 10 + 20 + 51 + 60 + 81) return 65;
+    if (c.o() != 10 + 20 + 51 + 60 + 81) return 66;
+    if (OfAlias{}.f() != 10 + 52 + 60) return 67;
+    if (d + m() + m(3) + mt(1) + k + C::n + w<int> != 1 + 2 + 3 + 3 + 5 + 6 + 8) return 68;
+    if (OfSelf::f() != 8 + 14 + 21) return 69;
+    if (Of<int>::f() != 8 + 14 + 21 || Of<int>{}.o() != 8 + 14 + 21) return 70;
+    if (s() != 13) return 71;
+    return 42;
+}

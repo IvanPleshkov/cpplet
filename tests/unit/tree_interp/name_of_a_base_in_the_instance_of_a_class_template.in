@@ -1,0 +1,49 @@
+// `D<T> : Wrap<int>::type`: the base does not depend on `T`, so its members hide the names of the namespace in every instance
+// ([basic.lookup.unqual], [temp.dep]/4).
+template <class T> struct Base {
+    static constexpr int n = 2;
+    static int f() { return 2; }
+    int d = 2;
+    int m() const { return 2; }
+    struct c { static int s() { return 2; } };
+    enum { e = 2 };
+};
+template <class T> struct Wrap { struct type : Base<T> {}; };
+constexpr int n = 1;
+inline int f() { return 1; }
+inline int d = 1;
+inline int m() { return 1; }
+struct c { static int s() { return 1; } };
+enum { e = 1 };
+
+template <class T> struct D : Wrap<int>::type {
+    int constant() const { return n; }
+    int function() const { return f(); }
+    int variable() const { return d; }
+    int method() const { return m(); }
+    int nested() const { return c::s(); }
+    int enumerator() const { return e; }
+    int outside() const;
+    int argument(int k = n) const { return k; }
+    template <class U> int member_template(U) const { return n * 10 + f(); }
+};
+template <class T> int D<T>::outside() const { return n * 10 + f(); }
+
+template <class T> struct Partial;
+template <class T> struct Partial<T*> : Wrap<int>::type { int go() const { return n * 10 + f(); } };
+
+int main() {
+    D<int> x;
+    if (x.constant() != 2) return 50;
+    if (x.function() != 2) return 51;
+    if (x.variable() != 2) return 52;
+    if (x.method() != 2) return 53;
+    if (x.nested() != 2) return 54;
+    if (x.enumerator() != 2) return 55;
+    if (x.outside() != 22) return 56;
+    if (x.argument() != 2) return 57;
+    if (x.member_template('a') != 22) return 58;
+    if (D<char>{}.constant() != 2) return 59;
+    if (Partial<int*>{}.go() != 22) return 60;
+    return 42;
+}

@@ -1,0 +1,32 @@
+// `Q` of `B<int>` is `B` again: `B::Q<long long>` in a class derived from `B<int>` is `B<long long>`.
+template <class A, class C> struct Pair { A a; C c; };
+template <class T> struct B {
+    T t;
+    long long pad;
+    B(T x = T()) : t(x), pad(0) {}
+    template <class U> using Q = B<U>;
+    template <class U> using O = Pair<T, U>;
+    using N = B<char>;
+};
+struct D : B<int> {
+    B::Q<long long> first() { return 5LL; }
+    B::O<long long> other{3, 4LL};
+    B::N named{'a'};
+    int in_lambda() { return [this] { B::Q<long long> q(7LL); return int(q.t) + int(sizeof(q.t)); }(); }
+};
+template <class Z> struct E : B<int> {
+    B::Q<Z> first() { return Z(5); }
+    int in_lambda() { return [this] { B::Q<Z> q(Z(7)); return int(q.t) + int(sizeof(q.t)); }(); }
+};
+
+int main() {
+    D d;
+    if (d.first().t != 5 || sizeof(d.first().t) != 8) return 50;
+    if (d.other.a != 3 || d.other.c != 4) return 51;
+    if (d.named.t != 'a' || sizeof(d.named.t) != 1) return 52;
+    if (d.in_lambda() != 15) return 53;
+    E<short> e;
+    if (e.first().t != 5 || sizeof(e.first().t) != 2) return 54;
+    if (e.in_lambda() != 9) return 55;
+    return 42;
+}

@@ -1,0 +1,64 @@
+// `struct type : Base<T> {}` in the template `Wrap`: the base of `Wrap<int>::type` is `Base<int>`, whose members hide the names of
+// the namespace, before the class has an instance, too.
+template <class T> struct Base {
+    static constexpr int n = sizeof(T);
+    using t = short;
+    template <class U> using a = short;
+    template <class U> struct two { static constexpr int v = 2; };
+    template <class U> static constexpr int w = 2;
+    enum class e { a = 2 };
+};
+template <class T> struct Wrap {
+    struct type : Base<T> {};
+    struct further : type {};
+    template <class U> struct in : Base<U> {};
+};
+template <class T> struct Wrap<T*> { struct type : Base<char[7]> {}; };
+template <> struct Wrap<char> { struct type : Base<char[5]> {}; };
+constexpr int n = 1;
+using t = char;
+template <class U> using a = char;
+template <class U> struct two { static constexpr int v = 1; };
+template <class U> constexpr int w = 1;
+enum class e { a = 1 };
+
+struct Plain : Wrap<short>::type {
+    int constant() const { return n; }
+    int type() const { return sizeof(t); }
+    int alias() const { return sizeof(a<int>); }
+    int class_template() const { return two<int>::v; }
+    int variable_template() const { return w<int>; }
+    int enumeration() const { return static_cast<int>(e::a); }
+    int lambda() const { return [] { return n * 10 + w<char>; }(); }
+    int initialized = w<int> * 10 + static_cast<int>(e::a);
+};
+template <class T> struct Of_a_template : Wrap<short>::further {
+    int constant() const { return n; }
+    int alias() const { return sizeof(a<T>); }
+    int variable_template() const { return w<T>; }
+    int lambda() const { return [] { return n * 10 + w<char>; }(); }
+};
+template <class T> struct Around { struct In : Wrap<short>::type { int go() const { return w<T> * 10 + n; } }; };
+
+struct Partial : Wrap<int*>::type { int go() const { return n; } };
+struct Full : Wrap<char>::type { int go() const { return n; } };
+struct Member_template : Wrap<long>::in<short> { int go() const { return n; } };
+
+// The base depends on `T`: the names are those of the namespace.
+template <class T> struct Dependent : Wrap<T>::type { int go() const { return w<int> * 10 + n; } };
+
+int main() {
+    Plain p;
+    if (p.constant() != 2 || p.type() != 2 || p.alias() != 2) return 50;
+    if (p.class_template() != 2 || p.variable_template() != 2 || p.enumeration() != 2) return 51;
+    if (p.lambda() != 22 || p.initialized != 22) return 52;
+    Of_a_template<int> q;
+    if (q.constant() != 2 || q.alias() != 2 || q.variable_template() != 2) return 53;
+    if (q.lambda() != 22) return 54;
+    if (Around<int>::In{}.go() != 22) return 55;
+    if (Partial{}.go() != 7) return 56;
+    if (Full{}.go() != 5) return 57;
+    if (Member_template{}.go() != 2) return 58;
+    if (Dependent<short>{}.go() != 11) return 59;
+    return 42;
+}

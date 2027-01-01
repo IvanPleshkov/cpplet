@@ -1,0 +1,42 @@
+// `using var::var;` and `using s::var<int>::var;` add the constructors of the base and declare no name ([class.qual]/2.2):
+// `var` in the class is the name of the base still, as the type of a result, of a parameter and of an object.
+namespace s {
+template <class T> struct var {
+    T n;
+    var(T x) : n(x) {}
+    T get() const { return n; }
+};
+template <class T> int one_more(const var<T>& v) { return v.n + 1; }
+template <class F, class... V> auto visit(F f, const V&... v) { return f(v.n...); }
+}
+
+struct By_name : s::var<int> {
+    using var::var;
+    const var& base() const { return *this; }
+    int kind() const { return s::visit([](const auto& x) { return static_cast<int>(sizeof(x)); }, base()); }
+    int more() const { return s::one_more(base()); }
+    int direct() const { const var& b = base(); return b.get(); }
+};
+struct By_id : s::var<int> {
+    using s::var<int>::var;
+    const var& base() const { return *this; }
+    var copy() const { return base(); }
+    int more() const { return s::one_more(base()) + copy().n; }
+    static int of(const var& v) { return v.get(); }
+};
+template <class T> struct In_a_template : s::var<T> {
+    using s::var<T>::var;
+    const typename In_a_template::var& base() const { return *this; }
+    int more() const { return s::one_more(base()); }
+};
+
+int main() {
+    By_name a = 4;
+    if (a.kind() != static_cast<int>(sizeof(int)) || a.more() != 5 || a.direct() != 4) return 50;
+    By_id b = 6;
+    if (b.more() != 13 || By_id::of(b) != 6) return 51;
+    In_a_template<int> d(8);
+    if (d.more() != 9) return 52;
+    if (static_cast<const By_name::var&>(a).n != 4) return 53;
+    return 42;
+}

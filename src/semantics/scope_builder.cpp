@@ -1020,6 +1020,8 @@ const Node* using_declaration_of_value(const Declaration& cls, std::string_view 
         const Node* scope = n->children[n->children.size() - 2].get();
         if (scope && scope->kind == NodeKind::TemplateId
             && !scope->children.empty()) scope = scope->children[0].get();
+        if (scope && scope->kind == NodeKind::QualifiedName && !scope->children.empty())   // `std::variant<int>::variant`
+            scope = scope->children.back().get();
         return leaf && leaf->kind == NodeKind::NameRef && leaf->text == name
             && !(scope && scope->kind == NodeKind::NameRef
                  && scope->text == name);
@@ -2508,7 +2510,9 @@ void register_func_def(SymbolTable& st, const Node& fd, Scope* parent) {
         // lowered every body expression to a `Placeholder "no
         // enclosing scope"` when that came back null.
         Scope* owner = out_of_line_owner_scope(st, name_node, parent);
-        if (!owner) owner = template_owner_scope(st, name_node, parent);
+        // (`template <> template <> int C<int>::f<char>() {...}`, too.)
+        const bool id = name_node.kind == NodeKind::TemplateId && !name_node.children.empty() && name_node.children[0];
+        if (!owner) owner = template_owner_scope(st, id ? *name_node.children[0] : name_node, parent);
         if (owner) {
             register_func_scope(st, fd, owner);
             return;
@@ -3654,8 +3658,17 @@ void register_var_decl(SymbolTable& st, const Node& vd, Scope* parent,
         // scope-introducing form for the surrounding namespace.
         std::vector<std::string_view> path;
         for (const auto& c : name_slot.children) {
-            if (!c || c->kind != NodeKind::NameRef) return;
-            path.push_back(c->text);
+            if (c && c->kind == NodeKind::NameRef) {
+                path.push_back(c->text);
+                continue;
+            }
+            // `template <> int C<int>::v = k;`: the declaration is that of the template; the initializer is read in the class.
+            Scope* const owner = vd.children.size() > 2 && vd.children[2] ? template_owner_scope(st, name_slot, parent) : nullptr;
+            if (!owner) return;
+            Scope* const init_scope = st.make_scope(ScopeKind::Block, owner, &vd);
+            st.bind_node_scope(vd.children[2].get(), init_scope);
+            visit(st, *vd.children[2], init_scope);
+            return;
         }
         if (path.size() < 2) return;
         LookupRequest req;

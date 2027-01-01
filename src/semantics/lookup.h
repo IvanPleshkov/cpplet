@@ -251,9 +251,15 @@ void pin_type_names(SymbolTable& st, Node& n, const Scope* at);
 
 // `type`, written in the template `of`, for the instance `instance` of it: the
 // base `TT<T *>` of `UU<int>` as `TT<int *>`. Null when the parameters are not
-// bound one for one.
+// bound one for one. `in_body`: it is written in the class, where the name of `of` is that of the instance.
 NodePtr type_in_instance(const Node& type, const Node& instance, const Declaration& of,
-                         const target::TargetInfo& ti);
+                         const target::TargetInfo& ti, bool in_body = false);
+
+// Is `cls` one of `classes`, or is one of them among its bases?
+bool is_or_derives_from(const Declaration& cls, const std::vector<Declaration*>& classes);
+
+// Is `name` a variable or a function of the object in a base of `cls` that has no declaration yet, as `Wrap<long>::type`?
+bool is_object_member_of_base_by_type(SymbolTable& st, const Declaration& cls, std::string_view name);
 
 // The base of `cls` with no instance yet that declares a type `name`, a
 // template of one included, as a specifier writes it: `TT<char>` for `It` in
@@ -266,6 +272,9 @@ NodePtr uninstantiated_base_with_type(SymbolTable& st, const Declaration* cls,
 // The same for the classes around `from`, inside the scope of `found`; for all of them where nothing is found.
 NodePtr uninstantiated_base_hiding(SymbolTable& st, const Scope* from,
                                    const Declaration* found, std::string_view name);
+// The base `base<long>` of the class around `from` whose injected-class-name hides the class template `tmpl`, found for
+// `base` in `base::width<short>`. Null when there is none.
+NodePtr base_of_template(SymbolTable& st, const Scope* from, const Declaration& tmpl);
 
 // #2589 — [dcl.struct.bind]/5: a structured binding to a class E names
 // E's non-static data members, which must ALL be direct members of E or
