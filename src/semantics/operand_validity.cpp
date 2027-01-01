@@ -208,6 +208,89 @@ public:
         return out;
     }
 
+    // Contract in operand_validity.h.
+    std::optional<std::array<NodePtr, 2>> conditional_conversions(const Node& e) {
+        if (e.kind != NodeKind::TernaryExpr || e.children.size() != 3 || !e.children[1] || !e.children[2]
+            || tree_has_dependent_name_ref(*e.children[1]) || tree_has_dependent_name_ref(*e.children[2])) return std::nullopt;
+        for (std::size_t i = 1; i < 3; ++i)
+            if (ast_helpers::peel_parens(e.children[i].get())->kind == NodeKind::ThrowExpr) return std::nullopt;
+        const auto converts = [&](const TypeView& l, const TypeView& r) {
+            const bool classes = l.kind == Kind::Class && r.kind == Kind::Class;
+            return classes ? !same_named(l, r) && !related(l, r) : l.kind == Kind::Class || r.kind == Kind::Class;
+        };
+        // By the types alone first: what category an arm has is asked down the whole chain of conditionals.
+        const NodePtr types[2] = {infer_operand_type(*e.children[1], st_, scope_, registry_),
+                                  infer_operand_type(*e.children[2], st_, scope_, registry_)};
+        if (!converts(types[0] ? view(*types[0]) : TypeView{}, types[1] ? view(*types[1]) : TypeView{})) return std::nullopt;
+        const Operand arms[2] = {operand(*e.children[1]), operand(*e.children[2])};
+        const TypeView &l = arms[0].view, &r = arms[1].view;
+        if (!converts(l, r)) return std::nullopt;
+        // /4.1, /4.2: a function gives a reference that binds directly, and the conditional names the object.
+        std::optional<bool> first = bound_by_function(arms[0], arms[1]), second = bound_by_function(arms[1], arms[0]);
+        if (!first || !second || (*first && *second)) return std::nullopt;
+        std::array<NodePtr, 2> to;
+        if (*first || *second) {
+            const std::size_t from = *first ? 0 : 1;
+            if (arm_converts(arms[1 - from], arms[from].view) == false) to[from] = reference_to(arms[1 - from].view);
+            return to[from] ? std::optional(std::move(to)) : std::nullopt;
+        }
+        BuiltInOperand x[2];
+        for (std::size_t i = 0; i < 2; ++i) {
+            x[i].of_class = arms[i].view.kind == Kind::Class;
+            x[i].zero = arms[i].zero;
+            if (arms[i].view.kind == Kind::Void || !offers(arms[i].view, false, x[i].given, false, nullptr, &x[i].uneven))
+                return std::nullopt;
+            if (x[i].uneven) keep_better_for_the_object(x[i].given);
+            if (x[i].given.empty()) return std::nullopt;
+            if (all_alike(x[i].given)) x[i].given.resize(1);
+        }
+        first = arm_converts(arms[0], r), second = arm_converts(arms[1], l);
+        if (!first || !second || (*first && *second)) return std::nullopt;
+        if (*first || *second) {   // /4.3
+            const std::size_t from = *first ? 0 : 1;
+            if ((l.kind == Kind::Class && r.kind == Kind::Class) || !x[from].of_class) return std::nullopt;
+            to[from] = decayed(arms[1 - from].view);
+            return to;
+        }
+        if (!weighable(x[0]) || !weighable(x[1])) return std::nullopt;
+        std::vector<BuiltInCandidate> candidates;
+        for (const TypeView& a : x[0].given)
+            for (const TypeView& b : x[1].given) {
+                if (made_to_ask(a) || made_to_ask(b)) return std::nullopt;
+                if (a.kind == Kind::Member || b.kind == Kind::Member) {
+                    // Of one type, or beside a null pointer.
+                    const TypeView &member = a.kind == Kind::Member ? a : b, &other = a.kind == Kind::Member ? b : a;
+                    if (x[0].given.size() != 1 || x[1].given.size() != 1
+                        || (other.kind != Kind::Null && !x[a.kind == Kind::Member].zero
+                            && !(other.kind == Kind::Member && same_canonical_type(*a.core, *b.core, st_.target_info()))))
+                        return std::nullopt;
+                    for (NodePtr& t : to) t = deep_copy(*member.core);
+                    return to;
+                }
+                if (a.kind == Kind::Enum && b.kind == Kind::Enum && scoped(a) && same_named(a, b)) {
+                    BuiltInParameter one;
+                    one.enumeration = a;
+                    add_candidate(candidates, {one, one});
+                    continue;
+                }
+                const std::optional<BuiltInParameter> p = promoted(a), q = promoted(b);
+                if (p && q && p->is_number() && q->is_number()) {
+                    add_candidate(candidates, {*p, *q});
+                } else if (p && q && p->pointer && q->pointer) {
+                    if (const auto both = composite_pointer(a, b)) add_candidate(candidates, {*both, *both});
+                } else if (p && p->pointer && (b.kind == Kind::Null || x[1].zero)) {
+                    add_candidate(candidates, {*p, *p});
+                } else if (q && q->pointer && (a.kind == Kind::Null || x[0].zero)) {
+                    add_candidate(candidates, {*q, *q});
+                }
+            }
+        const std::optional<BestBuiltIn> best = best_built_in({x[0], x[1]}, candidates);
+        if (!best) return std::nullopt;
+        for (std::size_t i = 0; i < 2; ++i)
+            if (!(to[i] = type_of(best->candidate[i]))) return std::nullopt;
+        return to;
+    }
+
     // [class.virtual]/2: one name, parameter-type-list, cv- and ref-qualifier.
     bool overrides(const Node& by, const Scope* scope, const Node& virtual_fn, const Scope* virtual_scope) {
         return by.keyword_id == virtual_fn.keyword_id && by.is_volatile_method == virtual_fn.is_volatile_method
@@ -2111,6 +2194,61 @@ private:
                 || (x.kind == Kind::Class && y.kind == Kind::Class && is_base(y, x))
             ? (x.is_const == y.is_const && x.is_volatile == y.is_volatile ? Conversion : QualifiedConversion) : Impossible;
     }
+    // The type of the operand after the conversions of [expr.cond]/4.3.3.
+    NodePtr decayed(const TypeView& t) {
+        const std::optional<BuiltInParameter> p = points(t) ? promoted(t) : std::nullopt;
+        return p ? type_of(*p) : deep_copy(*t.core);
+    }
+    NodePtr reference_to(const TypeView& t) {
+        NodePtr type = deep_copy(*t.core);
+        const auto around = [&](NodeKind kind) {
+            auto n = std::make_unique<Node>();
+            n->kind = kind;
+            n->children.push_back(std::move(type));
+            type = std::move(n);
+        };
+        for (const KeywordId keyword : {KeywordId::Const, KeywordId::Volatile}) {
+            if (!(keyword == KeywordId::Const ? t.is_const : t.is_volatile)) continue;
+            around(NodeKind::QualifiedType);
+            type->keyword_id = keyword;
+        }
+        around(NodeKind::ReferenceType);
+        type->punct_id = t.ref == TypeView::LValue ? PunctuatorId::Amp : PunctuatorId::LogicalAnd;
+        return type;
+    }
+    // [expr.cond]/4.3.3: is the operand `from`, or what is made of it, converted to the type of the other one, `to`?
+    std::optional<bool> arm_converts(const Operand& from, const TypeView& to) {
+        const TypeView& f = from.view;
+        if (f.is_volatile || !f.core || !to.core) return std::nullopt;
+        const NodePtr source = decayed(f), target = decayed(to), null = from.zero ? std::make_unique<Node>() : nullptr;
+        if (!source || !target) return std::nullopt;
+        if (null) {
+            null->kind = NodeKind::BuiltinType;
+            null->keyword_id = KeywordId::Nullptr;
+        }
+        for (const Node* const type : {source.get(), null.get()}) {
+            bool undecided = false;
+            if (!type) break;
+            if (user_conversion_exists(*type, f.kind == Kind::Class ? f.named : nullptr, *target,
+                                       to.kind == Kind::Class ? to.named : nullptr, st_, scope_,
+                                       !from.prvalue && f.ref == TypeView::LValue, f.is_const, /*to_lvalue_ref=*/false,
+                                       /*allow_explicit=*/false, nullptr, /*ranking=*/false, nullptr, nullptr, nullptr,
+                                       &undecided)) return true;
+            if (undecided) return std::nullopt;
+        }
+        return false;
+    }
+    // The composite type of two pointers ([expr.type]/3).
+    std::optional<BuiltInParameter> composite_pointer(const TypeView& l, const TypeView& r) {
+        if (auto one = pointer_for_both(l, r)) return one;
+        const NodePtr a = decayed(l), b = decayed(r);
+        NodePtr both = a && b ? composite_pointer_type(*a, *b, st_, scope_, registry_) : nullptr;
+        if (!both) return std::nullopt;
+        kept_.push_back(std::move(both));
+        BuiltInParameter p;
+        p.pointer = view(*kept_.back());
+        return p;
+    }
     // The one parameter type of a candidate for two pointers, where it is the type of one of them ([expr.type]/3).
     std::optional<BuiltInParameter> pointer_for_both(const TypeView& l, const TypeView& r) {
         const std::optional<BuiltInParameter> p = promoted(l), q = promoted(r);
@@ -2155,12 +2293,16 @@ private:
         const auto best = best_built_in(operands, candidates);
         if (!best) return !candidates.empty();
         for (std::size_t i = 0; i < operands.size(); ++i)
-            if (operands[i].of_class && is_deleted_conversion(operands[i].given[(*best)[i]])) return true;
-        return !fits(*best);
+            if (operands[i].of_class && is_deleted_conversion(operands[i].given[best->functions[i]])) return true;
+        return !fits(best->functions);
     }
     static bool is_deleted_conversion(const TypeView& t) { return t.by && t.by->is_deleted; }
-    // The conversion function of each operand for the best candidate.
-    std::optional<std::array<std::size_t, 2>> best_built_in(const std::vector<BuiltInOperand>& operands,
+    // The best candidate, and the conversion function of each operand for it.
+    struct BestBuiltIn {
+        std::array<std::size_t, 2> functions{};
+        BuiltInCandidate candidate;
+    };
+    std::optional<BestBuiltIn> best_built_in(const std::vector<BuiltInOperand>& operands,
                                                             const std::vector<BuiltInCandidate>& candidates) {
         struct Sequence { std::size_t function = 0; Rank rank = Impossible; bool ambiguous = false; };
         const auto sequence = [&](std::size_t i, const BuiltInCandidate& c) {
@@ -2199,13 +2341,14 @@ private:
                 return better;
             });
             if (!best) continue;
-            std::array<std::size_t, 2> functions{};
+            BestBuiltIn out;
+            out.candidate = c;
             for (std::size_t i = 0; i < operands.size(); ++i) {
                 const Sequence by = sequence(i, c);
                 if (operands[i].of_class && by.ambiguous) return std::nullopt;
-                functions[i] = by.function;
+                out.functions[i] = by.function;
             }
-            return functions;
+            return out;
         }
         return std::nullopt;
     }
@@ -2316,11 +2459,10 @@ private:
         if (all_alike(l.given) && all_alike(r.given)) return fits(l.given[0], r.given[0]);
         if (compound_assignment(op) && l.of_class) return false;
         const auto candidates = built_in_candidates(op, subscript, l, r);
-        const std::optional<std::array<std::size_t, 2>> best =
-            candidates ? best_built_in({l, r}, *candidates) : std::nullopt;
+        const std::optional<BestBuiltIn> best = candidates ? best_built_in({l, r}, *candidates) : std::nullopt;
         if (!best) return false;
-        l.given = {l.given[(*best)[0]]};
-        r.given = {r.given[(*best)[1]]};
+        l.given = {l.given[best->functions[0]]};
+        r.given = {r.given[best->functions[1]]};
         return fits(l.given[0], r.given[0]);
     }
 
@@ -2670,22 +2812,21 @@ private:
     // [expr.cond]/4.1, /4.2: does a reference to the type of `to`, of the category of `to`, bind directly to what a
     // conversion function of `from` returns? No object is made then, and none is copied.
     std::optional<bool> bound_by_function(const Operand& from, const Operand& to) {
-        if (from.view.kind != Kind::Class || to.view.kind != Kind::Class || to.prvalue || !from.type
-            || to.view.ref == TypeView::None) return false;
-        NodePtr result;
-        const Declaration* function = nullptr;
-        bool undecided = false;
+        if (from.view.kind != Kind::Class || to.prvalue || !from.type || !to.view.core || to.view.ref == TypeView::None) return false;
         const Node* object = from.type.get();
         if (object->kind == NodeKind::ReferenceType && !object->children.empty()) object = object->children[0].get();
-        const bool found = user_conversion_exists(*object, from.view.named, *to.view.core, nullptr, st_, scope_,
-            from.view.ref == TypeView::LValue, from.view.is_const, /*to_lvalue_ref=*/false, /*allow_explicit=*/false,
-            &function, false, nullptr, &result, nullptr, &undecided);
+        const NodePtr reference = reference_to(to.view);
+        const Declaration* by = nullptr;
+        bool undecided = false;
+        const bool lvalue = to.view.ref == TypeView::LValue;
+        const bool found = user_conversion_exists(*object, from.view.named, *reference,
+            to.view.kind == Kind::Class ? to.view.named : nullptr, st_, scope_, from.view.ref == TypeView::LValue,
+            from.view.is_const, /*to_lvalue_ref=*/lvalue, /*allow_explicit=*/false, &by, false, nullptr, nullptr, nullptr, &undecided);
         if (undecided) return std::nullopt;
-        if (!found || !result) return false;
-        const TypeView given = view(*result, function ? function->owning_scope : nullptr);
-        if (given.kind == Kind::Unknown) return std::nullopt;
-        return given.ref == to.view.ref && !(given.is_const && !to.view.is_const)
-            && !(given.is_volatile && !to.view.is_volatile);
+        // An object that a function gives is a value, whatever binds to it.
+        return found && (lvalue || (by && by->ast_node && !by->ast_node->children.empty() && by->ast_node->children[0]
+                                    && value_category::return_type_category(by->ast_node->children[0].get())
+                                           == value_category::OpCallCategory::XValue));
     }
 
     // [expr.cond]/4: is the conditional of `from` and `other`, one of them of a class, ill-formed because each is
@@ -2846,6 +2987,41 @@ bool converted_for_built_in_operator(const Node& e, const std::vector<NodePtr*>&
                                      const Scope* scope) {
     bool waits = false;
     return scope && OperandChecks(st, scope, &e, waits).converts_for_built_in(e, types);
+}
+
+NodePtr conditional_with_converted_operands(const Node& e, SymbolTable& st, const Scope* scope) {
+    const Scope* at = scope ? scope : scope_of_named_variable(e);
+    if (!at) at = &st.root();
+    ArmConversions arms = arm_conversions_once(e, st, at, [&] {
+        ArmConversions out;
+        if (auto to = OperandChecks(st, at, nullptr, out.waits).conditional_conversions(e)) out.to = std::move(*to);
+        return out;
+    });
+    if (arms.waits || (!arms.to[0] && !arms.to[1])) return nullptr;
+    NodePtr out = deep_copy(e);
+    for (std::size_t i = 0; i < 2; ++i) {
+        if (!arms.to[i]) continue;
+        auto cast = std::make_unique<Node>();
+        cast->kind = NodeKind::NamedCast;   // without a keyword: an implicit conversion
+        cast->start_loc = e.children[i + 1]->start_loc;
+        cast->end_loc = e.children[i + 1]->end_loc;
+        cast->tu_index = e.tu_index;
+        cast->children.push_back(std::move(arms.to[i]));
+        cast->children.push_back(std::move(out->children[i + 1]));
+        out->children[i + 1] = std::move(cast);
+    }
+    return out;
+}
+
+refbind::Category category_of_converted_conditional(const Node& e, SymbolTable& st, const Scope* scope) {
+    const NodePtr converted = conditional_with_converted_operands(e, st, scope);
+    if (!converted) return refbind::Category::Unknown;
+    for (std::size_t i = 1; i < 3; ++i) {
+        const Node& arm = *converted->children[i];
+        if (arm.kind == NodeKind::NamedCast && arm.keyword_id == KeywordId::Invalid && arm.children[0]->kind == NodeKind::ReferenceType)
+            return arm.children[0]->punct_id == PunctuatorId::Amp ? refbind::Category::LValue : refbind::Category::XValue;
+    }
+    return refbind::Category::PRValue;
 }
 
 bool names_no_one_function(const Node& e, SymbolTable& st, const Scope* scope) {

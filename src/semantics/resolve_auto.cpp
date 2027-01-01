@@ -13,6 +13,7 @@
 #include "semantics/deduce.h"
 #include "semantics/desugar_tuple_like_bindings.h"
 #include "semantics/fold_variable_templates.h"
+#include "semantics/operand_validity.h"
 #include "semantics/overload.h"
 #include "semantics/overload_internal.h"
 #include "semantics/instantiate.h"
@@ -296,7 +297,9 @@ refbind::Category converted_conditional_category(const Node& e, const DecltypeCa
         return refbind::Category::Unknown;
     const NodePtr a = infer_operand_type(*e.children[1], *ctx.st, ctx.scope, ctx.registry);
     const NodePtr b = infer_operand_type(*e.children[2], *ctx.st, ctx.scope, ctx.registry);
-    return a && b ? conditional_conversion(e, *a, *b, *ctx.st, ctx.scope).category() : refbind::Category::Unknown;
+    if (!a || !b) return refbind::Category::Unknown;
+    const refbind::Category category = conditional_conversion(e, *a, *b, *ctx.st, ctx.scope).category();
+    return category == refbind::Category::Unknown ? category_of_converted_conditional(e, *ctx.st, ctx.scope) : category;
 }
 
 // An rvalue by the overload ranker's reading: an element of an rvalue array (`mv(a)[0]`,

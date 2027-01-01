@@ -1,0 +1,121 @@
+// #3561 - [expr.cond]/4.3, /6: a conditional whose one operand is of a class calls the conversion function, to the type
+// of the other operand or, if there is none, to what the best built-in candidate takes ([over.built]).
+struct N { int v; };
+struct M : N { int w; };
+N one{1}, two{2};
+M both;
+int g = 1;
+int calls = 0;
+struct Link { const N* n; operator const N*() const { ++calls; return n; } };
+struct Made { const N* n; explicit Made(const N* p) : n(p) {} operator const N*() const { return n; } };
+struct ToInt { int* p; operator int*() const { return p; } };
+struct Short { operator short() const { return 7; } };
+struct Long { operator long long() const { return 1LL << 40; } };
+struct Derived { operator M*() const { return &both; } };
+struct Text { operator const char*() const { return "t"; } };
+struct ByRef { operator int&() const { return g; } };
+struct ByConstRef { operator const int&() const { return g; } };
+enum class E { a, b };
+struct OfE { operator E() const { return E::b; } };
+struct Mem { operator int N::*() const { return &N::v; } };
+struct P { operator N*() const { return &one; } };
+struct Q { operator const N*() const { return &two; } };
+struct Virtual { virtual const N* get() const { return &one; } operator const N*() const { return get(); } virtual ~Virtual() {} };
+struct Over : Virtual { const N* get() const override { return &two; } };
+int twice(int x) { return 2 * x; }
+using Unary = int (*)(int);
+struct Fun { operator Unary() const { return twice; } };
+template <class A, class B> struct Same { static constexpr bool v = false; };
+template <class A> struct Same<A, A> { static constexpr bool v = true; };
+template <class A, class B> concept same = Same<A, B>::v;
+template <class T, class U> concept gives = requires(T t, U u) { { true ? t : u } -> same<const N*>; };
+template <class T> int kind(T&) { return 1; }
+template <class T> int kind(T&&) { return 2; }
+template <class T, class U> auto choose(bool t, T a, U b) { return t ? a : b; }
+
+static_assert(gives<N*, Q> && gives<Q, N*> && !gives<Q, int*>);
+
+int main() {
+    bool t = false;
+    N* p = &one;
+    const N* cp = &one;
+    Link link{&two};
+    const N* const r = t ? p : link;
+    if (r != &two || calls != 1) return 50;
+    if ((!t ? link : p) != &two || calls != 2) return 51;
+    if ((t ? link : p) != &one || calls != 2) return 52;
+    if ((t ? cp : link)->v != 2) return 53;
+    if ((t ? &one : link)->v != 2) return 54;
+    static_assert(Same<decltype(t ? p : link), const N*>::v);
+    static_assert(Same<decltype((t ? link : p)), const N*>::v);
+
+    Made made(&two);
+    if ((!t ? made : p) != &two || (t ? p : made) != &two) return 55;
+
+    int i = 3, other = 4;
+    void* v = &other;
+    ToInt w{&i};
+    if ((t ? v : w) != &i || (!t ? w : v) != &i) return 56;
+    static_assert(Same<decltype(t ? v : w), void*>::v);
+
+    Short s;
+    Long l;
+    if ((t ? 1 : s) != 7 || (!t ? l : 1LL) != 1LL << 40 || (!t ? l : 1) != 0) return 57;
+    if ((t ? s : l) != 1LL << 40 || (!t ? s : l) != 7) return 58;
+    static_assert(Same<decltype(t ? s : l), long long>::v);
+    static_assert(Same<decltype(t ? s : Short()), Short>::v);
+
+    both.v = 5;
+    if ((t ? p : Derived())->v != 5 || (!t ? Derived() : p)->v != 5) return 59;
+    static_assert(Same<decltype(t ? p : Derived()), N*>::v);
+
+    const char array[2] = "a";
+    if (*(t ? array : Text()) != 't' || *(t ? Text() : array) != 'a') return 60;
+
+    OfE e;
+    if ((t ? E::a : e) != E::b) return 61;
+    int N::*m = nullptr;
+    Mem mem;
+    if (one.*(t ? m : mem) != 1) return 62;
+    if ((t ? twice : Fun())(4) != 8 || (!t ? Fun() : twice)(5) != 10) return 63;
+
+    // two classes
+    P a;
+    Q b;
+    if ((t ? a : b) != &two || (!t ? a : b) != &one) return 64;
+    static_assert(Same<decltype(t ? a : b), const N*>::v);
+
+    Over over;
+    const Virtual& base = over;
+    if ((t ? p : base) != &two) return 65;
+
+    // a value, not an object
+    if (kind(t ? p : link) != 2) return 66;
+    const N* const& bound = t ? p : link;
+    if (bound != &two) return 67;
+    if (choose(t, p, link) != &two || choose(t, link, p) != &one) return 68;
+
+    // a function that gives a reference names an object
+    ByRef c;
+    (t ? i : c) = 9;
+    if (g != 9) return 69;
+    (!t ? c : i) = 8;
+    if (g != 8 || i != 3) return 70;
+    ByConstRef k;
+    auto&& value = t ? i : k;
+    value = 11;
+    if (g != 8 || value != 11) return 71;
+    auto&& cast = static_cast<int>(c);
+    cast = 12;
+    if (g != 8) return 72;
+
+    // Each operand is asked for once: a chain of thirty takes no longer than a short one.
+    int n = 3;
+    long long chosen = n == 30 ? s : n == 29 ? 29 : n == 28 ? s : n == 27 ? 27 : n == 26 ? s : n == 25 ? 25
+        : n == 24 ? s : n == 23 ? 23 : n == 22 ? s : n == 21 ? 21 : n == 20 ? s : n == 19 ? 19
+        : n == 18 ? s : n == 17 ? 17 : n == 16 ? s : n == 15 ? 15 : n == 14 ? s : n == 13 ? 13
+        : n == 12 ? s : n == 11 ? 11 : n == 10 ? s : n == 9 ? 9 : n == 8 ? s : n == 7 ? 7
+        : n == 6 ? s : n == 5 ? 5 : n == 4 ? s : n == 3 ? 3 : n == 2 ? s : n == 1 ? 1 : s;
+    if (chosen != 3) return 73;
+    return 42;
+}

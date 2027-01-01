@@ -2912,12 +2912,14 @@ refbind::Category operand_given_category(const Node& e, SymbolTable& st, const S
         return c;
     }
     if (x.kind == NodeKind::ThrowExpr) return Category::Unknown;
+    const OperandCopies asked_once(e);
     NodePtr xt = infer_operand_type(x, st, scope, st.instance_registry());
     NodePtr yt = infer_operand_type(y, st, scope, st.instance_registry());
     if (xt && yt) {
         const ConditionalConversion to = conditional_conversion(e, *xt, *yt, st, scope, depth);
-        answered = to.arm != 0;
-        if (answered) return to.category();
+        const Category c = to.arm ? to.category() : category_of_converted_conditional(e, st, scope);
+        answered = to.arm != 0 || c != Category::Unknown;
+        if (answered) return c;
     }
     if (conditional_converts_scalars(xt.get(), yt.get(), st, scope)) {
         answered = true;

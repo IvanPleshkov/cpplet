@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "semantics/declaration.h"
+#include "semantics/ref_binding.h"
 
 struct Node;
 struct Scope;
@@ -32,6 +33,14 @@ bool converted_for_built_in_operator(const Node& e, const std::vector<std::uniqu
 // functions give; there are more, which can only add a tie. None: they are not known.
 std::optional<std::vector<std::vector<std::unique_ptr<Node>>>> built_in_candidate_types(
     const Node& e, const std::vector<std::unique_ptr<Node>>& types, SymbolTable& st, const Scope* scope);
+
+// The conditional `e`, one operand or both of which are of a class and are converted by a conversion function: to the
+// object that the function gives ([expr.cond]/4.1, /4.2), to the type of the other operand (/4.3), or for the best
+// built-in candidate (/6, [over.built]). The conversion is written as a `NamedCast` without a keyword. Null where no
+// function converts one, where a class is made of the operand, and where something is not known.
+std::unique_ptr<Node> conditional_with_converted_operands(const Node& e, SymbolTable& st, const Scope* scope);
+// Its category; `Unknown` where that is null.
+refbind::Category category_of_converted_conditional(const Node& e, SymbolTable& st, const Scope* scope);
 
 // Is `e` no expression on its own because it names functions of which none is chosen, `f` or `&f`
 // with several, or a member function that is not called?

@@ -2,6 +2,7 @@
 #include "parser/rule_helpers.h"
 #include "parser/literal_value.h"
 #include "semantics/fold_constants.h"
+#include "semantics/operand_validity.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/ast_layout.h"
 
@@ -1564,9 +1565,12 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 // restamped the struct: 0, #1966), a conversion
                 // template, and an AMBIGUOUS set too — the emitter
                 // reports it instead of the silent restamp below.
+                // (A `NamedCast` without a keyword is an implicit conversion, `conditional_with_converted_operands`.)
+                const ConvInit init = n.kind == NodeKind::NamedCast && n.keyword_id == KeywordId::Invalid
+                    ? ConvInit::Copy : ConvInit::Direct;
                 const callable_select::ScalarConversionPick gate =
                     pick_class_scalar_conversion(
-                        cls, target_type, /*allow_explicit=*/true,
+                        cls, target_type, /*allow_explicit=*/init == ConvInit::Direct,
                         ast_receiver_is_const(*n.children[1]),
                         conversion_source_category(inner.get(),
                                                    *n.children[1]),
@@ -1589,7 +1593,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     if (!recv) return placeholder(n, "cast: operand didn't lower");
                     IrNodePtr conv = apply_user_conversion(std::move(recv),
                                                            target_type, n,
-                                                           ConvInit::Direct,
+                                                           init,
                                                            n.children[1].get(),
                                                            cast_tid);
                     // The user-defined conversion sequence ends in a
@@ -1634,7 +1638,10 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                         cv->children.push_back(to_rvalue(std::move(conv)));
                         return cv;
                     }
-                    return conv;
+                    // `static_cast<int>(c)` with `operator int&()` is a value, not the object.
+                    return conv && conv->type && conv->type->kind == TypeKind::Reference
+                            && target_type->kind != TypeKind::Reference
+                        ? referent_value(std::move(conv)) : std::move(conv);
                 }
                 // w59-r3 (#1515) — `static_cast<bool>(x)` / `(bool)x`
                 // is the direct-initialisation `bool t(x);`, which IS
@@ -2564,6 +2571,8 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 return placeholder(n, "ternary missing operand");
             }
             if (NodePtr converted = with_converted_arm(n)) return lower_expr(own_synth_node(std::move(converted)));
+            if (NodePtr converted = conditional_with_converted_operands(n, st_, current_scope_))
+                return lower_expr(own_synth_node(std::move(converted)));
             // [expr.cond]/2: if exactly one arm is a throw-expression,
             // the conditional's type is the OTHER arm's — the throw arm
             // contributes no value and never completes normally. Note

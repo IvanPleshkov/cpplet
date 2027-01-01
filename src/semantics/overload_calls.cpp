@@ -1948,6 +1948,8 @@ RecvCat receiver_value_category(const Node& e, SymbolTable* st,
             if (at && bt) {
                 const ConditionalConversion to = conditional_conversion(e, *at, *bt, *st, scope);
                 if (to.arm) return to.category() == refbind::Category::LValue ? RecvCat::LValue : RecvCat::RValue;
+                const refbind::Category by = category_of_converted_conditional(e, *st, scope);
+                if (by != refbind::Category::Unknown) return by == refbind::Category::LValue ? RecvCat::LValue : RecvCat::RValue;
             }
             const Node* ac = at ? peel_object_type_alias(&strip_cv_ref(*at),
                 *st, scope, st->instance_registry()) : nullptr;

@@ -3,6 +3,7 @@
 // The other files of the subject: docs/maps/resolve.md.
 
 #include "semantics/deduce_internal.h"
+#include "semantics/operand_validity.h"
 
 namespace deduce_internal {
 
@@ -1219,8 +1220,8 @@ void builtin_operand_class_conversion(
     reduce_arith_operand_aliases(t, st, loc_src);
 }
 
-// The scope that a parameter or a variable which `e` names is declared in.
-static const Scope* scope_of_named_variable(const Node& e) {
+// See deduce.h.
+const Scope* scope_of_named_variable(const Node& e) {
     if (e.kind == NodeKind::NameRef && e.resolved_decl && e.resolved_decl->kind == DeclKind::Variable)
         return e.resolved_decl->owning_scope;
     for (const NodePtr& c : e.children)
@@ -2094,6 +2095,8 @@ bool ternary_arm_types_provably_differ(const Node& ternary, SymbolTable& st) {
         if (const ConditionalConversion to = conditional_conversion(ternary, *ta, *tb, st, scope_of(ternary)); to.arm)
             return to.type->kind != NodeKind::ReferenceType;
         if ((ac && (bc || provably_non_class(*pb))) || (bc && provably_non_class(*pa))) {
+            if (const auto category = category_of_converted_conditional(ternary, st, scope_of(ternary));
+                category != refbind::Category::Unknown) return category != refbind::Category::LValue;
             const Declaration* ab = nullptr;
             const Declaration* ba = nullptr;
             const bool to_b = user_conversion_exists(*ta, ac, *tb, bc, st, scope_of(a),

@@ -2,8 +2,10 @@
 
 #include "semantics/substitute.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <unordered_set>
 #include <vector>
@@ -400,13 +402,25 @@ public:
 class OperandCopies {
 public:
     OperandCopies();
+    // The type of each operand of `expr` is asked for once, and of the operands of a conditional among them, down the chain.
+    explicit OperandCopies(const Node& expr);
     ~OperandCopies();
     OperandCopies(const OperandCopies&) = delete;
     OperandCopies& operator=(const OperandCopies&) = delete;
     void add(const Node& copy, const Node& of);
 private:
+    static void add_operands(const Node& expr);
     std::size_t before_;
 };
+// The types to which the arms of a conditional are converted ([expr.cond]/4), null for an arm that stays.
+struct ArmConversions {
+    std::array<NodePtr, 2> to;
+    bool waits = false;   // a class that is not there yet decides
+};
+// What `ask` says of the conditional `e`. It is asked once while an operator is looked at that has `e` as an operand:
+// the type of a conditional and its category both start with it, at each level of `a ? x : b ? y : c ? x : y`.
+ArmConversions arm_conversions_once(const Node& e, SymbolTable& st, const Scope* scope,
+                                    const std::function<ArmConversions()>& ask);
 // Are the aliases in the answer of a `decltype` being replaced? One asked for within keeps its own.
 bool decltype_answer_being_reduced();
 
@@ -749,6 +763,14 @@ bool deduce_template_args(const Node& template_decl,
                            const Scope* scope,
                            SubstitutionMap& out_mapping,
                            std::vector<NodePtr>& owned_storage);
+
+// The scope that a parameter or a variable which `e` names is declared in: where an operand is that is asked about
+// without a scope. Null: it names none.
+const Scope* scope_of_named_variable(const Node& e);
+
+// The composite type of two pointers ([expr.type]/4), null where there is none or it is not known.
+NodePtr composite_pointer_type(const Node& t, const Node& e, SymbolTable& st, const Scope* scope,
+                               const InstanceRegistry* registry);
 
 // Pack-aware deduction. Identical to the single-map overload except
 // that when the template's parameter list contains a trailing pack

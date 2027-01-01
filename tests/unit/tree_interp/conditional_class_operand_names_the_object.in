@@ -1,0 +1,84 @@
+// #3561, #3557 - [expr.cond]/4.1, /4.2: an operand whose conversion function gives a reference to the class of the
+// other operand is the object itself, no copy. And an operand that is made an object of a class with virtual functions
+// (#3557: "a class store of a `B` object, which carries a vptr").
+struct Cp { int n = 0; Cp() {} Cp(const Cp& o) : n(o.n + 1) {} };
+struct Sub : Cp { int more = 2; };
+struct ToRef { Cp c; operator Cp&() { return c; } };
+struct ToConst { Cp c; operator const Cp&() const { return c; } };
+struct ToSub { Sub c; operator Sub&() { return c; } };
+struct ToMoved { Cp c; operator Cp&&() { return static_cast<Cp&&>(c); } };
+struct ToBoth { Cp c; operator Cp&() { return c; } operator Cp&&() { return static_cast<Cp&&>(c); } };
+struct ByValue { operator Cp() const { Cp c; c.n = 7; return c; } };
+int f(Cp&) { return 1; }
+int f(const Cp&) { return 2; }
+int f(Cp&&) { return 3; }
+template <class A, class B> struct Same { static constexpr bool v = false; };
+template <class A> struct Same<A, A> { static constexpr bool v = true; };
+template <class A, class B> concept can = requires(A a, B b) { true ? static_cast<A&&>(a) : static_cast<B&&>(b); };
+static_assert(can<ToBoth&, Cp&> && can<Cp&&, ToBoth&> && !can<ToRef&, int>);
+
+struct B { int b = 1; virtual int g() const { return b; } };
+struct D : B { int g() const override { return -b; } };
+struct C { int v; operator B() const { B b; b.b = v; return b; } };
+struct Holder { B x; operator const B&() const { return x; } };
+B make(int v) { B b; b.b = v; return b; }
+
+int main() {
+    bool t = true;
+    ToRef r;
+    Cp c;
+    const Cp cc;
+    Cp& x = t ? r : c;
+    if (&x != &r.c || x.n != 0) return 50;
+    Cp& y = !t ? c : r;
+    if (&y != &r.c) return 51;
+    (t ? r : c).n = 4;
+    if (r.c.n != 4) return 52;
+    const Cp& z = t ? r : cc;
+    if (&z != &r.c) return 53;
+    Cp copy = t ? r : c;
+    if (copy.n != 5) return 54;
+
+    ToConst k;
+    const Cp& w = t ? k : cc;
+    if (&w != &k.c) return 55;
+    ToSub s;
+    Cp& base = t ? s : c;
+    if (&base != &s.c) return 56;
+    ToMoved m;
+    Cp&& moved = t ? m : static_cast<Cp&&>(c);
+    if (&moved != &m.c) return 57;
+    ToBoth both;
+    Cp& one = t ? both : c;
+    Cp&& other = t ? both : static_cast<Cp&&>(c);
+    if (&one != &both.c || &other != &both.c) return 58;
+
+    if (f(t ? r : c) != 1 || f(!t ? cc : r) != 2 || f(t ? m : static_cast<Cp&&>(c)) != 3 || f(t ? r : Cp()) != 3) return 59;
+    static_assert(Same<decltype(t ? r : c), Cp&>::v && Same<decltype(t ? cc : r), const Cp&>::v);
+    static_assert(Same<decltype(t ? m : static_cast<Cp&&>(c)), Cp&&>::v && Same<decltype(t ? m : c), Cp>::v);
+    static_assert(Same<decltype(t ? r : Cp()), Cp>::v && Same<decltype(t ? ByValue() : static_cast<Cp&&>(c)), Cp>::v);
+
+    B b;
+    D d;
+    C nine{9};
+    const B& made = t ? nine : b;
+    if (made.g() != 9) return 60;
+    const B& also = !t ? b : nine;
+    if (also.g() != 9) return 61;
+    const B& called = t ? make(8) : b;
+    if (called.g() != 8) return 62;
+    const B& not_called = !t ? make(8) : b;
+    if (not_called.g() != 1 || &not_called == &b) return 63;
+    B object = t ? nine : b;
+    if (object.g() != 9) return 64;
+    if ((t ? nine : b).g() != 9 || (t ? b : nine).g() != 1) return 65;
+    const B& nested = !t ? b : t ? make(6) : make(5);
+    if (nested.g() != 6) return 66;
+    const B& sliced = t ? static_cast<const B&>(d) : b;
+    if (sliced.g() != -1) return 67;
+    Holder h;
+    const B cb{};
+    const B& held = t ? h : cb;
+    if (&held != &h.x) return 68;
+    return 42;
+}

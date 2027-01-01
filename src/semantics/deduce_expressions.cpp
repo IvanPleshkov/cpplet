@@ -3,6 +3,7 @@
 // The other files of the subject: docs/maps/resolve.md.
 
 #include "semantics/deduce_internal.h"
+#include "semantics/operand_validity.h"
 
 namespace deduce_internal {
 
@@ -202,19 +203,75 @@ std::vector<KnownOperand>& known_operands() {
     static thread_local std::vector<KnownOperand> operands;
     return operands;
 }
+// The entry of the outermost operator that has the operand `node`, the number of entries where none has it.
+static std::size_t known_operand(const Node& node) {
+    const std::vector<KnownOperand>& operands = known_operands();
+    const auto entry_of = [&](const Node* n) {
+        return static_cast<std::size_t>(std::find_if(operands.begin(), operands.end(), [&](const KnownOperand& o) {
+            return o.node == n; }) - operands.begin());
+    };
+    const std::size_t at = operands.empty() ? 0 : entry_of(&node);
+    return at < operands.size() && operands[at].same_as != &node ? entry_of(operands[at].same_as) : at;
+}
 // See deduce.h.
 OperandCopies::OperandCopies() : before_(known_operands().size()) {}
+OperandCopies::OperandCopies(const Node& expr) : before_(known_operands().size()) { add_operands(expr); }
+void OperandCopies::add_operands(const Node& expr) {
+    for (const NodePtr& c : expr.children) {
+        const Node* const bare = c ? ast_helpers::peel_parens(c.get()) : nullptr;
+        if (!bare || known_operand(*c) < known_operands().size()) continue;
+        known_operands().push_back({c.get(), c.get(), {}, {}});
+        if (bare != c.get()) known_operands().push_back({bare, bare, {}, {}});
+        if (bare->kind == NodeKind::TernaryExpr) add_operands(*bare);
+    }
+}
 OperandCopies::~OperandCopies() { known_operands().resize(before_); }
 void OperandCopies::add(const Node& copy, const Node& of) {
     std::vector<KnownOperand>& operands = known_operands();
     const auto known = std::find_if(operands.begin(), operands.end(), [&](const KnownOperand& o) { return o.node == &of; });
     if (known == operands.end()) return;
     const Node* const operand = known->same_as;
-    operands.push_back({&copy, operand, {}});
+    operands.push_back({&copy, operand, {}, {}});
 }
 // What a part of the evaluation left open, counted.
 static long open_questions() {
     return cut_evaluation_count() + undecided_alias_pick_count() + class_requests_waited_for();
+}
+
+// How something is asked for now.
+static KnownOperand::Question question_now(SymbolTable& st, const Scope* scope, const InstanceRegistry* registry) {
+    const InstanceRegistry* const all = st.instance_registry();
+    std::vector<const Node*> answering;
+    for (const DecltypeInProgress* d = t_decltype_in_progress; d; d = d->outer) answering.push_back(d->node);
+    return {scope, registry, t_unevaluated_operand != nullptr,
+            t_unevaluated_operand ? t_unevaluated_operand->scope() : nullptr,
+            std::move(answering), t_read_through_captures, all ? all->entries().size() : 0};
+}
+
+// See deduce.h.
+ArmConversions arm_conversions_once(const Node& e, SymbolTable& st, const Scope* scope,
+                                    const std::function<ArmConversions()>& ask) {
+    const auto copy = [](const ArmConversions& of) {
+        ArmConversions out;
+        for (std::size_t i = 0; i < 2; ++i) out.to[i] = of.to[i] ? deep_copy(*of.to[i]) : nullptr;
+        return out;
+    };
+    const std::size_t at = known_operand(e);
+    const bool is_operand = at < known_operands().size();
+    if (is_operand) {
+        const KnownOperand::Question asked = question_now(st, scope, st.instance_registry());
+        for (const auto& [question, answer] : known_operands()[at].arms)
+            if (question == asked) return copy(answer);
+    }
+    const long open = open_questions();
+    ArmConversions answer;
+    {
+        const OperandCopies arms(e);
+        answer = ask();
+    }
+    if (is_operand && !answer.waits && open == open_questions())
+        known_operands()[at].arms.emplace_back(question_now(st, scope, st.instance_registry()), copy(answer));
+    return answer;
 }
 
 // See deduce.h.
@@ -263,25 +320,12 @@ NodePtr infer_type(const Node& expr,
                     SymbolTable& st,
                     const Scope* scope,
                     const InstanceRegistry* registry) {
-    // The entry of the outermost operator that has this operand.
     const std::vector<KnownOperand>& operands = known_operands();
-    const auto entry_of = [&](const Node* node) {
-        return static_cast<std::size_t>(std::find_if(operands.begin(), operands.end(), [&](const KnownOperand& o) {
-            return o.node == node; }) - operands.begin());
-    };
-    std::size_t at = operands.empty() ? 0 : entry_of(&expr);
-    if (at < operands.size() && operands[at].same_as != &expr) at = entry_of(operands[at].same_as);
+    const std::size_t at = known_operand(expr);
     // Not where more is asked for than the type: the member that an access names, the function
     // that the arguments of a call pick.
     const bool is_operand = at < operands.size() && !t_member_field_out && !t_member_call_args;
-    const auto question = [&] {
-        const InstanceRegistry* const all = st.instance_registry();
-        std::vector<const Node*> answering;
-        for (const DecltypeInProgress* d = t_decltype_in_progress; d; d = d->outer) answering.push_back(d->node);
-        return KnownOperand::Question{scope, registry, t_unevaluated_operand != nullptr,
-                                      t_unevaluated_operand ? t_unevaluated_operand->scope() : nullptr,
-                                      std::move(answering), t_read_through_captures, all ? all->entries().size() : 0};
-    };
+    const auto question = [&] { return question_now(st, scope, registry); };
     if (is_operand) {
         const auto& types = operands[at].types;
         KnownOperand::Question asked = question();
@@ -3349,6 +3393,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                     st, scope, registry);
             }
             if (then_throws) return make_builtin(KeywordId::Void, expr);
+            OperandCopies operands_of_this(expr);   // asked once each: a chain nests as deep as it is long
             NodePtr t = infer_operand_type(*expr.children[1], st, scope, registry);
             NodePtr e = infer_operand_type(*expr.children[2], st, scope, registry);
             if (!t || !e) return nullptr;
@@ -3597,26 +3642,26 @@ static NodePtr infer_type_as_spelled(const Node& expr,
             // `c ? p : q` with `int* p; const int* q` is a `const int*`,
             // `c ? p : arr` with `int arr[3]` an `int*`. No composite
             // (unrelated pointees) answers null, never one arm's type.
+            const auto decay = [&](NodePtr ty) -> NodePtr {
+                if (ty->kind == NodeKind::PointerType) return ty;
+                if (ty->kind == NodeKind::ArrayType
+                    && (ty->children.empty() || !ty->children[0])) {
+                    return nullptr;
+                }
+                auto ptr = std::make_unique<Node>();
+                ptr->kind = NodeKind::PointerType;
+                ptr->start_loc = expr.start_loc;
+                ptr->end_loc = expr.end_loc;
+                ptr->children.push_back(ty->kind == NodeKind::ArrayType
+                                            ? std::move(ty->children[0])
+                                            : std::move(ty));
+                return ptr;
+            };
             {
                 const auto decays_to_pointer = [](const Node* n) {
                     return n && (n->kind == NodeKind::PointerType
                                  || n->kind == NodeKind::ArrayType
                                  || n->kind == NodeKind::FunctionType);
-                };
-                const auto decay = [&](NodePtr ty) -> NodePtr {
-                    if (ty->kind == NodeKind::PointerType) return ty;
-                    if (ty->kind == NodeKind::ArrayType
-                        && (ty->children.empty() || !ty->children[0])) {
-                        return nullptr;
-                    }
-                    auto ptr = std::make_unique<Node>();
-                    ptr->kind = NodeKind::PointerType;
-                    ptr->start_loc = expr.start_loc;
-                    ptr->end_loc = expr.end_loc;
-                    ptr->children.push_back(ty->kind == NodeKind::ArrayType
-                                                ? std::move(ty->children[0])
-                                                : std::move(ty));
-                    return ptr;
                 };
                 // [expr.cond]/4.1 comes first: two lvalue arrays of ONE
                 // bound whose elements differ only in cv, one set
@@ -3754,6 +3799,11 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 }
                 const Declaration* tc = class_decl_of(*t);
                 const Declaration* ec = class_decl_of(*e);
+                // /4.3.3: an array and a function are pointers then.
+                for (NodePtr* const other : {&t, &e})
+                    if ((tc != nullptr) != (ec != nullptr)
+                        && ((*other)->kind == NodeKind::ArrayType || (*other)->kind == NodeKind::FunctionType)
+                        && !(*other = decay(std::move(*other)))) return nullptr;
                 // #3139 — [expr.cond]/4.1, /4.3.2: an operand of a class
                 // DERIVED from the other operand's class converts to that
                 // base (a glvalue binds directly, a prvalue is sliced) and
@@ -3786,6 +3836,14 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 const bool t_is_cls = tc && (ec || provably_non_class(*e));
                 const bool e_is_cls = ec && (tc || provably_non_class(*t));
                 if (t_is_cls || e_is_cls) {
+                    if (const NodePtr converted = conditional_with_converted_operands(expr, st, scope)) {
+                        for (std::size_t i = 1; i < 3; ++i) {
+                            const Node& arm = *converted->children[i];
+                            if (arm.kind == expr.children[i]->kind && arm.keyword_id == expr.children[i]->keyword_id)
+                                operands_of_this.add(arm, *expr.children[i]);   // not the converted one
+                        }
+                        return infer_type(*converted, st, scope, registry);
+                    }
                     const Declaration* cd = t_is_cls ? tc : ec;
                     const Node& cls_ty = t_is_cls ? *t : *e;
                     const Node& oth_ty = t_is_cls ? *e : *t;

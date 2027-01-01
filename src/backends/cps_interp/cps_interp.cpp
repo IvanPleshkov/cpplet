@@ -7995,6 +7995,14 @@ private:
                 case Ctrl::KReadPlace:
                     CPPLET_REJECT_ONE_PAST(reg_place_, "read");
                     reg_ = load_from(reg_place_, c.node);
+                    // #3557 - what a temporary holds was built in it, as for
+                    // a `Construct` of this slot (`KConstructFinish`): an arm
+                    // of a conditional that fills the slot of the whole one.
+                    if (c.node && c.node->kind == IrKind::Materialize)
+                        if (ObjectImage* img = get_image_if(&reg_.payload))
+                            if (reg_.type && reg_.type->kind == TypeKind::Struct
+                                && carries_vptr(reg_.type->class_def))
+                                img->built_at = reg_place_.gaddr().addr;
                     break;
                 case Ctrl::KConstructArg: {
                     c.args.push_back(std::move(reg_));  // w61 — see KLToR

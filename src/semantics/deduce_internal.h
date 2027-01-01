@@ -299,6 +299,7 @@ struct KnownOperand {
     const Node* node;
     const Node* same_as;      // `node` is a copy of this operand
     std::vector<std::pair<Question, NodePtr>> types;
+    std::vector<std::pair<Question, ArmConversions>> arms;   // of a conditional
 };
 std::vector<KnownOperand>& known_operands();
 class KnownOperands {
@@ -313,7 +314,7 @@ public:
     void add_copy(const Node& copy, const Node& of) { add(copy, &of); }
 
 private:
-    static void add(const Node& node, const Node* same_as) { known_operands().push_back({&node, same_as, {}}); }
+    static void add(const Node& node, const Node* same_as) { known_operands().push_back({&node, same_as, {}, {}}); }
     std::size_t before_;
 };
 void qualify_array_element(NodePtr& element, const std::vector<KeywordId>& quals);
@@ -373,9 +374,6 @@ ArrayPair array_pair(const Node& a, unsigned aq, const Node& b, unsigned bq, Sym
 
 }  // namespace deduce_internal
 
-NodePtr composite_pointer_type(const Node& t, const Node& e,
-                               SymbolTable& st, const Scope* scope,
-                               const InstanceRegistry* registry);
 NodePtr explicit_nullary_call_type(const Node& call, SymbolTable& st);
 
 namespace deduce_internal {
