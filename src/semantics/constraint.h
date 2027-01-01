@@ -250,6 +250,11 @@ const Declaration* resolve_class_decl_for_concept(const Node& base,
 // specializations: a cheap reason not to ask for its access.
 bool names_a_public_member(const Node& name, SymbolTable& st);
 
+// Marks the members that `n` names as those of an argument, or of the type of an alias, whose names the one who wrote
+// it, or the function that has such a result, has access to (`Node::replaces_template_param`). The first name keeps its
+// lookup.
+void open_the_members_named_in(Node& n);
+
 // Class member lookup of `name` in one class: a name in a class hides its bases'.
 struct ClassMembers {
     const std::vector<Declaration*>* found = nullptr;   // null: nothing

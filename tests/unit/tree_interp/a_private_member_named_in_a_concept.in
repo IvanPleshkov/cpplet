@@ -1,0 +1,53 @@
+// #3542: `same<typename T::type, int>` and `T::value == 1` were satisfied for a class whose `type` and
+// `value` are private. Who names the concept decides the access: inside the class they are satisfied.
+#include <type_traits>
+template <class A, class B> concept same_as_ = __is_same(A, B);
+template <class T> concept HasType = requires { typename T::type; };
+template <class T> concept IntType = same_as_<typename T::type, int>;
+template <class T> concept One = T::value == 1;
+template <class T> concept Number = __is_same(T, int);
+template <class T> concept NumberType = Number<typename T::type>;
+template <class T> using type_of = typename T::type;
+template <class T> concept AliasType = Number<type_of<T>>;
+template <class C> constexpr bool all() { return HasType<C> && IntType<C> && One<C> && NumberType<C> && AliasType<C>; }
+#define ALL(C) (HasType<C> && IntType<C> && One<C> && NumberType<C> && AliasType<C>)
+#define ANY(C) (HasType<C> || IntType<C> || One<C> || NumberType<C> || AliasType<C>)
+
+struct Nsdmi { bool in = ALL(Nsdmi); private: using type = int; static constexpr int value = 1; };
+struct Body { static bool in() { return ALL(Body); } private: using type = int; static constexpr int value = 1; };
+class Friend { using type = int; static constexpr int value = 1; friend bool friendly(); };
+bool friendly() { return ALL(Friend); }
+class Lambda { using type = int; static constexpr int value = 1; public: static bool in() { auto l = [] { return ALL(Lambda); }; return l(); } };
+class Generic { using type = int; static constexpr int value = 1; public: static bool in() { auto l = [](auto) { return ALL(Generic); }; return l(1); } };
+class Outer { using type = int; static constexpr int value = 1; public: struct Inner { static bool in() { return ALL(Outer); } }; };
+class Nested { class Hidden { public: using type = int; static constexpr int value = 1; }; public: static bool in() { return ALL(Hidden); } };
+class MemberTemplate { using type = int; static constexpr int value = 1; public: template <class U> static int in(U) { if constexpr (ALL(MemberTemplate)) return 1; else return 0; } };
+class Local { using type = int; static constexpr int value = 1; public: static bool in() { struct L { static bool go() { return ALL(Local); } }; return L::go(); } };
+template <class T> class Tmpl { using type = T; static constexpr int value = 1; public: static bool in() { return ALL(Tmpl); } static bool in2() { return ALL(Tmpl<T>); } };
+class Outside { using type = int; static constexpr int value = 1; public: static bool in(); };
+bool Outside::in() { return ALL(Outside); }
+class Never { using type = int; static constexpr int value = 1; };
+class Twice { using type = int; static constexpr int value = 1; };
+template <class T> int pick(T) requires IntType<T> { return 1; }
+template <class T> int pick(T) { return 2; }
+template <class T, class = void> struct Part { static constexpr int v = 0; };
+template <class T> struct Part<T, std::enable_if_t<NumberType<T>>> { static constexpr int v = 1; };
+class P2 { using type = int; static constexpr int value = 1; };
+int main() {
+    if (!Nsdmi{}.in) return 50;
+    if (!Body::in()) return 51;
+    if (!friendly()) return 52;
+    if (!Lambda::in()) return 53;
+    if (!Generic::in()) return 54;
+    if (!Outer::Inner::in()) return 55;
+    if (!Nested::in()) return 56;
+    if (!MemberTemplate::in(1)) return 57;
+    if (!Local::in()) return 58;
+    if (!Tmpl<int>::in()) return 59;
+    if (!Tmpl<int>::in2()) return 60;
+    if (!Outside::in()) return 61;
+    if (ANY(Never)) return 62;
+    if (pick(Twice{}) != 2) return 63;
+    if (Part<P2>::v != 0) return 64;
+    return 42;
+}

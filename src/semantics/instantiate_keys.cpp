@@ -594,6 +594,7 @@ void reduce_template_args_of(Node& n, SymbolTable& st) {
     // is not a value yet: the argument stays as written for the fold that decides.
     auto put = [&](NodePtr& slot, NodePtr rep, long guesses) {
         if (!rep || undecided_alias_pick_count() != guesses) return;
+        open_the_members_named_in(*rep);   // named where the alias is written
         rep->start_loc = slot->start_loc;
         rep->end_loc = slot->end_loc;
         slot = std::move(rep);

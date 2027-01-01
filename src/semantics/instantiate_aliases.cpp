@@ -1991,6 +1991,8 @@ void reduce_alias_types_deep(NodePtr& n, SymbolTable& st) {
         if (named && named->kind == NodeKind::ReferenceType) rep = collapsed_reference_argument(*n, st);
     }
     if (rep) {
+        // Who names an alias need not have access to the class that it stands for.
+        open_the_members_named_in(*rep);
         rep->start_loc = n->start_loc;
         rep->end_loc = n->end_loc;
         n = std::move(rep);

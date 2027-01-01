@@ -592,6 +592,30 @@ bool replace_requires_expressions(NodePtr& n, const SubstitutionMap& mapping,
     return changed;
 }
 
+// Where the concept being evaluated is named: in the declaration whose
+// constraints or signature are asked for, else in the expression at `scope`.
+const Scope* concept_use_scope(const Scope* scope, const Scope* definition) {
+    const Scope* const use = current_substitution_scope() ? current_substitution_scope() : scope;
+    return use && !scope_of_a_concept(use) ? use : definition;
+}
+
+bool holds_substituted_name(const Node& n);
+
+// Does the substituted type `n` name a member of a template argument that is private or protected for `from`?
+bool names_inaccessible_member(const Node& n, SymbolTable& st, const Scope* scope, const Scope* from, int depth = 0) {
+    if (!from || n.kind == NodeKind::DecltypeExpr || n.kind == NodeKind::RequiresExpr || n.kind == NodeKind::LambdaExpr) return false;
+    if (n.kind == NodeKind::QualifiedName && !n.children.empty() && n.children[0] && holds_substituted_name(*n.children[0])
+        && !tree_has_dependent_name_ref(n)
+        && qualified_name_provably_inaccessible(n, st, scope, from)) return true;
+    if (std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) {
+            return c && names_inaccessible_member(*c, st, scope, from, depth); })) return true;
+    // `type_of<T>` with `using type_of = typename U::type`.
+    const Declaration* const alias = depth < 8 && !tree_has_dependent_name_ref(n) && holds_substituted_name(n)
+        ? alias_template_head_decl(n) : nullptr;
+    const NodePtr target = alias ? expand_alias_template_pattern(n, *alias) : nullptr;
+    return target && names_inaccessible_member(*target, st, scope, from, depth + 1);
+}
+
 bool build_concept_arg_mapping(const Declaration& concept_d,
                                  const Node& args,
                                  const SubstitutionMap& outer_mapping,
@@ -636,6 +660,11 @@ bool build_concept_arg_mapping(const Declaration& concept_d,
     }
     if (!sub.ok || !sub.tree) return false;
     const long waited_before = class_requests_waited_for(), guesses = undecided_alias_pick_count();
+    // `typename T::type` that is private for the one who names the concept is no type: it stays as it is written, and
+    // `names_missing_argument` finds it in the atoms that use the parameter.
+    std::vector<NodePtr> inaccessible;
+    for (const NodePtr& a : sub.tree->children)
+        inaccessible.push_back(a && names_inaccessible_member(*a, st, scope, concept_use_scope(scope, nullptr)) ? deep_copy(*a) : nullptr);
     // Nested alias spellings survive substitution verbatim
     // (`const remove_reference_t<int&>&`); reduce them so the
     // concept body's atoms see the underlying types (#494).
@@ -649,6 +678,8 @@ bool build_concept_arg_mapping(const Declaration& concept_d,
     reduce_decltype_types_deep(sub.tree, st, this_typing_scope(args, scope));
     if (waits && class_requests_waited_for() != waited_before && has_decltype(*sub.tree)
         && !tree_has_dependent_name_ref(*sub.tree)) return *waits = true, false;
+    for (std::size_t i = 0; i < inaccessible.size() && i < sub.tree->children.size(); ++i)
+        if (inaccessible[i]) sub.tree->children[i] = std::move(inaccessible[i]);
     storage.push_back(std::move(sub.tree));
     const Node& sargs = *storage.back();
 
@@ -1510,13 +1541,6 @@ const Scope* lookup_scope_of_call(const Node& call, const Scope* written, const 
     return member != written ? member : scope_in_instance(written, scope);
 }
 
-// Where the concept being evaluated is named: in the declaration whose
-// constraints or signature are asked for, else in the expression at `scope`.
-const Scope* concept_use_scope(const Scope* scope, const Scope* definition) {
-    const Scope* const use = current_substitution_scope() ? current_substitution_scope() : scope;
-    return use && !scope_of_a_concept(use) ? use : definition;
-}
-
 ConstraintResult eval_concept_id(const Node& tid,
                                    const SubstitutionMap& mapping,
                                    const SubstitutionPackMap& pack_mapping,
@@ -2070,6 +2094,7 @@ Named member_is_named(const Node& name, MemberWanted wanted, SymbolTable& st, co
         auto id = std::make_unique<Node>();
         id->kind = NodeKind::TemplateId;
         id->resolved_decl = moved->children.back()->resolved_decl;
+        id->replaces_template_param = moved->children.back()->replaces_template_param;
         id->children.push_back(std::move(moved->children.back()));
         id->children.push_back(deep_copy(*name.children[1]));
         moved->children.back() = std::move(id);
@@ -2463,14 +2488,25 @@ bool holds_substituted_name(const Node& n) {
         return c && holds_substituted_name(*c); });
 }
 
-// Marks the members that `n` names as those of an argument whose names the one who wrote it, or the function that
-// has such a result, has access to (`Node::replaces_template_param`). The first name keeps its lookup.
+}  // namespace
+
+// See constraint.h.
 void open_the_members_named_in(Node& n) {
     for (std::size_t i = 0; i < n.children.size(); ++i) {
         if (!n.children[i]) continue;
         if (n.kind == NodeKind::QualifiedName && i > 0) n.children[i]->replaces_template_param = true;
         open_the_members_named_in(*n.children[i]);
     }
+}
+
+namespace {
+
+// Is there a `T::m` in `n`, with a template parameter `T`?
+bool names_member_of_parameter(const Node& n, const SubstitutionMap& mapping) {
+    if (n.kind == NodeKind::RequiresExpr || n.kind == NodeKind::LambdaExpr) return false;
+    return (n.kind == NodeKind::QualifiedName && !n.children.empty() && n.children[0] && n.children[0]->kind == NodeKind::NameRef
+            && mapping.count(n.children[0]->text) != 0)
+        || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && names_member_of_parameter(*c, mapping); });
 }
 
 // `same<typename T::type, int>`: an argument of the concept that names nothing makes the atoms
@@ -2484,8 +2520,12 @@ bool names_missing_argument(const Node& atom, const SubstitutionMap& mapping, co
                 || std::any_of(n.children.begin(), n.children.end(),
                                [&](const NodePtr& c) { return c && self(self, *c); });
         };
-        if (!a || !qualified(qualified, *a) || tree_has_dependent_name_ref(*a) || !type_provably_ill_formed(*a, st, scope))
-            return false;
+        if (!a || !qualified(qualified, *a) || tree_has_dependent_name_ref(*a)) return false;
+        // In a concept the one who names the concept needs the access. (Where an operand calls `f(x)`, this is not asked:
+        // `f` is looked up from the concept.)
+        const Scope* const judged = current_substitution_scope();
+        const SubstitutionContext named_in(judged || has_decltype(*a) ? judged : concept_use_scope(scope, nullptr));
+        if (!type_provably_ill_formed(*a, st, scope)) return false;
         // `U` deduced as the private class `P::Number` from the result of a function of `P`: the clause around `U` need
         // not have access to it. The `B::type` that `typename T::type` stands for is named here.
         if (holds_substituted_name(*a)) return true;
@@ -6658,6 +6698,13 @@ static ConstraintResult evaluate_here(const Node& expr, const SubstitutionMap& m
         && !(expr.kind == NodeKind::TemplateId && is_concept_id_node(expr, scope))
         && expression_names_ill_formed_type(expr, mapping, pack_mapping, st, scope))
         return {false, &expr, false, true};
+    // `T::value == 1` with a private `value` is none for the one who names the concept.
+    if (expr.kind != NodeKind::RequiresExpr && !(expr.kind == NodeKind::TemplateId && is_concept_id_node(expr, scope))
+        && names_member_of_parameter(expr, mapping)) {
+        const SubstitutionResult sub = substitute(expr, mapping, pack_mapping, st.target_info());
+        if (sub.ok && sub.tree && names_inaccessible_member(*sub.tree, st, scope, concept_use_scope(scope, nullptr)))
+            return {false, &expr, false, true};
+    }
     // `R::size() <= 1` with a `size` that needs an object is no expression.
     if (expr.kind == NodeKind::BinaryOp || expr.kind == NodeKind::CallExpr || expr.kind == NodeKind::UnaryOp
         || expr.kind == NodeKind::CastExpr || expr.kind == NodeKind::NamedCast) {
@@ -6665,7 +6712,7 @@ static ConstraintResult evaluate_here(const Node& expr, const SubstitutionMap& m
             const SubstitutionResult sub = substitute(expr, mapping, pack_mapping, st.target_info());
             if (sub.ok && sub.tree && !tree_has_dependent_name_ref(*sub.tree)
                 && names_misused_member(*sub.tree, MemberUse::Value, st, parameter_scope_of_atom(expr, mapping, pack_mapping, st, scope),
-                                        current_substitution_scope()))
+                                        concept_use_scope(scope, nullptr)))
                 return {false, &expr, false, true};
         }
     }

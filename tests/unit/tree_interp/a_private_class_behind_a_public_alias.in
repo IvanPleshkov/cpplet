@@ -1,0 +1,107 @@
+// The iterator of a container is a private class template, and `iterator` is public. Who names the alias needs
+// no access to the class: [class.access.general]/4 is about names.
+template <class A, class B> constexpr bool same_v = false;
+template <class A> constexpr bool same_v<A, A> = true;
+template <class A, class B> concept same = same_v<A, B> && same_v<B, A>;
+template <class T> concept names_a_value = requires { typename T::value_type; };
+template <class T> concept walks = requires(T t) { typename T::value_type; { ++t } -> same<T&>; *t; };
+template <class C> concept range = requires(C& c, const C& k) {
+    { c.begin() } -> same<typename C::iterator>;
+    { k.begin() } -> same<typename C::const_iterator>;
+    typename C::iterator::value_type;
+    requires walks<typename C::iterator>;
+};
+template <class C> concept one_type = same<typename C::iterator, typename C::iterator>;
+template <class C> concept two_types = !same<typename C::iterator, typename C::const_iterator>;
+template <class C> concept values = C::iterator::stride == 1;
+
+template <class K>
+class by_flag {
+    template <bool C> struct it {
+        using value_type = K;
+        static constexpr int stride = 1;
+        K* p;
+        K operator*() const { return *p; }
+        it& operator++() { ++p; return *this; }
+    };
+    K d[3] = {1, 2, 3};
+public:
+    using iterator = it<false>;
+    using const_iterator = it<true>;
+    iterator begin() { return {d}; }
+    const_iterator begin() const { return {const_cast<K*>(d)}; }
+};
+template <class K>
+class by_type {
+    template <class E> class it {
+        E* p;
+    public:
+        using value_type = K;
+        static constexpr int stride = 1;
+        it(E* q) : p(q) {}
+        E& operator*() const { return *p; }
+        it& operator++() { ++p; return *this; }
+    };
+    K d[3] = {1, 2, 3};
+public:
+    using iterator = it<K>;
+    using const_iterator = it<const K>;
+    it<K> begin() { return it<K>(d); }
+    it<const K> begin() const { return it<const K>(d); }
+};
+// What is private stays so.
+template <class K>
+class secret {
+public:
+    template <bool C> struct it { using value_type = K; static constexpr int stride = 1; };
+private:
+    using iterator = it<false>;
+    using const_iterator = it<true>;
+};
+template <class K>
+class mute {
+    template <bool C> class it { using value_type = K; static constexpr int stride = 1; };
+public:
+    using iterator = it<false>;
+    using const_iterator = it<true>;
+};
+
+template <class C> constexpr int of() {
+    return range<C> + 2 * one_type<C> + 4 * two_types<C> + 8 * values<C> + 16 * names_a_value<typename C::iterator>;
+}
+template <class C> constexpr int hidden() { return range<C> + 2 * one_type<C> + 8 * values<C>; }
+template <range C> int sum(C& c) {
+    typename C::iterator i = c.begin();
+    int s = 0;
+    for (int k = 0; k < 3; ++k, ++i) s += *i;
+    return s;
+}
+
+// A private implementation, owned by a pointer with a deleter that is left to its default.
+template <class T> struct del {};
+template <class T, class D = del<T>> struct owner { T* p; };
+class shape {
+    struct impl { double a; };
+public:
+    using pointer = owner<impl>;
+};
+template <class T> int take(T) requires same<T, T> { return 7; }
+
+static_assert(same<shape::pointer, shape::pointer>);
+static_assert(names_a_value<by_flag<int>::iterator>);
+static_assert(walks<by_type<long>::iterator>);
+
+int main() {
+    if (of<by_flag<char>>() != 31) return 50;
+    if (of<by_type<char>>() != 31) return 51;
+    if (!range<by_flag<short>> || !range<by_type<short>>) return 52;
+    if (!names_a_value<by_type<unsigned>::const_iterator>) return 53;
+    if (hidden<secret<int>>() != 0) return 54;
+    if (range<mute<int>> || values<mute<int>> || !one_type<mute<int>>) return 55;
+    if (names_a_value<mute<long>::iterator>) return 56;
+    by_flag<int> a;
+    by_type<int> b;
+    if (sum(a) != 6 || sum(b) != 6) return 57;
+    if (take(shape::pointer{}) != 7) return 58;
+    return 42;
+}
