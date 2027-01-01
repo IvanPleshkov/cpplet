@@ -846,7 +846,7 @@ IrNodePtr Lowerer::lower_default_element(Class* cls, std::size_t fi, const IrNod
         if (value && value->kind != IrKind::Placeholder)
             value = own_aggregate_element(std::move(value), ft, list);
     } else {
-        value = lower_aggregate_element(list, ft, spelled_field_type(cls, fi));
+        value = lower_aggregate_element(list, ft, spelled_field_type(cls, fi), destination_field_type(cls, fi));
     }
     current_scope_ = saved_scope;
     current_class_ = saved_cls;
@@ -950,7 +950,8 @@ IrNodePtr Lowerer::lower_list_element(const Node& val_ast, TypePtr target) {
 // yields the "multi-element brace-init not yet supported"
 // placeholder (#272).
 IrNodePtr Lowerer::lower_aggregate_element(const Node& val_ast,
-                                    TypePtr target, const Node* decl_type) {
+                                    TypePtr target, const Node* decl_type, const Node* destination) {
+    if (!destination) destination = decl_type;
     // A REFERENCE member ([dcl.init.aggr]/4.3 binds it to the
     // element, it does not copy the referent). The slot stores a
     // `Value*` at the referent, so the element must yield its
@@ -998,8 +999,7 @@ IrNodePtr Lowerer::lower_aggregate_element(const Node& val_ast,
             arr->class_ref = nullptr;
             for (const auto& e : val_ast.children) {
                 if (!e) continue;
-                auto ev = lower_aggregate_element(*e, target->array.elem,
-                                                  /*array element: no reference*/ nullptr);
+                auto ev = lower_aggregate_element(*e, target->array.elem, /*array element: no reference*/ nullptr, destination);
                 if (!ev) return nullptr;
                 arr->children.push_back(std::move(ev));
             }
@@ -1068,7 +1068,7 @@ IrNodePtr Lowerer::lower_aggregate_element(const Node& val_ast,
     // registration revoked; the tail used to run here, after the funnel
     // had already passed the raw value through.
     return own_converted_aggregate_element(lower_expr(val_ast), target,
-                                           val_ast);
+                                           val_ast, destination);
 }
 
 // #882 — build the `IrKind::Construct` that CALLS `ctor` with the
@@ -1203,7 +1203,7 @@ IrNodePtr Lowerer::build_forced_ctor_construct(const Node& init_list,
         // the ELEMENT's node, not the whole brace list, because the
         // value category is read there.
         cn->children.push_back(
-            pass_arg(std::move(arg_irs[i]), param_type(i), *elems[i]));
+            pass_arg(std::move(arg_irs[i]), param_type(i), *elems[i], InitCategory::AsWritten, ctor, i + 1));
     }
     append_ctor_default_args(*cn, *ctor, arg_irs.size());
     return cn;
@@ -1730,6 +1730,7 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
     // `class_ref->fields` (#675).
     std::size_t own_count = 0;
     TypePtr single_field_type = nullptr;
+    std::size_t single_field = SIZE_MAX;
     std::vector<TypePtr> own_types;
     // Field index behind each own position — needed to ask whether an
     // omitted slot has a default member initializer (#881 below).
@@ -1737,7 +1738,7 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
     for (std::size_t i = 0; i < cls->fields.size(); ++i) {
         if (i < cls->field_origin.size() && cls->field_origin[i] == cls) {
             if (cls->is_element_gap(i)) continue;
-            if (own_count == 0) single_field_type = cls->fields[i].type;
+            if (own_count == 0) single_field = i, single_field_type = cls->fields[i].type;
             own_types.push_back(cls->fields[i].type);
             own_field_index.push_back(i);
             ++own_count;
@@ -1793,7 +1794,7 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
             // slot and the first member access on it trapped with
             // "FieldAccess parent is not a struct value".
             auto val_ir = own_converted_aggregate_element(
-                lower_expr(*elem), elided_elem_t, *elem);
+                lower_expr(*elem), elided_elem_t, *elem, destination_field_type(cls, single_field));
             if (!val_ir) return nullptr;
             inner->children.push_back(std::move(val_ir));
         }
@@ -1883,6 +1884,9 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
         if (!val_ast) return nullptr;
         arg_irs[slot] = lower_aggregate_element(*val_ast, slot_type,
                                                 spelled_field_type(cls, slot < own_field_index.size()
+                                                                    ? own_field_index[slot]
+                                                                    : SIZE_MAX),
+                                                destination_field_type(cls, slot < own_field_index.size()
                                                                     ? own_field_index[slot]
                                                                     : SIZE_MAX));
         if (!arg_irs[slot]) return nullptr;
@@ -2140,7 +2144,7 @@ IrNodePtr Lowerer::lower_class_construct_with_bases(const Node& init_list,
                  f < base_cls->fields.size() && cursor < elems.size(); ++f) {
                 IrNodePtr v = lower_aggregate_element(
                     *elems[cursor], base_cls->fields[f].type,
-                    spelled_field_type(base_cls, f));
+                    spelled_field_type(base_cls, f), destination_field_type(base_cls, f));
                 if (!v) return nullptr;
                 sub->children.push_back(std::move(v));
                 ++cursor;
@@ -2149,7 +2153,7 @@ IrNodePtr Lowerer::lower_class_construct_with_bases(const Node& init_list,
             continue;
         }
         IrNodePtr v = lower_aggregate_element(*elem, slot_type,
-                                              spelled_field_type(cls, slot));
+                                              spelled_field_type(cls, slot), destination_field_type(cls, slot));
         if (!v) return nullptr;
         vals.push_back(std::move(v));
         ++cursor;
@@ -4389,6 +4393,35 @@ bool Lowerer::same_declared_scalar(const Node& a, const Node& b) {
     return ea && ea == enum_named_by(b);
 }
 
+const Node* Lowerer::declared_object_type(const Node* n, std::optional<unsigned>& referent_cv, bool* lvalue) {
+    referent_cv = std::nullopt;
+    unsigned cv = 0;
+    for (int hop = 0; n && hop < 32; ++hop) {
+        switch (n->kind) {
+        case NodeKind::VarDecl: case NodeKind::ParamDecl: case NodeKind::ParenExpr:
+            n = ast_helpers::child_at(*n, 0);
+            break;
+        case NodeKind::ReferenceType:   // a cv before it says nothing ([dcl.ref]/1)
+            referent_cv = cv = 0;
+            if (lvalue) *lvalue |= n->punct_id == PunctuatorId::Amp;   // `&` and `&&` are `&`
+            n = ast_helpers::child_at(*n, 0);
+            break;
+        case NodeKind::QualifiedType:
+            cv |= n->keyword_id == KeywordId::Const ? 1u : n->keyword_id == KeywordId::Volatile ? 2u : 0u;
+            if (referent_cv) referent_cv = cv;
+            n = n->children.empty() ? nullptr : n->children.back().get();
+            break;
+        default:
+            if (const Node* const named = value_category::alias_hop_through_pin(n)) {
+                n = named;
+                break;
+            }
+            return n;
+        }
+    }
+    return nullptr;
+}
+
 bool Lowerer::declared_pointer_cv(const Node* n, std::vector<unsigned>& out,
                                   bool* identical_only) {
     out.clear();
@@ -4623,6 +4656,46 @@ std::vector<unsigned> deduced_pointer_cv(const Node& type, const std::unordered_
     cv.insert(cv.end(), dst.begin() + static_cast<std::ptrdiff_t>(cv.size()), dst.end());
     return cv;
 }
+// The type `target`, without cv as an IR type is written, with the cv of the destination where a template parameter of
+// `yields`, the type of a conversion function template, takes it ([temp.deduct.conv]): `operator U*` makes a `const int*`
+// with `U = const int`, `operator U` with `U = const int*`, and `operator U&` a `const int&` with `U = const int`.
+// `cv`: of each level that a pointer points to. `referent`: of what a reference refers to, null for an object.
+NodePtr with_destination_cv(NodePtr target, const Node& yields, const std::unordered_set<std::string_view>& names,
+                            const std::vector<unsigned>* cv, std::optional<unsigned> referent) {
+    unsigned own = 0;
+    const auto unqualified = [&](const Node* t) {
+        own = 0;
+        while (t->kind == NodeKind::QualifiedType && !t->children.empty() && t->children.back()) {
+            own |= t->keyword_id == KeywordId::Const ? 1u : t->keyword_id == KeywordId::Volatile ? 2u : 0u;
+            t = t->children.back().get();
+        }
+        return t;
+    };
+    const Node* t = unqualified(&yields);
+    const bool reference = t->kind == NodeKind::ReferenceType && !t->children.empty() && t->children[0];
+    if (reference) t = unqualified(t->children[0].get());
+    std::size_t depth = 0;
+    for (; t->kind == NodeKind::PointerType && !t->children.empty() && t->children[0]; ++depth) t = unqualified(t->children[0].get());
+    if (t->kind != NodeKind::NameRef || !names.count(t->text)) return target;
+    const auto qualify = [](NodePtr& type, unsigned with) {
+        for (const unsigned bit : {1u, 2u}) {
+            if (!(with & bit) || !type) continue;
+            auto q = std::make_unique<Node>();
+            q->kind = NodeKind::QualifiedType;
+            q->keyword_id = bit == 1u ? KeywordId::Const : KeywordId::Volatile;
+            q->children.push_back(std::move(type));
+            type = std::move(q);
+        }
+    };
+    Node* level = target.get();
+    for (std::size_t i = 0; cv && level->kind == NodeKind::PointerType && i < cv->size(); ++i) {
+        NodePtr& pointee = level->children[0];
+        level = pointee.get();
+        if (i + 1 >= depth) qualify(pointee, (*cv)[i] & (i + 1 == depth ? ~own : ~0u));
+    }
+    if (reference && referent && depth == 0) qualify(target, *referent & ~own);
+    return target;
+}
 bool names_one_of(const Node& n, const std::unordered_set<std::string_view>& names) {
     return (n.kind == NodeKind::NameRef && names.count(n.text))
         || std::any_of(n.children.begin(), n.children.end(),
@@ -4633,12 +4706,16 @@ bool names_one_of(const Node& n, const std::unordered_set<std::string_view>& nam
 Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
                                                        const Node& loc_src,
                                                        const Node* dst_bt,
-                                                       const std::vector<unsigned>* dst_cv) {
+                                                       const std::vector<unsigned>* dst_cv,
+                                                       const Node* dst_decl) {
     static const bool dbg = std::getenv("CPPLET_DBG_PICK") != nullptr;
     if (dbg) std::fprintf(stderr, "[conv-tmpl] cls=%s ast=%p dst=%d\n",
                           cls ? std::string(cls->name).c_str() : "?", cls ? (const void*)cls->ast_back : nullptr,
                           dst ? (int)dst->kind : -1);
     if (!cls || !cls->ast_back || !dst) return nullptr;
+    std::optional<unsigned> referent_cv;
+    bool lvalue = false;
+    const Node* const dst_type = declared_object_type(dst_decl, referent_cv, &lvalue);
     // T, deduced from the destination ([temp.deduct.conv]/1-3: cv and
     // a reference already peeled by `declared_scalar_builtin`). From
     // the DECLARED node when the site has one — a copy of the
@@ -4683,6 +4760,10 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
             t->end_loc = loc_src.end_loc;
             return t;
         }
+        // The IR type of a pointer to a member or to a function is not written back.
+        if (dst->member_of || (dst->kind == TypeKind::Pointer && dst->pointee && dst->pointee->kind == TypeKind::Function))
+            return dst_type && (dst_type->kind == NodeKind::MemberPointerType || dst_type->kind == NodeKind::PointerType)
+                ? deep_copy(*dst_type) : nullptr;
         return type_as_written(dst, loc_src, st_);
     };
     if (dst->kind == TypeKind::Void) return nullptr;
@@ -4705,6 +4786,7 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
         std::vector<NodePtr> storage;
         bool names_parameter;
         const Declaration* decl;
+        bool first;    // one that a reference binds directly, before one that makes a value
     };
     std::vector<Candidate> candidates;
     NodePtr target;
@@ -4735,6 +4817,17 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
         SubstitutionMap mapping;
         SubstitutionPackMap pack_mapping;
         std::vector<NodePtr> storage;
+        // What a reference is bound to ([over.match.ref]/1): `int&` to an lvalue, `const int&` to an lvalue before a
+        // value, `int&&` to no lvalue. An object is made of each, of a value before a `const U&` (g++; for clang++ the
+        // two are as good).
+        bool reference = false;
+        std::optional<unsigned> own_cv;
+        declared_object_type(w->children[0].get(), own_cv, &reference);
+        if (referent_cv) {
+            if (own_cv && (*own_cv & ~*referent_cv)) continue;
+            if (lvalue ? *referent_cv != 1u && !(own_cv && reference) : own_cv && reference) continue;
+        }
+        const bool first = referent_cv ? own_cv && reference == lvalue : !own_cv || *own_cv == 0;
         // `operator const U*()` yields no `int*` ([temp.deduct.conv]/4).
         if (dst_cv) {
             const std::vector<unsigned> cv = deduced_pointer_cv(*w->children[0], names, *dst_cv);
@@ -4742,8 +4835,9 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
         }
         const NodePtr pattern = conversion_pattern(*w->children[0]);
         const bool names_parameter = names_one_of(*pattern, names);
+        const NodePtr to = with_destination_cv(deep_copy(*target), *w->children[0], names, dst_cv, referent_cv);
         if (names_parameter
-            && !deduce_pattern_public(*pattern, *target, names, mapping, storage, st_.target_info(),
+            && !deduce_pattern_public(*pattern, *to, names, mapping, storage, st_.target_info(),
                                       /*strict_partial_spec=*/false, &pack_mapping)) continue;
         bool complete = !tparams.children.empty();
         for (const auto& p : tparams.children) {
@@ -4772,9 +4866,11 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
             if (!met.satisfied && !met.undecided) continue;
         }
         candidates.push_back({member.get(), std::move(mapping), std::move(pack_mapping),
-                              std::move(storage), names_parameter, decl});
+                              std::move(storage), names_parameter, decl, first});
     }
     const auto better = [&](const Candidate& a, const Candidate& b) {
+        if (a.first != b.first && (referent_cv || !conversion_template_more_specialized(*b.member, *a.member, st_.target_info())))
+            return a.first;
         if (conversion_template_more_specialized(*a.member, *b.member, st_.target_info()))
             return true;
         return a.decl && b.decl
@@ -9454,7 +9550,7 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
         // copy that aliases the argument's heap members.
         const Node& asrc = arg_asts[i] ? *arg_asts[i] : var_decl_ast;
         call->children.push_back(
-            pass_arg(std::move(arg_irs[i]), param_type, asrc));
+            pass_arg(std::move(arg_irs[i]), param_type, asrc, InitCategory::AsWritten, ctor, pidx));
     }
     append_ctor_default_args(*call, *ctor, arg_irs.size());
     auto stmt = make_node(IrKind::ExprStmt, var_decl_ast);
@@ -10387,7 +10483,7 @@ bool Lowerer::emit_member_ctor_call(IrNode& block, Class* member_cls,
         // gives a by-value class parameter its D2 caller-owned temp.
         const Node& asrc = arg_asts[i] ? *arg_asts[i] : init_list;
         call->children.push_back(
-            pass_arg(std::move(arg_irs[i]), param_type, asrc));
+            pass_arg(std::move(arg_irs[i]), param_type, asrc, InitCategory::AsWritten, ctor, pidx));
     }
     append_ctor_default_args(*call, *ctor, arg_irs.size());
 
@@ -10640,7 +10736,7 @@ bool Lowerer::emit_unsupplied_sibling_nsdmi(
         // that carve-out (the class-typed NSDMI this route still leaves
         // uncovered) cannot reintroduce a bitwise field image.
         IrNodePtr rhs = own_converted_aggregate_element(lower_expr(*init),
-                                                        ft, *init);
+                                                        ft, *init, destination_field_type(cls, fi));
         current_scope_ = saved_scope;
         current_fn_ = saved_fn;
         current_class_ = saved_cls;
@@ -10894,7 +10990,7 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
             // and the declaration's full-expression frame destroyed it
             // anyway (2 ctors / 4 dtors, a use-after-free read).
             auto value_ir = own_converted_aggregate_element(
-                lower_expr(*elem), elem_type, *elem);
+                lower_expr(*elem), elem_type, *elem, destination_field_type(cls, elision_field_idx));
             if (!value_ir) return false;
             auto assign = make_node(IrKind::Assign, *elem);
             assign->type = elem_type;
@@ -11061,7 +11157,7 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                 // the prvalue route's own elision arm already funnels
                 // through `lower_aggregate_element`.
                 IrNodePtr v =
-                    own_converted_aggregate_element(lower_expr(*e2), bft, *e2);
+                    own_converted_aggregate_element(lower_expr(*e2), bft, *e2, destination_field_type(base_cls, f));
                 if (!v) return false;
                 auto outer_fa = make_node(IrKind::FieldAccess, *e2);
                 outer_fa->class_ref = cls;
@@ -11205,7 +11301,7 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                 // A row of an array of arrays.
                 if (el->kind == NodeKind::InitList && arr_elem_type
                     && arr_elem_type->kind == TypeKind::Array) {
-                    emit_array_assigns(block, *el, std::move(subs), arr_elem_type, *el);
+                    emit_array_assigns(block, *el, std::move(subs), arr_elem_type, *el, destination_field_type(cls, field_idx));
                     continue;
                 }
                 // An array of aggregates (`Inner xs[2] = {{1,2},…}`)
@@ -11246,7 +11342,7 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                 // owned the same object (`Q q{{1, 2}, 3}` double-freed).
                 if (!val_ir)
                     val_ir = own_converted_aggregate_element(
-                        lower_expr(*el), arr_elem_type, *el);
+                        lower_expr(*el), arr_elem_type, *el, destination_field_type(cls, field_idx));
                 if (!val_ir) return false;
                 auto assn = make_node(IrKind::Assign, *el);
                 assn->type = arr_elem_type;
@@ -11357,7 +11453,7 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
             // SCALAR `{}`, neither of which the conversion ever fired
             // for).
             value_ir = own_converted_aggregate_element(
-                lower_expr(*value_ast), field_type, *value_ast);
+                lower_expr(*value_ast), field_type, *value_ast, destination_field_type(cls, field_idx));
         }
         if (!value_ir) return false;
 
@@ -11462,7 +11558,7 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
         fa->children.push_back(clone_lvalue_ir(base_lvalue, synth));
         if (by_elements || unbuilt) {
             const NsdmiMode outer_storage = std::exchange(array_storage_, member_storage_mode(cls, fi, storage));
-            emit_array_assigns(block, synth, std::move(fa), ft, synth);
+            emit_array_assigns(block, synth, std::move(fa), ft, synth, destination_field_type(cls, fi));
             array_storage_ = outer_storage;
             continue;
         }

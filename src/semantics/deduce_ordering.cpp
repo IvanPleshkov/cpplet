@@ -450,7 +450,7 @@ bool more_cv_qualified_references(const std::vector<const Node*>& a, const std::
 
 PartialOrder partial_order(const Node& a, const Node& b,
                            std::size_t call_args, const target::TargetInfo& ti, bool conversion = false,
-                           bool pack_elements_ranked = true) {
+                           bool pack_elements_ranked = true, bool whole_function_type = false) {
     std::vector<const Node*> a_params, b_params;
     std::unordered_set<std::string_view> a_tp, b_tp;
     bool a_var = false, b_var = false;
@@ -472,6 +472,16 @@ PartialOrder partial_order(const Node& a, const Node& b,
         a_var = b_var = false;
     }
     std::vector<NodePtr> expanded;
+    for (std::vector<const Node*>* const params : {&a_params, &b_params}) {
+        if (!whole_function_type) break;
+        auto type = std::make_unique<Node>();
+        type->kind = NodeKind::FunctionType;
+        type->children.push_back(deep_copy(*params->front()));
+        type->children.push_back(std::make_unique<Node>());
+        type->children.back()->kind = NodeKind::ParamList;
+        *params = {type.get()};
+        expanded.push_back(std::move(type));
+    }
     const auto expand = [&](std::vector<const Node*>& params, const std::unordered_set<std::string_view>& own) {
         for (const Node*& p : params) {
             if (!p || !pattern_holds_alias_template(*p)) continue;
@@ -625,8 +635,8 @@ bool constraints_may_order(const Node& a, const Node& b) {
 }
 
 bool conversion_template_more_specialized(const Node& a, const Node& b,
-                                           const target::TargetInfo& ti) {
-    return partial_order(a, b, SIZE_MAX, ti, true) == PartialOrder::AMore;
+                                           const target::TargetInfo& ti, bool whole_function_type) {
+    return partial_order(a, b, SIZE_MAX, ti, true, true, whole_function_type) == PartialOrder::AMore;
 }
 
 // Is a parameter of `a` alone, `U` in `<T*, U>`, where `b` has a type that is not deduced,

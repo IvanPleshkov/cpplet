@@ -1845,7 +1845,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                         convert_arg_for_udc_ctor(arg_irs[i], pt, asrc, &asrc, ctor, pidx);
                     }
                     out->children.push_back(
-                        pass_arg(std::move(arg_irs[i]), pt, asrc));
+                        pass_arg(std::move(arg_irs[i]), pt, asrc, InitCategory::AsWritten, ctor, pidx));
                 }
                 // #859 residual — the ctor's TRAILING defaulted
                 // params were never materialised here, so
@@ -1929,7 +1929,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             IrNodePtr init_lv = lower_expr(*init_expr);
             if (is_scalar_kind(pointee)) {
                 init_lv = apply_user_conversion(std::move(init_lv), pointee,
-                                                *init_expr, ConvInit::Direct);
+                                                *init_expr, ConvInit::Direct, nullptr, element);
             }
             IrNodePtr init_ir = to_rvalue(std::move(init_lv));
             if (!init_ir) return placeholder(n, "placement-new: init didn't lower");
@@ -2260,7 +2260,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                         return false;
                     }
                     IrNodePtr v = own_converted_aggregate_element(
-                        lower_expr(*c), et, *c);
+                        lower_expr(*c), et, *c, element);
                     if (!v) return false;
                     auto asg = make_node(IrKind::Assign, *c);
                     asg->type = et;
@@ -2340,7 +2340,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             // element types are a pass-through, so `new int[3]{7,8,9}`
             // is unchanged.
             val = own_converted_aggregate_element(std::move(val), elem,
-                                                  *elems[e]);
+                                                  *elems[e], element);
             if (!val) return placeholder(n, "array new: initializer didn't lower");
             auto sub = make_node(IrKind::Subscript, *elems[e]);
             sub->type = elem;
@@ -2419,7 +2419,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
         IrNodePtr init_lv = lower_expr(*init_expr);
         if (is_scalar_kind(pointee)) {
             init_lv = apply_user_conversion(std::move(init_lv), pointee,
-                                            *init_expr, ConvInit::Direct);
+                                            *init_expr, ConvInit::Direct, nullptr, element);
         }
         if (auto init_ir = to_rvalue(std::move(init_lv))) {
             // Perfect-forwarding-through-pack: the init was a
@@ -2840,7 +2840,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                         convert_arg_for_udc_ctor(arg_irs[i], pt, asrc, &asrc, ctor, pidx);
                     }
                     out->children.push_back(
-                        pass_arg(std::move(arg_irs[i]), pt, asrc));
+                        pass_arg(std::move(arg_irs[i]), pt, asrc, InitCategory::AsWritten, ctor, pidx));
                 }
                 // #859 residual, twin of the placement site above:
                 // without the trailing default fill
@@ -3122,7 +3122,7 @@ IrNodePtr Lowerer::emit_ctor_prvalue(const Node& n, TypePtr cls_type,
         // aliasing `Value` copy.
         cn->children.push_back(
             pass_arg(std::move(arg_irs[i]),
-                     param_type, asrc));
+                     param_type, asrc, InitCategory::AsWritten, ctor, pidx));
     }
     // #544 — a prvalue `T(args)` is a hand-built ctor
     // invocation just like the VarDecl `T v(args)`
@@ -4988,7 +4988,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                         i < arg_asts.size() && arg_asts[i]
                             ? *arg_asts[i] : n;
                     cn->children.push_back(
-                        pass_arg(std::move(arg_irs[i]), pt, asrc));
+                        pass_arg(std::move(arg_irs[i]), pt, asrc, InitCategory::AsWritten, picked, pidx));
                 }
                 // #544 — same trailing-default fill as every
                 // other hand-built ctor invocation.
@@ -6437,7 +6437,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             const Node& written = *method_ast.children[0]->children[0];
             if (const TypePtr to = lower_type(written)) {
                 method = instantiate_class_conversion_template(
-                    lookup_cls, to, n, declared_scalar_builtin(&written, to));
+                    lookup_cls, to, n, declared_scalar_builtin(&written, to), &written);
             }
         }
         if (!method) {

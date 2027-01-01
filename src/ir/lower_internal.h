@@ -2599,7 +2599,8 @@ private:
     // C-array brace-init like `int a[2][3] = {{1,2,3},{4,5,6}};`.
     // Otherwise builds an `Assign(lhs_prefix, lower_expr(elem_ast))`
     // ExprStmt.
-    void emit_array_assigns(IrNode& block, const Node& elem_ast, IrNodePtr lhs_prefix, TypePtr elem_type, const Node& src);
+    void emit_array_assigns(IrNode& block, const Node& elem_ast, IrNodePtr lhs_prefix, TypePtr elem_type, const Node& src,
+                            const Node* decl = nullptr);
     // [dcl.init.aggr]/16 — brace elision. The initializer-clauses of
     // `list` from `pos` on initialise the elements of the array
     // `arr_type` designated by `lhs`, in order; an element that is itself
@@ -2610,11 +2611,12 @@ private:
     // is value-initialised here (a class element's default constructor,
     // `emit_array_default_ctors`); the caller owns the tail of
     // `arr_type` itself. `linear_base`: the flat index of `lhs`'s first
-    // element in the declared object (the #696 progress stamps).
+    // element in the declared object (the #696 progress stamps). `decl`:
+    // the declaration of the array, or its type, in this and the next ones.
     std::size_t emit_array_elements(IrNode& block, const Node& list,
                                     std::size_t& pos, const IrNode& lhs,
                                     TypePtr arr_type, const Node& src,
-                                    std::size_t linear_base = 0);
+                                    std::size_t linear_base = 0, const Node* decl = nullptr);
     // The object of the class of `elem` that `{x}` holds; null for any other list.
     IrNodePtr lower_object_in_list(const Node& list, TypePtr elem);
     // The same walk building the array's VALUE (a namespace-scope
@@ -2624,7 +2626,7 @@ private:
     // (`build_global_ctor_construct`), at every depth — a loud
     // Placeholder where that cannot be built, never a silent zero.
     IrNodePtr build_array_value(const Node& list, std::size_t& pos,
-                                TypePtr arr_type, const Node& src);
+                                TypePtr arr_type, const Node& src, const Node* decl = nullptr);
     // Does `clause` initialise an element of type `elem` by itself, or
     // does brace elision spread it over `elem`'s elements?
     static bool clause_elides_into(const Node& clause, TypePtr elem);
@@ -3631,11 +3633,13 @@ private:
     // `declared_scalar_builtin` — T is deduced from it
     // ([temp.deduct.conv]); null at a site that has only the IR type.
     // `dst_cv`: the cv of every pointee level of a pointer destination
-    // (`declared_pointer_cv`), where the site can read it.
+    // (`declared_pointer_cv`), where the site can read it. `dst_decl`: the
+    // declaration of the destination, or its type.
     Function* try_instantiate_conversion_template(Class* cls, TypePtr dst,
                                                   const Node& loc_src,
                                                   const Node* dst_bt = nullptr,
-                                                  const std::vector<unsigned>* dst_cv = nullptr);
+                                                  const std::vector<unsigned>* dst_cv = nullptr,
+                                                  const Node* dst_decl = nullptr);
     // The same for a CLASS destination `dst` ([over.match.copy]/1.2:
     // `T b = o;` through `template<class X> operator X()`), asked of
     // `cls` and then of its bases, nearest class first ([class.conv.fct]
@@ -3644,14 +3648,18 @@ private:
     // `try_instantiate_conversion_template`).
     Function* instantiate_class_conversion_template(Class* cls, TypePtr dst,
                                                     const Node& loc_src,
-                                                    const Node* dst_bt = nullptr) {
+                                                    const Node* dst_bt = nullptr,
+                                                    const Node* dst_decl = nullptr) {
+        std::vector<unsigned> cv;
+        const bool cv_known = dst && dst->kind == TypeKind::Pointer && declared_pointer_cv(dst_decl, cv);
         std::vector<Class*> tier{cls};
         std::vector<Class*> visited{cls};
         for (int guard = 0; !tier.empty() && guard < 16; ++guard) {
             std::vector<Class*> next;
             for (Class* c : tier) {
                 if (Function* f =
-                        try_instantiate_conversion_template(c, dst, loc_src, dst_bt)) {
+                        try_instantiate_conversion_template(c, dst, loc_src, dst_bt,
+                                                            cv_known ? &cv : nullptr, dst_decl)) {
                     return f;
                 }
                 for (Class* b : c->bases) {
@@ -3690,6 +3698,11 @@ private:
     // Two `declared_scalar_builtin` answers name the same type: one
     // fundamental type, or one enum.
     static bool same_declared_scalar(const Node& a, const Node& b);
+    // The type of the object that the type `n`, or the declaration `n`,
+    // names, without aliases, a reference and cv. `referent_cv`: the cv of
+    // what a reference refers to (1 `const`, 2 `volatile`); null for none.
+    // `lvalue`: is that an lvalue reference?
+    static const Node* declared_object_type(const Node* n, std::optional<unsigned>& referent_cv, bool* lvalue = nullptr);
     // wave-d10 — the cv of every pointee level of the POINTER type that
     // `n` declares (a type node, or a VarDecl / ParamDecl; a reference,
     // the pointer's own top-level cv and resolver-pinned alias names are
@@ -4218,9 +4231,10 @@ private:
     // (`spelled_field_type` / `spelled_param_type`) — required, as for
     // `bind_ref`, which a reference destination reaches; `nullptr` where
     // the destination cannot be a reference (an array element, an
-    // initializer_list backing element).
+    // initializer_list backing element). `destination`: the declared type
+    // for a conversion, where `decl_type` says nothing (an array, an instance).
     IrNodePtr lower_aggregate_element(const Node& val_ast, TypePtr target,
-                                      const Node* decl_type);
+                                      const Node* decl_type, const Node* destination = nullptr);
 
     // Emit `ExprStmt(Call(ctor, &<member lvalue>, args…))` into
     // `block` for a nested brace list whose destination subobject has
@@ -5016,8 +5030,20 @@ private:
     // [over.match.copy]/1.2: `val`, of an unrelated class, through its own
     // conversion function to the class `target`.
     IrNodePtr convert_class_to_class(IrNodePtr val, TypePtr target, const Node& src);
+    // `decl`: the declaration of the element, or of the array of it, or its type.
     IrNodePtr own_converted_aggregate_element(IrNodePtr val, TypePtr target,
-                                              const Node& src);
+                                              const Node& src, const Node* decl = nullptr);
+    // The declared type of the elements of the array `decl`, a declaration or a type; of `decl` itself where it is none.
+    static const Node* declared_element_type(const Node* decl) {
+        std::optional<unsigned> cv;
+        const Node* t = declared_object_type(decl, cv);
+        if (!t || t->kind != NodeKind::ArrayType) return decl;
+        while (t && t->kind == NodeKind::ArrayType) {
+            decl = ast_helpers::child_at(*t, 0);
+            t = declared_object_type(decl, cv);
+        }
+        return decl;
+    }
     // #1050 B3 — the WHOLE-OBJECT entry, for [dcl.init.list]/3.2: a
     // braced list whose single element is already of the class's own
     // type copy-initialises the object itself (`T{a}`, `return {a};`),
@@ -6383,6 +6409,10 @@ private:
         if (!c || from_instance(c) || c->name.substr(0, 2) == "__") return nullptr;
         return i < c->fields.size() ? c->fields[i].type_ast : nullptr;
     }
+    // For a conversion to it: in an instance too, where a `const` that is missing makes no error.
+    static const Node* destination_field_type(const Class* c, std::size_t i) {
+        return c && i < c->fields.size() ? c->fields[i].type_ast : nullptr;
+    }
     const Node* spelled_param_type(const Function* f, std::size_t i) const {
         return f && !function_on_use(f) && i < f->params.size() && f->params[i]
                    ? declared_type_node(f->params[i]->ast_back) : nullptr;
@@ -7468,6 +7498,8 @@ private:
         if (!t) return nullptr;
         const Node* out = t.get();
         module_->synth_ast_nodes.push_back(std::move(t));
+        while (out->kind == NodeKind::ReferenceType && !out->children.empty() && out->children[0])
+            out = out->children[0].get();   // `r = s`: the object
         return out;
     }
 
@@ -7613,7 +7645,8 @@ private:
             for (Class* c : tier) {
                 if (!spec) {
                     spec = try_instantiate_conversion_template(c, dst, src, dst_bt,
-                                                               dst_cv_known ? &dst_cv : nullptr);
+                                                               dst_cv_known ? &dst_cv : nullptr,
+                                                               dst_decl);
                 }
                 for (Class* b : c->bases) {
                     if (!b || std::find(visited.begin(), visited.end(), b)

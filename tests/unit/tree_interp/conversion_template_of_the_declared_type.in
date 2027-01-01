@@ -1,0 +1,106 @@
+// A conversion function template is deduced from the type that the destination is declared with: its `const`, its
+// reference and its member pointer count ([temp.deduct.conv]), and the specialization written for that type runs (#3562).
+struct W { int a, b; };
+int g = 3;
+int* gp = &g;
+int N[2];
+int other = 0;
+template <class A, class B> struct Same { static const int v = 0; };
+template <class A> struct Same<A, A> { static const int v = 1; };
+
+// What `T` is, by the place where the object is used.
+struct Value { template <class T> operator T() const { return (T)(long)Same<T, const int*>::v; } };
+struct Ptr { template <class T> operator T*() const { return (T*)(long)Same<T, const int>::v; } };
+struct Ref { template <class T> operator T&() const { return *(T*)&N[Same<T, const int>::v]; } };
+struct ConstPtr { template <class T> operator const T*() const { return (const T*)(long)Same<T, int>::v; } };
+struct PtrPtr { template <class T> operator T**() const { return (T**)(long)(Same<T, const int>::v + 1); } };
+
+int deduced() {
+    Value s; Ptr p; Ref r; ConstPtr cp; PtrPtr q;
+    const int* a = s; if ((long)a != 1) return 50;
+    int* b = s; if (b) return 51;
+    const int* c = p; if ((long)c != 1) return 52;
+    int* d = p; if (d) return 53;
+    const int& e = r; int& f = r; if (&e == &f) return 54;
+    const int* h = cp; if ((long)h != 1) return 55;
+    const int** i = q; if ((long)i != 2) return 56;
+    void* v = s; if (v) return 57;
+    return 0;
+}
+
+// The specialization, in each place where an object is made of `s`.
+template <class X> struct Given;
+struct S { template <class T> operator T() const { ++other; return T(); } };
+template <> S::operator const int*() const { return &g; }
+template <> S::operator int W::*() const { return &W::b; }
+template <> S::operator const char* const*() const { return (const char* const*)&gp; }
+template <> S::operator long() const { return 7; }
+template <> struct Given<const int*> { static bool is(const int* x) { return x == &g; } };
+template <> struct Given<int W::*> { static bool is(int W::* x) { return x == &W::b; } };
+template <> struct Given<const char* const*> { static bool is(const char* const* x) { return x == (const char* const*)&gp; } };
+template <> struct Given<long> { static bool is(long x) { return x == 7; } };
+
+const S gs{};
+template <class X> X argument(X x) { return x; }
+template <class X> X reference_argument(const X& x) { return x; }
+template <class X> X result(const S& s) { return s; }
+template <class X> X default_argument(X x = gs) { return x; }
+template <class X> struct Member { X m; Member(const S& s) : m(s) {} };
+template <class X> struct Initializer { X m = gs; };
+template <class X> struct Aggregate { int q; X m; X last[2]; };
+template <class X> struct Takes { X m; Takes(X x) : m(x) {} X f(X x) { return x; } X operator[](X x) { return x; } };
+
+template <class X> int in_each_place() {
+    using G = Given<X>;
+    S s;
+    X copy = s; if (!G::is(copy)) return 1;
+    X direct(s); if (!G::is(direct)) return 2;
+    X braced{s}; if (!G::is(braced)) return 3;
+    if (!G::is(argument<X>(s))) return 4;
+    if (!G::is(reference_argument<X>(s))) return 5;
+    if (!G::is(result<X>(s))) return 6;
+    if (!G::is(default_argument<X>())) return 7;
+    Member<X> m(s); if (!G::is(m.m)) return 8;
+    Initializer<X> i; if (!G::is(i.m)) return 9;
+    Aggregate<X> a{1, s, {s, s}}; if (!G::is(a.m) || !G::is(a.last[1])) return 10;
+    X array[2] = {s, s}; if (!G::is(array[0]) || !G::is(array[1])) return 11;
+    X* p = new X(s); X made = *p; delete p; if (!G::is(made)) return 12;
+    X assigned{}; assigned = s; if (!G::is(assigned)) return 13;
+    if (!G::is(static_cast<X>(s))) return 14;
+    if (!G::is((X)s)) return 15;
+    const X& r = s; if (!G::is(r)) return 16;
+    X&& rr = s; if (!G::is(rr)) return 17;
+    Takes<X> t(copy); if (!G::is(t.m) || !G::is(t.f(s)) || !G::is(t[s])) return 18;
+    if (!G::is(s.operator X())) return 19;
+    auto closure = [&]() -> X { return s; }; if (!G::is(closure())) return 20;
+    bool yes = true; X z{}; if (!G::is(yes ? s : z)) return 21;
+    return other ? 22 : 0;
+}
+
+const int* global = gs;
+int W::* global_member = gs;
+
+// Of `operator T()` and `operator T&()` the specialization of the second one gives an lvalue.
+int place = 5;
+struct Both {
+    template <class T> operator T() const { ++other; return T(); }
+    template <class T> operator T&() const { ++other; static T t; return t; }
+};
+template <> Both::operator int&() const { return place; }
+struct Const { template <class T> operator T&() const { ++other; static int t; return t; } };
+template <> Const::operator const int&() const { return place; }
+
+int main() {
+    if (int r = deduced()) return r;
+    if (int r = in_each_place<const int*>()) return 60 + r;
+    if (int r = in_each_place<long>()) return 60 + r;
+    if (int r = in_each_place<int W::*>()) return 60 + r;
+    if (int r = in_each_place<const char* const*>()) return 60 + r;
+    if (global != &g || global_member != &W::b) return 90;
+    Both b;
+    int& lvalue = b; if (&lvalue != &place) return 91;
+    Const c;
+    const int& bound = c; if (&bound != &place) return 92;
+    if (other) return 93;
+    return 42;
+}

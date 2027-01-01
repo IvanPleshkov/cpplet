@@ -760,7 +760,7 @@ IrNodePtr Lowerer::convert_argument_via_user_function(
             // between `operator const int*&()` and `operator int*&()`,
             // one IR type (`pick_class_scalar_conversion`).
             const Node* pointer_decl = nullptr;
-            if (dst->kind == TypeKind::Pointer && callee
+            if (is_scalar_kind(dst) && callee
                 && param_index < callee->params.size()
                 && callee->params[param_index]) {
                 pointer_decl = conversion_binding.parameter_type(
@@ -3800,7 +3800,7 @@ IrNodePtr Lowerer::convert_class_to_class(IrNodePtr val, TypePtr target, const N
 // run on the way IN, not after.
 IrNodePtr Lowerer::own_converted_aggregate_element(IrNodePtr val,
                                                    TypePtr target,
-                                                   const Node& src) {
+                                                   const Node& src, const Node* decl) {
     // The #1062 explicit report fires here too (through
     // `convert_arg_via_ctor`). It was withdrawn for a day because this
     // entry also served the positional field assignments the aggregate
@@ -3853,7 +3853,7 @@ IrNodePtr Lowerer::own_converted_aggregate_element(IrNodePtr val,
         if (at->kind == TypeKind::Reference && at->pointee) at = at->pointee;
         if (at->kind == TypeKind::Struct && at->class_def) {
             val = apply_user_conversion(std::move(val), target, src,
-                                        ConvInit::Copy);
+                                        ConvInit::Copy, nullptr, declared_element_type(decl));
         }
     }
     return own_aggregate_element(std::move(val), target, src);

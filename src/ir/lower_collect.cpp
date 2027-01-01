@@ -4917,7 +4917,7 @@ IrNodePtr Lowerer::build_global_ctor_construct(
         }
         cn->children.push_back(
             pass_arg(std::move(arg_irs[i]), pt,
-                     args[i] ? *args[i] : site));
+                     args[i] ? *args[i] : site, InitCategory::AsWritten, ctor, pidx));
     }
     append_ctor_default_args(*cn, *ctor, arg_irs.size());
     return cn;
@@ -5468,7 +5468,7 @@ void Lowerer::lower_global_initializers() {
             // [dcl.init.aggr]/16 (brace elision into an array element):
             // `build_array_value`.
             std::size_t clause_pos = 0;
-            auto out = build_array_value(init_ast, clause_pos, gv->type, init_ast);
+            auto out = build_array_value(init_ast, clause_pos, gv->type, init_ast, &vd);
             gv->init = std::move(out);
             continue;
         }
@@ -9589,7 +9589,7 @@ IrNodePtr Lowerer::default_member_initializer_value(Class* cls, std::size_t i, c
         // brace-init" Placeholder that trapped when the object
         // was built.
         std::size_t clause_pos = 0;
-        ir = build_array_value(ast, clause_pos, field_t, ast);
+        ir = build_array_value(ast, clause_pos, field_t, ast, destination_field_type(cls, i));
     }
     if (!ir) {
         // #1834 #1862 — `float m = 0.1;` / `double d = 3;` /
@@ -9623,7 +9623,7 @@ IrNodePtr Lowerer::default_member_initializer_value(Class* cls, std::size_t i, c
                 std::move(e), field_t, ast,
                 ast.kind == NodeKind::InitList ? ConvInit::Direct
                                                 : ConvInit::Copy,
-                &ast);
+                &ast, destination_field_type(cls, i));
             if (e && is_class_t(e->type)) {
                 e = hard_placeholder(ast,
                     "default member initialiser: no conversion "

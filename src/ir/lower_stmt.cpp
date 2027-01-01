@@ -5687,7 +5687,7 @@ bool Lowerer::clause_elides_into(const Node& clause, TypePtr elem) {
 std::size_t Lowerer::emit_array_elements(IrNode& block, const Node& list,
                                          std::size_t& pos, const IrNode& lhs,
                                          TypePtr arr_type, const Node& src,
-                                         std::size_t linear_base) {
+                                         std::size_t linear_base, const Node* decl) {
     if (!arr_type || arr_type->kind != TypeKind::Array) return 0;
     TypePtr elem = arr_type->array.elem;
     const std::size_t n = arr_type->array.size;
@@ -5709,12 +5709,12 @@ std::size_t Lowerer::emit_array_elements(IrNode& block, const Node& list,
             // for a class element, its default constructor).
             const std::size_t base = linear_base + j * array_flat_len(elem);
             const std::size_t inner = emit_array_elements(
-                block, list, pos, *sub, elem, src, base);
+                block, list, pos, *sub, elem, src, base, decl);
             if (inner < elem->array.size)
                 emit_array_default_ctors(block, *sub, elem, inner, src, base);
             continue;
         }
-        emit_array_assigns(block, *clause, std::move(sub), elem, src);
+        emit_array_assigns(block, *clause, std::move(sub), elem, src, decl);
         ++pos;
     }
     return j;
@@ -5736,7 +5736,7 @@ IrNodePtr Lowerer::lower_object_in_list(const Node& list, TypePtr elem) {
 }
 
 IrNodePtr Lowerer::build_array_value(const Node& list, std::size_t& pos,
-                                     TypePtr arr_type, const Node& src) {
+                                     TypePtr arr_type, const Node& src, const Node* decl) {
     // #2383 — a whole list (not the tail of an elided one): restore the
     // braces an elision into a class element removed.
     if (pos == 0 && &list == &src) normalize_brace_elision(list, arr_type);
@@ -5750,7 +5750,7 @@ IrNodePtr Lowerer::build_array_value(const Node& list, std::size_t& pos,
         const Node* clause = list.children[pos].get();
         if (!clause) { ++pos; continue; }
         if (clause_elides_into(*clause, elem)) {
-            out->children.push_back(build_array_value(list, pos, elem, src));
+            out->children.push_back(build_array_value(list, pos, elem, src, decl));
             continue;
         }
         ++pos;
@@ -5761,7 +5761,7 @@ IrNodePtr Lowerer::build_array_value(const Node& list, std::size_t& pos,
             }
             // A braced sub-list: its own clauses, from its first.
             std::size_t sub_pos = 0;
-            out->children.push_back(build_array_value(*clause, sub_pos, elem, *clause));
+            out->children.push_back(build_array_value(*clause, sub_pos, elem, *clause, decl));
             continue;
         }
         // #2719 — a braced sub-list for a CLASS element
@@ -5810,7 +5810,7 @@ IrNodePtr Lowerer::build_array_value(const Node& list, std::size_t& pos,
         }
         // #924 / #1046 — an element through the ownership funnel (see
         // `lower_global_initializers`).
-        auto ir = own_converted_aggregate_element(lower_expr(*clause), elem, *clause);
+        auto ir = own_converted_aggregate_element(lower_expr(*clause), elem, *clause, decl);
         if (ir) out->children.push_back(std::move(ir));
     }
     // [dcl.init.aggr]/5 — the elements no clause reached are value-
@@ -5854,7 +5854,7 @@ void Lowerer::emit_array_assigns(IrNode& block,
                           const Node& elem_ast,
                           IrNodePtr lhs_prefix,
                           TypePtr elem_type,
-                          const Node& src) {
+                          const Node& src, const Node* decl) {
     // #1205 — `char n[2][4] = {"ab", "cd"};`: the element of an array
     // OF ARRAYS is itself initialised from a string literal
     // ([dcl.init.string]), element-wise. Without this the `StringConst`
@@ -5874,7 +5874,7 @@ void Lowerer::emit_array_assigns(IrNode& block,
         // elision into a deeper array dimension.
         std::size_t sub_pos = 0;
         const std::size_t reached = emit_array_elements(
-            block, elem_ast, sub_pos, *lhs_prefix, elem_type, src);
+            block, elem_ast, sub_pos, *lhs_prefix, elem_type, src, 0, decl);
         // Trailing elided slots of an inner dimension value-initialise
         // ([dcl.init.aggr]/4) — for a class element that means its
         // default ctor, not just the zero-fill `default_value` already
@@ -5989,7 +5989,7 @@ void Lowerer::emit_array_assigns(IrNode& block,
     // pointer cases below are unchanged.
     if (!rhs)
         rhs = own_converted_aggregate_element(lower_expr(elem_ast),
-                                              elem_type, elem_ast);
+                                              elem_type, elem_ast, decl);
     if (!rhs) return;
     const IrNode* lhs_slot = lhs_prefix.get();
     auto assign = make_node(IrKind::Assign, src);
@@ -6550,7 +6550,7 @@ IrNodePtr Lowerer::build_aggregate_array_init(Variable* v_ptr, const Node& init_
     normalize_brace_elision(init_list, v_ptr->type);
     FullExprFrame tried(*this, FrameKind::Speculative);
     std::size_t clause_pos = 0;
-    IrNodePtr value = build_array_value(init_list, clause_pos, v_ptr->type, n);
+    IrNodePtr value = build_array_value(init_list, clause_pos, v_ptr->type, n, &n);
     const std::function<bool(const IrNode&)> lowered = [&](const IrNode& e) {
         return e.kind != IrKind::Placeholder
             && std::all_of(e.children.begin(), e.children.end(),
@@ -6609,7 +6609,7 @@ IrNodePtr Lowerer::build_array_list_init(Variable* v_ptr, const Node& init_list,
     // (`ctor_init_storage` below), so a braced element applies them.
     const NsdmiMode outer_storage = std::exchange(array_storage_, NsdmiMode::CtorOwned);
     const std::size_t reached = emit_array_elements(
-        *block, init_list, clause_pos, *make_var_ref(), v_ptr->type, n);
+        *block, init_list, clause_pos, *make_var_ref(), v_ptr->type, n, 0, &n);
     // The elements the list leaves to `{}`, when they are aggregates: built
     // member by member too, so inside the ladder below.
     TypePtr innermost = v_ptr->type;
@@ -7558,8 +7558,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                     init = apply_user_conversion(
                         std::move(init), v_ptr->type->pointee, n, vd_ctx,
                         n.children[2].get(),
-                        /*dst_decl=*/v_ptr->type->pointee->kind
-                                == TypeKind::Pointer ? &n : nullptr);
+                        /*dst_decl=*/&n);
                 }
             }
             // wave-d10 — and a reference to an unrelated CLASS.

@@ -605,7 +605,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             // use-after-free.
             call->children.push_back(
                 list_argument ? pass_list_object(std::move(arg_irs[i]), *base_ctor, asrc)
-                              : pass_arg(std::move(arg_irs[i]), pt, asrc));
+                              : pass_arg(std::move(arg_irs[i]), pt, asrc, InitCategory::AsWritten, base_ctor, pidx));
         }
         // #2300 T7d-2a — the base constructor's trailing default
         // arguments (`B(int u = 7)` reached by an omitted or empty
@@ -1426,7 +1426,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                     // D2 temp (undestroyed here — #1001).
                     call->children.push_back(
                         list_target ? pass_list_object(std::move(arg_irs[i]), *target, asrc)
-                                    : pass_arg(std::move(arg_irs[i]), pt, asrc));
+                                    : pass_arg(std::move(arg_irs[i]), pt, asrc, InitCategory::AsWritten, target, pidx));
                 }
                 // `D() : D(0.0) {}` with `D(double a, double b = 1.0)`: the
                 // delegation uses the default argument like any other call.
@@ -2221,13 +2221,13 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                     at->type = module_->types.int_t(::target::IntKind::Int);
                     elem->children.push_back(std::move(at));
                     emit_array_assigns(*block, *args_n.children[covered], std::move(elem),
-                                       field_type->array.elem, *c);
+                                       field_type->array.elem, *c, destination_field_type(cls, field_idx));
                 }
             } else if (!args_n.children.empty()) {
                 normalize_brace_elision(args_n, field_type);
                 std::size_t pos = 0;
                 covered = emit_array_elements(*block, args_n, pos, *build_field_lvalue(),
-                                              field_type, *c);
+                                              field_type, *c, 0, destination_field_type(cls, field_idx));
             }
             const bool tail_built = covered >= arr_len
                 || emit_array_default_ctors(*block, *build_field_lvalue(), field_type, covered, *c);
@@ -2499,7 +2499,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                     call->children.push_back(
                         pass_arg(std::move(arg_irs[i]), pt,
                                  i < arg_asts.size() && arg_asts[i]
-                                     ? *arg_asts[i] : *c));
+                                     ? *arg_asts[i] : *c, InitCategory::AsWritten, fctor, pidx));
                 }
                 // Trailing default arguments. `pick_constructor`
                 // accepts a ctor with more params than supplied args
@@ -2754,7 +2754,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             // Before, the class object was stored into the scalar slot.
             rhs = to_rvalue(apply_user_conversion(lower_expr(init_expr),
                                                   field_type, init_expr,
-                                                  ConvInit::Direct));
+                                                  ConvInit::Direct, nullptr, destination_field_type(cls, field_idx)));
             if (rhs) report_invalid_base_conversion(init_expr, rhs->type, field_type);
         }
         if (!rhs) continue;
@@ -2862,7 +2862,7 @@ GlobalVar* Lowerer::const_local_array(const Declaration& d,
     in_progress.erase(&d);
     const Node& list = own_synth_node(std::move(copied));   // the IR of the object names its nodes
     std::size_t pos = 0;
-    IrNodePtr value = build_array_value(list, pos, type, list);
+    IrNodePtr value = build_array_value(list, pos, type, list, vd);
     const std::function<bool(const IrNode&)> lowered = [&](const IrNode& e) {
         return e.kind != IrKind::Placeholder
             && std::all_of(e.children.begin(), e.children.end(),

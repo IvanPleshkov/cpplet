@@ -5648,10 +5648,10 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                             || !function_specialization_matches(
                                 cand_td, inner_decl, spec_args, completed,
                                 st, cand->introduced_scope, parent)) continue;
-                        // Conversion functions have no parameters to compare, but a type ([temp.deduct.partial]/3.2).
+                        // Conversion functions have no parameters to compare, but a type ([temp.deduct.partial]/3.3).
                         const auto more_specialized = [&](const Node& x, const Node& y) {
                             return conv_target_of_operator_name(*spec_name)
-                                ? conversion_template_more_specialized(x, y, st.target_info())
+                                ? conversion_template_more_specialized(x, y, st.target_info(), /*whole_function_type=*/true)
                                 : is_more_specialized(x, y, st.target_info());
                         };
                         if (!primary || more_specialized(cand_td, *primary->template_decl_node)) {
