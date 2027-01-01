@@ -1777,10 +1777,26 @@ NodePtr deduce_class_template_id(SymbolTable& st, const Scope* scope,
     }
 
     // 1) Try explicit deduction guides.
+    // Of two that give different classes each instance takes the better one: `view v(a);` with `const A<T>& a`, and the
+    // guides of an `A<T>&` and of a `const A<T>&`.
+    const auto left_to_the_instance = [&](const Node* taken, const Node& deduced) {
+        if (!scope_inside_template(scope) || std::none_of(args_holder.children.begin(), args_holder.children.end(), [&](const NodePtr& a) {
+                const NodePtr type = a ? ctad_argument_type(*a, st, scope) : nullptr;
+                return type && tree_has_dependent_name_ref(*type); })) return false;
+        bool after = false;
+        for (const Node* const guide : d->deduction_guides) {
+            after |= guide == taken;
+            if (!guide || !after || guide == taken || (converting_only && declared_explicit(*guide))) continue;
+            const NodePtr other = try_apply_guide(st, scope, *guide, args_holder, waits);
+            if (waits || (other && !same_canonical_type(*other, deduced, st.target_info()))) return true;
+        }
+        return false;
+    };
     for (const Node* guide : d->deduction_guides) {
         if (!guide || (converting_only && declared_explicit(*guide))) continue;
         NodePtr deduced = try_apply_guide(st, scope, *guide, args_holder, waits);
         if (deduced) {
+            if (left_to_the_instance(guide, *deduced)) return nullptr;
             rebind_head(deduced);
             return deduced;
         }

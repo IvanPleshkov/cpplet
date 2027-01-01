@@ -3566,6 +3566,10 @@ DeducedClass deduce_class(SymbolTable& st, const Declaration& primary, const Nod
     const DeductionCandidates all(primary, given.values.size(), braced, st);
     const long waited = class_requests_waited_for();
     const GuideChoice choice = choose_guide(all, std::move(given), types, init == ClassInit::Copy && !braced, st, scope);
+    // `C c(a)` with `const A<int>& a`: that `A<int>` is no `C` is known when it is made.
+    if (!choice.best && choice.left.size() > 1)
+        for (const NodePtr& type : types)
+            if (request_associated_classes(*type, st, scope)) note_class_request_waited_for();
     out.waits = !choice.best && waited != class_requests_waited_for();
     if (!choice.known) return out;
     if (choice.tie || choice.left.empty()) {

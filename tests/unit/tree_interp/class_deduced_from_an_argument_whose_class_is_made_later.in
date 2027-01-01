@@ -1,0 +1,79 @@
+// The guides of `view` compete, also where the class of the argument is not made yet: `const Array<int, 3>& a` is no lvalue
+// of the type `Array<T, N>`, and no `view<T, N>`. In a template each instance chooses, where more than one guide fits.
+template <class T, int N> struct Array { T v[N]; };
+template <class A, class B> inline constexpr bool same = false;
+template <class A> inline constexpr bool same<A, A> = true;
+template <class T, int N> struct view {
+    T* p;
+    view(Array<T, N>& x) : p(x.v) {}
+    template <class U> requires same<const U, T> view(const Array<U, N>& x) : p(x.v) {}
+};
+template <class T, int N> view(Array<T, N>&) -> view<T, N>;
+template <class T, int N> view(const Array<T, N>&) -> view<const T, N>;
+
+// The one that takes everything comes first.
+template <class T, int I> struct kind {
+    template <class A> kind(A&&) {}
+    static constexpr int id = I;
+};
+template <class T> kind(T&&) -> kind<char, 1>;
+template <class T, int N> kind(Array<T, N>&) -> kind<T, 2>;
+template <class T, int N> kind(const Array<T, N>&) -> kind<T, 3>;
+
+int of_a_reference(const Array<int, 3>& a) {
+    view s(a);
+    return same<decltype(s), view<const int, 3>> * 10 + s.p[1];
+}
+int in_braces(const Array<int, 4>& a) {
+    view s{a};
+    return same<decltype(s), view<const int, 4>> * 10 + s.p[1];
+}
+int of_a_cast(const Array<int, 5>& a) { return same<decltype(view((a))), view<const int, 5>> * 10 + view(a).p[2]; }
+struct Holder {
+    Array<int, 6> a;
+    int constant() const {
+        view s(a);
+        return same<decltype(s), view<const int, 6>> * 10 + s.p[1];
+    }
+    int plain() {
+        view s(a);
+        return same<decltype(s), view<int, 6>> * 10 + s.p[1];
+    }
+};
+template <class T, int N> int of_the_class(const Array<T, N>& a) {
+    view s(a);
+    return same<decltype(s), view<const T, N>> * 10 + int(s.p[1]);
+}
+template <class A> int of_any(A& a) {
+    view s(a);
+    return same<decltype(s), view<int, 2>> * 10 + same<decltype(s), view<const int, 2>> * 20 + s.p[1];
+}
+template <class T, int N> int kind_of(const Array<T, N>& a) { return decltype(kind(a))::id; }
+template <class T, int N> int kind_of_plain(Array<T, N>& a) {
+    kind k(a);
+    return k.id;
+}
+template <class T, int N> int kind_of_value(Array<T, N>&) { return decltype(kind(Array<T, N>()))::id; }
+
+int main() {
+    Array<int, 3> three{{5, 6, 7}};
+    if (of_a_reference(three) != 16) return 50;
+    Array<int, 4> four{{1, 2, 3, 4}};
+    if (in_braces(four) != 12) return 51;
+    Array<int, 5> five{{1, 2, 3, 4, 5}};
+    if (of_a_cast(five) != 13) return 52;
+    Holder h{{{1, 4, 3}}};
+    if (h.constant() != 14) return 53;
+    if (h.plain() != 14) return 54;
+    Array<char, 3> chars{{1, 2, 3}};
+    if (of_the_class(three) != 16) return 55;
+    if (of_the_class(chars) != 12) return 56;
+    Array<int, 2> two{{1, 3}};
+    const Array<int, 2> fixed{{1, 5}};
+    if (of_any(two) != 13) return 57;
+    if (of_any(fixed) != 25) return 58;
+    if (kind_of(three) != 3) return 59;
+    if (kind_of_plain(three) != 2) return 60;
+    if (kind_of_value(three) != 1) return 61;
+    return 42;
+}
