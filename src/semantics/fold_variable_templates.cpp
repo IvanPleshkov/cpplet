@@ -10922,6 +10922,16 @@ void rewrite_object_var_templates(Node& n, const TargetMaps& maps, Reading outer
                        std::string(template_id_name(*c))) != 0)) {
             if (NodePtr value = try_inline_var_template(*c, maps, std::string())) {
                 c = std::move(value);
+                // `vt<T*> = vt<T>`, `fact<N> = N * fact<N - 1>`: the value names specializations of its own.
+                if (mentions_instance_var_template(*c)) {
+                    Node slot;
+                    slot.kind = NodeKind::ParenExpr;
+                    slot.start_loc = c->start_loc;
+                    slot.end_loc = c->end_loc;
+                    slot.children.push_back(std::move(c));
+                    rewrite(slot, maps, 1, std::string(), reading);
+                    c = std::move(slot.children[0]);
+                }
                 continue;
             }
         }

@@ -1,0 +1,59 @@
+// The value of a specialization of a variable template names a specialization of its own: `vt<T*> = vt<T>`. In the body
+// of a template the chain was followed for one step, and `vt<int>` was left: "unsupported template-id expr".
+template <class T> constexpr bool vt = false;
+template <> constexpr bool vt<int> = true;
+template <class T> constexpr bool vt<T*> = vt<T>;
+
+template <int N> constexpr long fact = N * fact<N - 1>;
+template <> constexpr long fact<0> = 1;
+
+template <int N> constexpr long fib = fib<N - 1> + fib<N - 2>;
+template <> constexpr long fib<0> = 0;
+template <> constexpr long fib<1> = 1;
+
+template <class T> constexpr int dims = 0;
+template <class T, int N> constexpr int dims<T[N]> = dims<T> + 1;
+
+template <int A, int B> constexpr int gcd_v = gcd_v<B, A % B>;
+template <int A> constexpr int gcd_v<A, 0> = A;
+
+template <int N> constexpr int up = up<N + 1>;
+template <> constexpr int up<1000> = 7;
+
+template <class T> int pointers(T) {
+    if constexpr (vt<T***>) return 2;
+    else return 3;
+}
+template <class T> int one_pointer(T) { bool b = vt<T*>; return b ? 2 : 3; }
+template <class T> long of_size() { return fact<sizeof(T)>; }
+template <int N> long small() { if constexpr (fact<N> > 100) return 1; else return fact<N>; }
+template <int N> long fibonacci() { return fib<N>; }
+template <class T> int dims_of() { return dims<T[2][3]> * 10 + dims<T>; }
+template <int A, int B> struct Ratio {
+    static constexpr int g = gcd_v<A, B>;
+    int get() const { return gcd_v<A, B>; }
+};
+template <int N> int far() { return up<N>; }
+template <class T> int in_a_lambda(T t) {
+    int r = 0;
+    auto g = [&](auto y) { using B = decltype(y); if constexpr (vt<B*>) r = 2; else r = 3; };
+    g(t);
+    return r;
+}
+
+int main() {
+    if (pointers(1) != 2 || pointers(1L) != 3) return 50;
+    if (one_pointer(1) != 2 || one_pointer(2.5) != 3) return 51;
+    if (of_size<int>() != 24 || of_size<char>() != 1) return 52;
+    if (small<4>() != 24 || small<7>() != 1) return 53;
+    if (fibonacci<8>() != 21 || fibonacci<30>() != 832040) return 54;
+    if (dims_of<int>() != 20 || dims_of<int[4]>() != 31) return 55;
+    if (Ratio<48, 36>::g != 12 || Ratio<12, 18>{}.get() != 6) return 56;
+    if (far<990>() != 7 || far<800>() != 7) return 57;
+    if (in_a_lambda(1) != 2 || in_a_lambda(2.5) != 3) return 58;
+    auto h = [](auto y) { using B = decltype(y); return vt<B***> ? 2 : 3; };
+    if (h(1) != 2 || h(1L) != 3) return 59;
+    auto k = []<class U>(U) { return vt<U**> ? 2 : 3; };
+    if (k(1) != 2 || k(1L) != 3) return 60;
+    return 42;
+}
