@@ -1,0 +1,32 @@
+// GNU C++ takes `__attribute__((…))` between the words of a declaration too, not only in front of it and behind its declarator (#3539).
+static int __attribute__((noinline)) f1() { return 1; } int static __attribute__((noinline)) f2() { return 2; } int __attribute__((noinline)) static f3() { return 3; }
+const char* __attribute__((noinline)) f4() { return "*"; } char __attribute__((unused)) const* f5() { return "+"; } static inline int __attribute__((__always_inline__)) __attribute__((__unused__, cold)) f6() { return 6; }
+struct T { int v; }; template<class X> struct B { X v; }; namespace n { struct N { int v; }; }
+T __attribute__((noinline)) f7() { return {7}; } B<int> __attribute__((noinline)) f8() { return {8}; } n::N __attribute__((visibility("default"))) f9() { return {9}; }
+template<class X> static X __attribute__((noinline)) f10(X a) { return a; } auto __attribute__((const)) f11() -> int { return 11; } unsigned __attribute__((unused)) char f12() { return 255; }
+int f13(int __attribute__((unused)) a, const char* __attribute__((unused)) b, T __attribute__((unused)) c, int d __attribute__((unused)), int __attribute__((unused)), int e) { return e; }
+void __attribute__((noreturn)) never(); extern int __attribute__((weak)) outside; typedef int (__attribute__((cdecl)) *Call)(int); int f14(int a) { return a; }
+struct S { int __attribute__((noinline)) a() { return 1; } virtual int __attribute__((noinline)) b() const { return 2; } static int __attribute__((noinline)) c() { return 3; } int __attribute__((unused)) d = 4; };
+typedef int __attribute__((aligned(16))) A1; typedef __attribute__((aligned(16))) int A2; __attribute__((aligned(16))) typedef int A3; typedef int A4 __attribute__((aligned(16))); int __attribute__((aligned(16))) typedef A5; [[gnu::aligned(16)]] typedef int A6;
+typedef int* __attribute__((aligned(16))) P1; typedef int __attribute__((aligned(16))) *P2;
+struct L1 { char c; int __attribute__((aligned(16))) v; }; struct L2 { char c; int* __attribute__((aligned(16))) v; }; struct L3 { char c; const int __attribute__((aligned(16))) v = 1; };
+struct L4 { char c; int __attribute__((packed)) v; }; struct L5 { char c; int __attribute__((packed, aligned(2))) v; }; struct L6 { char c; static int __attribute__((aligned(16))) v; }; struct L7 { char c; n::N v __attribute__((aligned(16))); };
+struct M1 { char c; int __attribute__((aligned(16))) a, b; }; struct M2 { char c; int __attribute__((packed)) a, b; }; struct M3 { char c; int* __attribute__((aligned(16))) a, *b; }; struct M4 { char c; int a __attribute__((aligned(16))), b; };
+static int __attribute__((aligned(64))) v1 = 1; int* __attribute__((aligned(64))) v2; int __attribute__((aligned(64))) v3[3] = {3}, v4 = 4; int L6::v __attribute__((aligned(64))) = 5;
+template<class X> bool on(X& x, unsigned long n) { return reinterpret_cast<unsigned long>(&x) % n == 0; }
+int main() {
+    if (f1() + f2() + f3() + f6() != 12 || *f4() != '*' || *f5() != '+') return 50;
+    if (f7().v + f8().v + f9().v + f10(10) + f11() != 45 || f12() != 255) return 51;
+    if (f13(1, "", {2}, 3, 4, 5) != 5) return 52;
+    Call call = f14; if (call(14) != 14) return 53;
+    S s; if (s.a() + s.b() + S::c() + s.d != 10) return 54;
+    if (alignof(A1) != 16 || alignof(A2) != 16 || alignof(A3) != 16 || alignof(A4) != 16 || alignof(A5) != 16 || alignof(A6) != 16) return 55;
+    if (alignof(P1) != 16 || alignof(P2) != 16) return 56;
+    if (sizeof(L1) != 32 || sizeof(L2) != 32 || sizeof(L3) != 32 || sizeof(L4) != 5 || sizeof(L5) != 6 || sizeof(L6) != 1 || sizeof(L7) != 32) return 57;
+    if (sizeof(M1) != 48 || sizeof(M2) != 9 || sizeof(M3) != 32 || sizeof(M4) != 32) return 58;
+    if (!on(v1, 64) || !on(v2, 64) || !on(v3, 64) || !on(v4, 64) || !on(L6::v, 64) || v1 + v3[0] + v4 + L6::v != 13) return 59;
+    int __attribute__((unused)) a = 1; const int __attribute__((unused)) b = 2, c = 3; static const int d __attribute__((aligned(64))) = 4; int __attribute__((aligned(64))) e = 5, g = 6;
+    if (a + b + c + d + e + g != 21 || !on(d, 64) || !on(e, 64) || !on(g, 64)) return 60;
+    int sum = 0; for (int __attribute__((unused)) i = 0; i < 3; ++i) sum += i; for (int i __attribute__((unused)) = 0; i < 3; ++i) sum += i;
+    return sum == 6 ? 42 : 61;
+}

@@ -39,7 +39,7 @@
     (NameRef __anon_class_0)
     (NameRef W))
   (DeclModifierList
-    (AttributeList
+    (AttributeList pack
       (NameRef aligned)
       (ParenExpr
         (IntegerLit 32)))

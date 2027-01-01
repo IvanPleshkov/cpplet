@@ -28,6 +28,7 @@ place; no phase rewinds.
 
 | # | Phase | Code | What it does |
 |---|-------|------|--------------|
+| 0 | flat passes | parser.cpp (`parse_tokens_spike`), gnu_words.cpp, angle_roles.cpp, specifier_order.cpp | On the tokens themselves: GNU words that say nothing leave the program, every `<` gets its role, and the decl-specifiers of each declaration come into one order. The rules rely on it. |
 | 1 | `PreFoldPhase` | parser.cpp (`prefold_groups` / `close_frame`) | One O(N) sweep turns raw `(` `[` `{` punctuation into `ParenGroup` / `BracketGroup` / `Block` / `ClassBody` nesting, and pre-tags ambiguous `(` groups with the decl-context "silhouettes" (class head, `Type Name (`, ctor head). |
 | 2 | `SkeletonPhase` | skeleton.cpp + skeleton_compose.cpp + skeleton_decls.cpp | Bottom-up walk: canonicalise leaves (`TokenId`→`NameRef`, type keyword→`BuiltinType`, literals), compose types in a fixed priority order, then fold unambiguous declarations at decl scope (`Root` / `NamespaceBody` / `ClassBody` only — **not** inside a `Block`). |
 | 3 | `RuleFixpointPhase` | driver.cpp (`TreeRewriter`) over spike_rules.cpp | The general rule engine: post-order walk, level-local priority-first fixpoint per container, repeated until a whole pass changes nothing. Carries everything the skeleton can't decide locally — expressions, statements, the genuinely ambiguous shapes. |

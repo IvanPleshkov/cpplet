@@ -141,6 +141,11 @@ inline void read_layout_attributes(const Node& list, LayoutAttributes& out) {
     for (std::size_t i = first; i < entries.size(); ++i) {
         const Node* const entry = entries[i].get();
         if (!entry) continue;
+        // `int a alignas(16), b;`: specifier_order.cpp writes it as an attribute of `a`.
+        if (entry->kind == NodeKind::TokenKw && entry->keyword_id == KeywordId::Alignas) {
+            if (const Node* const operand = behind(i); operand) out.aligned.push_back(deep_copy(*operand));
+            continue;
+        }
         const bool is_word = is_attribute_name_token(entry);
         if (!attribute_entry_is_unmodelled_layout(*entry) && !(is_word && is_unmodelled_layout_attribute_name(entry->text))) continue;
         if (is_word && i + 1 < entries.size() && is_scope(entries[i + 1].get())) continue;   // the namespace of the next word

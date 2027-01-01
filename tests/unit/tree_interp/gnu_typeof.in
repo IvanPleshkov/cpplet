@@ -1,0 +1,18 @@
+// `__typeof__(e)` is the type of the expression without a reference, `__typeof__(int*)` the type itself (#3539).
+struct S { int a; int m; }; namespace n { struct N { int v; }; int k = 1; } template<class T> struct B { T v; }; enum E { e0, e1 };
+int twice(int x) { return 2 * x; } extern __typeof__(int) later; int later = 3;
+template<class T> T copy(T a) { __typeof__(a) b = a; __typeof__(T) c = b; return c; } template<class T> unsigned long wide(T t) { __typeof__(t + 1L) v = t; return sizeof(v); } template<class T> struct W { typedef __typeof__(T() + 1L) type; };
+int main() {
+    __typeof__(1) a = 1; __typeof(2L) b = 2; if (!__is_same(decltype(a), int) || !__is_same(decltype(b), long) || a + b != 3) return 50;
+    int x = 4; int& r = x; __typeof__(r) c = 5; __typeof__((x)) d = 6; const int y = 7; __typeof__(y) e = 8;
+    if (!__is_same(decltype(c), int) || !__is_same(decltype(d), int) || !__is_same(decltype(e), const int) || x != 4 || c + d + e != 19) return 51;
+    int v[3] = {1, 2, 3}; __typeof__(v) w = {4, 5, 6}; __typeof__(v[0]) f = v[2]; f = 9; __typeof__(&v[0]) p = w; if (sizeof(w) != sizeof(v) || v[2] != 3 || p[2] != 6 || !__is_same(decltype(f), int)) return 52;
+    __typeof__("ab") s = "ab"; if (sizeof(s) != 3) return 53;
+    __typeof__(int*) i = &x; __typeof__(const unsigned char) j = 200; __typeof__(int(*)(int)) g = twice; __typeof__(int(3)) h = 3; __typeof__(twice)* t = twice; if (*i != 4 || j != 200 || g(4) + t(h) != 14) return 54;
+    __typeof__(S) k = {1, 2}; __typeof__(struct S) l = {3, 4}; __typeof__(S*) m = &k; __typeof__(n::N) o = {5}; __typeof__(n::k) q = 6; __typeof__(B<int>) u = {7}; __typeof__(E) z = e1; __typeof__(S{1, 2}) ss = {8, 9};
+    if (k.m + l.m + m->a + o.v + q + u.v + z + ss.m != 35) return 55;
+    if (copy(5) != 5 || wide('a') != sizeof(long) || !__is_same(W<int>::type, long) || later != 3) return 56;
+    const __typeof__(((S*)0)->m)* inside = &k.m; if ((S*)((char*)inside - __builtin_offsetof(S, m)) != &k) return 57;
+    for (__typeof__(x) n = 0; n < 2; ++n) x += (__typeof__(x))1; static __typeof__(1 + 1) once = 36; const __typeof__(x)& alias = x; B<__typeof__(x)> held{x};
+    return alias == 6 && held.v == 6 && sizeof(__typeof__(1L)) == sizeof(long) ? once + 6 : 58;
+}

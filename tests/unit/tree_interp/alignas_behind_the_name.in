@@ -1,0 +1,15 @@
+// [dcl.decl.general]/5: an attribute-specifier-seq, so an `alignas` too, may stand behind the name that is declared (#3539).
+struct A { char c; int v alignas(16); }; struct B { char c; int v alignas(16) = 1; }; struct C { char c; int* v alignas(16) {}; }; struct D { char c; int v alignas(double) alignas(16); };
+struct E { char c; alignas(8) int v alignas(16); }; struct F { char c; int p alignas(16), q; }; struct G { char c; int p alignas(16), q alignas(8) = 1, *r alignas(16) = nullptr; }; struct H { char c; static int v alignas(64); };
+template<class T> struct I { char c; T v alignas(4 * alignof(T)); }; template<class T> struct J { char c; char v alignas(T) = 0, w; }; namespace n { struct N { int v; }; } struct K { char c; n::N v alignas(16); };
+int a alignas(64) = 1; static const int b alignas(64) = 2; int H::v alignas(64) = 3; template<class T> T t alignas(64) = T(4); int d alignas(64) = 5, e = 6, f alignas(64) = 7;
+template<class X> bool on(X& x) { return reinterpret_cast<unsigned long>(&x) % 64 == 0; }
+int main() {
+    if (sizeof(A) != 32 || sizeof(B) != 32 || B{}.v != 1 || sizeof(C) != 32 || sizeof(D) != 32) return 50;
+    if (sizeof(E) != 32 || sizeof(F) != 32 || sizeof(G) != 48 || sizeof(H) != 1) return 51;
+    if (sizeof(I<int>) != 32 || sizeof(I<char>) != 8 || sizeof(J<int>) != 8 || sizeof(J<double>) != 2 * alignof(J<double>) || sizeof(K) != 32) return 52;
+    if (!on(a) || !on(b) || !on(H::v) || !on(d) || !on(f) || a + b + H::v + t<int> + d + e + f != 28) return 53;
+    int g alignas(64) = 8; int h alignas(64) {9}; int i alignas(64) (10); int j alignas(64); j = 11; char k alignas(64) [4] = {12}; static int l alignas(64) = 13; int m alignas(64) = 14, o = 15, *p alignas(64) = &o;
+    if (!on(g) || !on(h) || !on(i) || !on(j) || !on(k) || !on(l) || !on(m) || !on(p)) return 54;
+    return g + h + i + j + k[0] + l + m + *p == 92 ? 42 : 55;
+}

@@ -2,6 +2,7 @@
 
 #include "lexer/token.h"
 #include "parser/ast.h"
+#include "parser/layout_attributes.h"
 #include "parser/rule.h"
 #include "parser/rules/intrinsic_names.h"
 
@@ -1917,6 +1918,17 @@ inline std::vector<NodePtr> clone_leading_decl_modifiers(const Node& p,
                 continue;
             }
         }
+        // `[[gnu::aligned(16)]] int a, b;`: of every declarator too ([dcl.pre]/3). One that stood behind the first declarator
+        // is of that one alone.
+        if (prev && ((prev->kind == NodeKind::AttributeList && !prev->is_pack) || is_raw_attribute_group(prev))) {
+            mods.push_back(deep_copy(*prev));
+            ++lookback;
+            continue;
+        }
+        if (prev && prev->kind == NodeKind::AttributeList) {
+            ++lookback;
+            continue;
+        }
         if (!prev || prev->kind != NodeKind::TokenKw) break;
         bool is_mod = false;
         switch (prev->keyword_id) {
@@ -3305,6 +3317,10 @@ inline bool is_declarator_specifier_kw(const Node* n) {
             return false;
     }
 }
+inline bool is_gnu_attribute_word(const Node* n) {
+    return n && (n->kind == NodeKind::TokenId || n->kind == NodeKind::NameRef)
+        && (n->text == "__attribute__" || n->text == "__attribute");
+}
 inline std::vector<NodePtr> take_leading_declarator_specifiers(Node& p,
                                                                std::size_t i) {
     std::vector<std::size_t> idx;
@@ -3314,8 +3330,19 @@ inline std::vector<NodePtr> take_leading_declarator_specifiers(Node& p,
         --j;
         const Node* n = p.children[j].get();
         if (!n) continue;  // tombstone
-        if (is_declarator_specifier_kw(n) || is_kw(n, KeywordId::Typedef)) {
+        if (is_declarator_specifier_kw(n) || is_kw(n, KeywordId::Typedef)
+            || n->kind == NodeKind::AttributeList || is_raw_attribute_group(n)) {
             idx.push_back(j);
+            continue;
+        }
+        // `alignas(16) struct { … } a, b;`, `__attribute__((aligned(16))) struct { … } a;`
+        std::size_t word = j;
+        while (word > 0 && !p.children[--word]) {}
+        if ((n->kind == NodeKind::ParenExpr || n->kind == NodeKind::ParenGroup) && word != j
+            && (is_kw(p.children[word].get(), KeywordId::Alignas) || is_gnu_attribute_word(p.children[word].get()))) {
+            idx.push_back(j);
+            idx.push_back(word);
+            j = word;
             continue;
         }
         boundary = j;

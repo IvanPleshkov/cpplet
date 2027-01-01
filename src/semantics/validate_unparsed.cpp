@@ -26,8 +26,8 @@ bool is_remainder(const Node& n) {
     }
 }
 
-// Words in front of a whole declaration: `inline` before a destructor, `const static int n = 1;`, `typename` before
-// `Tr<T>::R operator*()`, `extern "C"` before a type, `template <…>` before an enumeration, `__thread`.  Only they are lost.
+// Words in front of a whole declaration: `inline` before a destructor, `typename` before `Tr<T>::R operator*()`,
+// `extern "C"` before a type, `template <…>` before an enumeration, a word `__…` of a compiler.  Only they are lost.
 bool stands_before_a_declaration(const Node& n) {
     switch (n.kind) {
     case NodeKind::TokenKw:

@@ -28,17 +28,11 @@
       (VarDecl
         (BuiltinType int)
         (NameRef i))))
-  (DeclModifierList
-    (AttributeList
-      (NameRef unused))
-    (FuncDecl
-      (BuiltinType int)
-      (NameRef f)
-      (ParamList)))
-  (DeclModifierList
-    (AttributeList
-      (NameRef unused))
-    (FuncDecl
-      (BuiltinType int)
-      (NameRef g)
-      (ParamList))))
+  (FuncDecl
+    (BuiltinType int)
+    (NameRef f)
+    (ParamList))
+  (FuncDecl
+    (BuiltinType int)
+    (NameRef g)
+    (ParamList)))

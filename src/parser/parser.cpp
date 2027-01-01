@@ -1,6 +1,7 @@
 #include "parser/parser.h"
 
 #include "parser/angle_roles.h"
+#include "parser/gnu_words.h"
 #include "parser/specifier_order.h"
 
 #include "parser/angle_disambig.h"
@@ -2894,6 +2895,7 @@ NodePtr parse_tokens_spike(const std::vector<Token>& tokens,
             }
         }
     }
+    drop_words_without_meaning(leaves, opts.diagnostics);
     angle::mark_angle_roles(leaves);
     order_decl_specifiers(leaves);
     for (auto& leaf : leaves) root->children.push_back(std::move(leaf));

@@ -481,7 +481,17 @@ const std::unordered_map<std::string_view, KeywordId>& keyword_table() {
         {"asm",           KeywordId::Asm},
         {"__asm__",       KeywordId::Asm},
         {"__asm",         KeywordId::Asm},
+        // GNU's other spellings of keywords.
         {"__volatile__",  KeywordId::Volatile},
+        {"__volatile",    KeywordId::Volatile},
+        {"__const__",     KeywordId::Const},
+        {"__const",       KeywordId::Const},
+        {"__inline__",    KeywordId::Inline},
+        {"__inline",      KeywordId::Inline},
+        {"__signed__",    KeywordId::Signed},
+        {"__signed",      KeywordId::Signed},
+        {"__thread",      KeywordId::ThreadLocal},
+        {"__decltype",    KeywordId::Decltype},
 
         // C++20 modules / concepts / coroutines
         {"concept",   KeywordId::Concept},

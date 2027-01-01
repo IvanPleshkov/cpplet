@@ -12,6 +12,7 @@ bool is_decl_kind_for_alignas(NodeKind k) {
         case NodeKind::FuncDef:
         case NodeKind::VarDecl:
         case NodeKind::FieldDecl:
+        case NodeKind::BitFieldDecl:   // (g++ takes it; the layout does not know it and refuses the class)
         case NodeKind::ClassDecl:
         case NodeKind::DeclModifierList:
             return true;
@@ -121,6 +122,7 @@ public:
             p.kind == NodeKind::ClassBody
             && (dec->kind == NodeKind::VarDecl
                 || dec->kind == NodeKind::FieldDecl
+                || dec->kind == NodeKind::BitFieldDecl
                 || dec->kind == NodeKind::DeclModifierList);
         if (member_var) {
             auto rep = fresh(NodeKind::DeclModifierList, *k, *dec);

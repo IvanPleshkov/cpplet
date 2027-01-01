@@ -1,0 +1,6 @@
+<unknown>:2:33: error: the attribute 'mode' is not supported
+<unknown>:2:79: error: the attribute '__vector_size__' is not supported
+<unknown>:3:31: error: the attribute 'constructor' is not supported
+<unknown>:3:84: error: the attribute 'destructor' is not supported
+<unknown>:5:37: error: the attribute 'cleanup' is not supported
+<unknown>:5:79: error: the attribute 'cleanup' is not supported

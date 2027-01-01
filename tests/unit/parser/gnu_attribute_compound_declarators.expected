@@ -18,53 +18,41 @@
         (BuiltinType int)
         (NameRef v)
         (IntegerLit 42))
-      (DeclModifierList
-        (AttributeList
-          (NameRef unused))
-        (VarDecl
-          (PointerType
-            (BuiltinType int))
-          (NameRef p)
-          (UnaryOp &
-            (NameRef v))))
-      (DeclModifierList
-        (AttributeList
-          (NameRef unused))
-        (VarDecl
-          (PointerType
-            (FunctionType
-              (BuiltinType int)
-              (ParamList
-                (ParamDecl
-                  (BuiltinType int)))))
-          (NameRef fp)
-          (NameRef f)))
-      (DeclModifierList
-        (AttributeList
-          (NameRef unused))
-        (VarDecl
+      (VarDecl
+        (PointerType
+          (BuiltinType int))
+        (NameRef p)
+        (UnaryOp &
+          (NameRef v)))
+      (VarDecl
+        (PointerType
+          (FunctionType
+            (BuiltinType int)
+            (ParamList
+              (ParamDecl
+                (BuiltinType int)))))
+        (NameRef fp)
+        (NameRef f))
+      (VarDecl
+        (ArrayType
           (ArrayType
-            (ArrayType
-              (BuiltinType int)
-              (IntegerLit 2))
+            (BuiltinType int)
             (IntegerLit 2))
-          (NameRef a)
+          (IntegerLit 2))
+        (NameRef a)
+        (InitList
           (InitList
-            (InitList
-              (IntegerLit 1)
-              (IntegerLit 2))
-            (InitList
-              (IntegerLit 3)
-              (IntegerLit 42)))))
-      (DeclModifierList
-        (AttributeList
-          (NameRef unused))
-        (VarDecl
-          (QualifiedType const
-            (PointerType
-              (BuiltinType int)))
-          (NameRef cp)
-          (NameRef p)))
+            (IntegerLit 1)
+            (IntegerLit 2))
+          (InitList
+            (IntegerLit 3)
+            (IntegerLit 42))))
+      (VarDecl
+        (QualifiedType const
+          (PointerType
+            (BuiltinType int)))
+        (NameRef cp)
+        (NameRef p))
       (IfStmt
         (BinaryOp ||
           (BinaryOp ||

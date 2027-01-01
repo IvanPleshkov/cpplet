@@ -1,0 +1,18 @@
+// The words of GNU C that a program in standard C++ may use as well: `__restrict`, `__const`, `__inline__`, … (#3539).
+int f1(int* __restrict p) { return *p; } int f2(int* __restrict__ p, const char* __restrict, int* const __restrict q) { return *p + *q; } int f3(int& __restrict p) { return p; }
+typedef int* P; int f4(P __restrict p) { return *p; } void* copy(void* __restrict to, const void* __restrict from, unsigned long n) { for (unsigned long i = 0; i < n; ++i) ((char*)to)[i] = ((const char*)from)[i]; return to; }
+int kind(int*) { return 1; } int kind(const int*) { return 2; }
+struct S { int* __restrict p; int get() const __restrict { return *p; } void set(int v) __restrict__ { *p = v; } };
+static __inline int f5() { return 5; } static __inline__ int f6() { return 6; } static __inline__ __attribute__((__always_inline__)) int f7() { return 7; }
+static __thread int counter = 8; __const int limit = 9; __extension__ typedef __signed__ char Byte;
+int main() {
+    int a = 1, b = 2; S s{&a};
+    if (f1(&a) != 1 || f2(&a, "", &b) != 3 || f3(b) != 2 || f4(&b) != 2) return 50;
+    if (*(int*)copy(&a, &b, sizeof a) != 2) return 51;
+    int* __restrict p = &a; int* __restrict* __restrict q = &p; int* r = (int* __restrict)&b; if (**q + *r != 4 || kind(p) != 1) return 52;
+    s.set(7); if (s.get() != 7 || a != 7) return 53;
+    if (f5() + f6() + f7() != 18 || counter + limit != 17) return 54;
+    __const int c = 1; __const__ int d = 2; __volatile int e = 3; __volatile__ int f = 4; __signed char g = -5; Byte h = -6; __decltype(c) i = 7;
+    if (kind(&c) != 2 || !__is_same(decltype(e), volatile int) || !__is_same(decltype(i), const int) || c + d + e + f + g + h + i != 6) return 55;
+    return 42;
+}

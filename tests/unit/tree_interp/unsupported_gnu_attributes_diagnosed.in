@@ -1,0 +1,5 @@
+// An attribute that changes what a declaration means is refused, not ignored (#3539).
+typedef int Wide __attribute__((mode(DI))); typedef float Four __attribute__((__vector_size__(16)));
+int n; __attribute__((unused, constructor)) static void before() { n = 1; } [[gnu::destructor]] void after() {}
+void done(int* p) { n = *p; }
+int main() { { int v __attribute__((cleanup(done))) = 2; [[using gnu: unused, cleanup(done)]] int w = 3; } return n; }

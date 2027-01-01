@@ -46,6 +46,7 @@ public:
                 const auto name_idx = index_alive_offset(p, i, 1);
                 const auto suffix_idx = index_alive_offset(p, i, 2);
                 auto rep = std::move(p.children[attr_idx]);
+                rep->is_pack = true;
                 auto type = std::move(p.children[i]);
                 std::vector<NodePtr> tail;
                 tail.push_back(std::move(p.children[name_idx]));

@@ -78,6 +78,8 @@ enum class NodeKind {
                     // that keyword's spelling (empty for `[[…]]`): in
                     // it an unqualified name is GNU's attribute
                     // (layout_attributes.h `attribute_list_has_packed`).
+                    // `is_pack`: it stood behind the first of several
+                    // declarators and is of that one alone.
     QualifiedType, // qualifier-wrapped Type. keyword_id holds the qualifier (Const, …).
     ParenExpr,     // `( Expr )` — single Expr child; an Expr in its own right
     CastExpr,      // `( Type ) Expr` — children = (Type, Expr)

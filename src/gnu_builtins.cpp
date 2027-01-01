@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <initializer_list>
 #include <iterator>
 #include <optional>
 #include <variant>
@@ -234,6 +235,8 @@ constexpr Row kRows[] = {
      "template <class _T> struct __cpplet_no_reference<_T&> : __cpplet_type<_T> {};\n"
      "template <class _T> struct __cpplet_no_reference<_T&&> : __cpplet_type<_T> {};\n"
      "template <class _T> using __remove_reference = typename __cpplet_no_reference<_T>::type;\n"},
+    // `__typeof__(int*)`; that of an expression is `__remove_reference<decltype((e))>`.
+    {"__typeof__", "template <class _T> using __typeof__ = typename __cpplet_type<_T>::type;\n"},
     {"__remove_reference_t", "template <class _T> using __remove_reference_t = __remove_reference<_T>;\n"},
     {"__remove_cvref", "template <class _T> using __remove_cvref = __remove_cv<__remove_reference<_T>>;\n"},
     {"__remove_pointer",
@@ -795,7 +798,8 @@ bool is_type_builtin(std::string_view name) {
     constexpr std::string_view kTypes[] = {
         "__remove_cv", "__remove_const", "__remove_volatile", "__remove_restrict", "__remove_reference",
         "__remove_reference_t", "__remove_cvref", "__remove_pointer", "__remove_extent", "__remove_all_extents",
-        "__add_pointer", "__add_lvalue_reference", "__add_rvalue_reference", "__decay", "__make_signed", "__make_unsigned"};
+        "__add_pointer", "__add_lvalue_reference", "__add_rvalue_reference", "__decay", "__make_signed", "__make_unsigned",
+        "__typeof__"};
     return name.size() > 6 && name.substr(0, 2) == "__" && std::find(std::begin(kTypes), std::end(kTypes), name) != std::end(kTypes);
 }
 
@@ -856,7 +860,126 @@ constexpr const char* kImplicitAllocationFunctions =
 
 }  // namespace
 
+namespace {
+
+bool is_punct(const Token& t, PunctuatorId id) {
+    const auto* const p = std::get_if<PunctuatorId>(&t.payload);
+    return p && *p == id;
+}
+
+bool is_keyword(const Token& t, std::initializer_list<KeywordId> ids) {
+    const auto* const k = std::get_if<KeywordId>(&t.payload);
+    return k && std::find(ids.begin(), ids.end(), *k) != ids.end();
+}
+
+bool is_name(const Token& t) { return t.kind == TokenKind::Identifier; }
+
+bool is_builtin_type_word(const Token& t) {
+    return is_keyword(t, {KeywordId::Void, KeywordId::Bool, KeywordId::Char, KeywordId::Char8T, KeywordId::Char16T,
+                          KeywordId::Char32T, KeywordId::WCharT, KeywordId::Short, KeywordId::Int, KeywordId::Long,
+                          KeywordId::Signed, KeywordId::Unsigned, KeywordId::Float, KeywordId::Double, KeywordId::Float16,
+                          KeywordId::Float32, KeywordId::Float64, KeywordId::Float128, KeywordId::BFloat16,
+                          KeywordId::GnuFloat128, KeywordId::Int128});
+}
+
+// The index behind the bracket that closes the one at `k`, or the size.
+std::size_t behind_group(const std::vector<Token>& tokens, std::size_t k, PunctuatorId open, PunctuatorId close) {
+    std::size_t depth = 0;
+    for (; k < tokens.size(); ++k) {
+        if (is_punct(tokens[k], open)) ++depth;
+        else if (is_punct(tokens[k], close) && --depth == 0) return k + 1;
+    }
+    return tokens.size();
+}
+
+// The names that the translation unit declares as types.
+std::vector<std::string_view> names_of_types(const std::vector<Token>& tokens) {
+    std::vector<std::string_view> names;
+    const auto add = [&](std::size_t k) {
+        if (k < tokens.size() && is_name(tokens[k])) names.push_back(std::get<std::string_view>(tokens[k].payload));
+    };
+    for (std::size_t k = 0; k + 1 < tokens.size(); ++k) {
+        if (is_keyword(tokens[k], {KeywordId::Struct, KeywordId::Class, KeywordId::Union, KeywordId::Enum, KeywordId::Typename})) {
+            add(k + 1);
+        } else if (is_keyword(tokens[k], {KeywordId::Using}) && k + 2 < tokens.size() && is_punct(tokens[k + 2], PunctuatorId::Assign)) {
+            add(k + 1);
+        } else if (is_keyword(tokens[k], {KeywordId::Typedef})) {
+            std::size_t end = k;
+            while (end < tokens.size() && !is_punct(tokens[end], PunctuatorId::Semicolon))
+                end = is_punct(tokens[end], PunctuatorId::LeftBrace)
+                    ? behind_group(tokens, end, PunctuatorId::LeftBrace, PunctuatorId::RightBrace) : end + 1;
+            add(end - 1);
+        }
+    }
+    return names;
+}
+
+// Is the operand `[from, to)` of `__typeof__` a type-id? A name alone is one when the program declares a type of that name.
+bool is_type_operand(const std::vector<Token>& tokens, std::size_t from, std::size_t to,
+                     std::vector<std::string_view>& types, bool& types_known) {
+    std::size_t k = from;
+    bool words = false;
+    while (k < to && (is_builtin_type_word(tokens[k]) || is_keyword(tokens[k], {KeywordId::Const, KeywordId::Volatile}))) {
+        words = true;
+        ++k;
+    }
+    if (words) {   // `int(3)`, `int{3}` are expressions; `int(*)(int)`, `int(int)`, `int()` are types
+        if (k == to || is_name(tokens[k])) return true;
+        if (is_punct(tokens[k], PunctuatorId::LeftBrace)) return false;
+        if (!is_punct(tokens[k], PunctuatorId::LeftParen) || k + 1 == to) return true;
+        const Token& inner = tokens[k + 1];
+        return is_punct(inner, PunctuatorId::Star) || is_punct(inner, PunctuatorId::Amp) || is_punct(inner, PunctuatorId::LogicalAnd)
+            || is_builtin_type_word(inner) || is_keyword(inner, {KeywordId::Const, KeywordId::Volatile});
+    }
+    if (from == to) return false;
+    if (is_keyword(tokens[from], {KeywordId::Struct, KeywordId::Class, KeywordId::Union, KeywordId::Enum, KeywordId::Typename})) return true;
+    const Token& last = tokens[to - 1];
+    if (is_punct(last, PunctuatorId::Star) || is_punct(last, PunctuatorId::Amp) || is_punct(last, PunctuatorId::LogicalAnd)
+        || is_keyword(last, {KeywordId::Const, KeywordId::Volatile})) return true;
+    std::size_t name = to;
+    for (k = from; k < to;) {
+        if (is_punct(tokens[k], PunctuatorId::ScopeResolution)) ++k;
+        if (k == to || !is_name(tokens[k])) return false;
+        name = k++;
+        if (k < to && is_punct(tokens[k], PunctuatorId::Less)) k = behind_group(tokens, k, PunctuatorId::Less, PunctuatorId::Greater);
+        if (k < to && !is_punct(tokens[k], PunctuatorId::ScopeResolution)) return false;
+    }
+    if (k != to) return false;
+    if (!types_known) types = names_of_types(tokens);
+    types_known = true;
+    return std::find(types.begin(), types.end(), std::get<std::string_view>(tokens[name].payload)) != types.end();
+}
+
+// `__typeof__(e)` of GNU C becomes `__remove_reference<decltype((e))>`: the type of the expression, which is never a
+// reference. `__typeof__(int)` keeps its form and is one of the type builtins.
+void write_typeof(std::vector<Token>& tokens) {
+    std::vector<std::string_view> types;
+    bool types_known = false;
+    for (std::size_t k = 0; k + 2 < tokens.size(); ++k) {
+        const auto* const name = is_name(tokens[k]) ? std::get_if<std::string_view>(&tokens[k].payload) : nullptr;
+        if (!name || (*name != "__typeof__" && *name != "__typeof") || !is_punct(tokens[k + 1], PunctuatorId::LeftParen)) continue;
+        const std::size_t end = behind_group(tokens, k + 1, PunctuatorId::LeftParen, PunctuatorId::RightParen);
+        if (!is_punct(tokens[end - 1], PunctuatorId::RightParen)) return;
+        if (is_type_operand(tokens, k + 2, end - 1, types, types_known)) {
+            tokens[k].payload = std::string_view("__typeof__");
+            continue;
+        }
+        // `name ( e )` -> `name ( decltype ( ( e ) ) )`, whose outer parentheses the caller turns into `<` and `>`
+        tokens[k].payload = std::string_view("__remove_reference");
+        const Token open = tokens[k + 1], close = tokens[end - 1];
+        tokens.insert(tokens.begin() + static_cast<std::ptrdiff_t>(end), 2, close);
+        Token word = open;
+        word.kind = TokenKind::Keyword;
+        word.payload = KeywordId::Decltype;
+        const Token words[] = {word, open, open};
+        tokens.insert(tokens.begin() + static_cast<std::ptrdiff_t>(k) + 2, std::begin(words), std::end(words));
+    }
+}
+
+}  // namespace
+
 void write_type_builtins_as_templates(std::vector<Token>& tokens) {
+    write_typeof(tokens);
     const auto is = [&](std::size_t k, PunctuatorId id) {
         const auto* const p = k < tokens.size() ? std::get_if<PunctuatorId>(&tokens[k].payload) : nullptr;
         return p && *p == id;

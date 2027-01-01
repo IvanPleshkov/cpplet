@@ -1,0 +1,19 @@
+// [dcl.pre]/3: an attribute in front of a declaration is of every one of its declarators. Only the first had it (#3539).
+struct A { char c; __attribute__((aligned(16))) int p, q; }; struct B { char c; [[gnu::aligned(16)]] int p, *q; }; struct C { char c; __attribute__((packed)) int p, q; };
+struct D { char c; [[gnu::packed]] long p, q; }; struct E {}; struct F { [[no_unique_address]] E p, q; char i; }; struct G { mutable __attribute__((aligned(16))) int p, q; };
+struct H { char c; __attribute__((aligned(16))) struct { int a; } p, q; }; struct I { char c; alignas(16) struct { int a; } p; int q; }; struct J { char c; [[gnu::aligned(16)]] enum { one } p, q; };
+struct K { char c; int p [[gnu::aligned(16)]], q; }; struct L { char c; [[gnu::aligned(8)]] int p [[gnu::aligned(16)]], q; };
+typedef __attribute__((aligned(16))) int M, *N; [[gnu::aligned(64)]] int a = 1, b = 2; static __attribute__((aligned(64))) int c = 3, d[2] = {4}; __attribute__((aligned(64))) struct T { int v; } e = {5}, f = {6};
+template<class X> bool on(X& x) { return reinterpret_cast<unsigned long>(&x) % 64 == 0; }
+int main() {
+    if (sizeof(A) != 48 || sizeof(B) != 48) return 50;
+    if (sizeof(C) != 9 || sizeof(D) != 1 + 2 * sizeof(long)) return 51;
+    if (sizeof(F) != 2 || sizeof(G) != 32) return 52;
+    if (sizeof(H) != 48 || sizeof(I) != 32 || sizeof(J) != 48) return 53;
+    if (sizeof(K) != 32 || sizeof(L) != 32) return 54;
+    if (alignof(M) != 16 || alignof(N) != 16) return 55;
+    if (!on(a) || !on(b) || !on(c) || !on(d) || !on(e) || !on(f) || sizeof(T) != 4) return 56;
+    if (a + b + c + d[0] + e.v + f.v != 21) return 57;
+    [[gnu::aligned(64)]] int g = 7, h = 8; __attribute__((aligned(64))) static int i = 9, j = 10;
+    return on(g) && on(h) && on(i) && on(j) && g + h + i + j == 34 ? 42 : 58;
+}
