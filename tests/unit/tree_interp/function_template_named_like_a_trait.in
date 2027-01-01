@@ -1,0 +1,19 @@
+// `rank<…>()` calls the function of the program, not `std::rank`, also where its argument is known in an instance only.
+#include <type_traits>
+template <class T> struct Box { T v; Box(T x) : v(x) {} };
+template <class T> concept HasV = requires(T t) { t.v; };
+template <class T> int rank() { return 1; }
+template <HasV T> int rank() { return 2; }
+template <class T> int extent() { return sizeof(T); }
+template <class R> int of_box(R r) { return rank<decltype(Box(r))>(); }
+template <class R> int of_type(R r) { return rank<decltype(r)>(); }
+template <class R> int size(R r) { return extent<decltype(Box(r))>(); }
+int main() {
+    if (of_box(1L) != 2) return 50;
+    if (of_type(1L) != 1) return 51;
+    if (of_type(Box(1)) != 2) return 52;
+    if (size('a') != 1) return 53;
+    if (size(1) != 4) return 54;
+    if (std::rank<int[2][3]>() != 2) return 55;
+    return 42;
+}

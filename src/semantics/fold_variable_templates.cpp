@@ -1086,6 +1086,8 @@ struct TargetMaps {
     mutable const Node* operator_of_slot = nullptr;
     // For each operator declared outside a class, the templates its parameters name.
     mutable std::shared_ptr<std::unordered_map<std::string_view, std::unordered_set<std::string_view>>> operators_of;
+    // The names of the function templates of the program, once one is asked for.
+    mutable std::shared_ptr<std::unordered_set<std::string_view>> function_templates;
     // #2058 (round 2, F2) — the `inline_depth` of the `rewrite` slot
     // whose fold is running: a pick's argument evaluation continues the
     // SAME #480 depth count (`rewrite(copy, maps, depth + 1)`) instead
@@ -7449,6 +7451,18 @@ NodePtr try_inline_type_alias(const Node& qname, const TargetMaps& maps,
 // chain directly so the tree-interp doesn't need to model
 // constructor / conversion-operator dispatch on this pattern.
 bool operator_is_declared_for(const Node& operation, std::string_view name, const TargetMaps& maps);
+// Does `tid`, whose name is not bound yet, perhaps name a function: `rank<decltype(Box(x))>()` with a `rank` of the program
+// beside the class `std::rank`?
+bool may_name_a_function(const Node& tid, const TargetMaps& maps) {
+    if (!maps.st || tid.kind != NodeKind::TemplateId || tid.children.empty() || !tid.children[0]
+        || tid.children[0]->kind != NodeKind::NameRef || tid.children[0]->resolved_decl) return false;
+    if (!maps.function_templates) {
+        maps.function_templates = std::make_shared<std::unordered_set<std::string_view>>();
+        for (const auto& d : maps.st->all_decls())
+            if (d && d->kind == DeclKind::Function && d->is_template) maps.function_templates->insert(d->name);
+    }
+    return maps.function_templates->count(tid.children[0]->text) != 0;
+}
 NodePtr try_inline_value_alias_default_ctor(
     const Node& call_expr, const Node* operation,
     const TargetMaps& maps) {
@@ -7465,6 +7479,7 @@ NodePtr try_inline_value_alias_default_ctor(
     }
     // `std::true_type()`: the alias as `std::true_type::value` finds it.
     const Node* const callee = call_expr.children[0].get();
+    if (callee && may_name_a_function(*callee, maps)) return nullptr;
     const bool qualified = callee && callee->kind == NodeKind::QualifiedName && callee->children.size() >= 2;
     const Node* head = resolve_value_alias_head(
         qualified ? callee->children.back().get() : callee, maps,
