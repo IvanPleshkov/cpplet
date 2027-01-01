@@ -995,8 +995,8 @@ public:
         }
 
         auto rep = fresh(NodeKind::TemplateId, *nm, *peek(p, gt_idx));
-        const bool lt_names_variable = lt->names_variable_template;
-        rep->names_variable_template = lt_names_variable;
+        const bool lt_names_variable = lt->names_value_template;
+        rep->names_value_template = lt_names_variable;
         // C++26 reflection splicer at the template-name head: if the
         // SpliceExpr wraps `^^X` (a `ReflectionExpr` whose operand
         // is a NameRef), collapse it to a fresh NameRef carrying

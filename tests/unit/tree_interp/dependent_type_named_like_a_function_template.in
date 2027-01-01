@@ -1,0 +1,41 @@
+// `typename M::template apply<int>` is a type, also where the program has a function template `apply` (`std::apply`) and
+// no class of that name: `* z` behind it declares a pointer. Without the `typename` too, where it may be missing.
+#include <tuple>
+template <class F> int apply(F) { return 1; }
+template <class T> T conv(T x) { return x; }
+
+// Never made for a class that has the members.
+template <class M, class T> struct Unused {
+    using R = typename M::template apply<T>;
+    R* q;
+    typename M::template apply<int>& r;
+    typename M::template apply<int> a[2];
+    M::template apply<int>* w;
+    M::template conv<int>& f(M::template conv<int>* p, M::template conv<int>& o);
+    void h() {
+        typename M::template apply<T>* z = q;
+        typename M::template conv<T>& d = *q;
+        (void)z, (void)d;
+    }
+};
+template <class M> int forward(int* p) { typename M::template conv<int>* z = p; return *z; }
+
+struct Meta {
+    template <class T> using apply = T;
+    template <class T> using conv = const T;
+};
+template <class M> struct Used {
+    M::template apply<int>* q;
+    int h(int* p) { typename M::template apply<int>* z = p; return *z + *q; }
+};
+struct S { template <class T> static int twice(T t) { return 2 * t; } };
+template <class A, class B> int go(A a, B b) { return a(1) + b(2); }
+
+int main() {
+    int i = 20;
+    if (Used<Meta>{&i}.h(&i) != 40) return 50;
+    if (forward<Meta>(&i) != 20) return 51;
+    if (apply(1) != 1 || conv(7) != 7) return 52;
+    if (go(S::twice<int>, conv<int>) != 4) return 53;      // values: a call with two of them
+    return std::apply([](int a, int b) { return a + b; }, std::tuple(40, 2));
+}

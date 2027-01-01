@@ -164,7 +164,7 @@ public:
                     || obj->kind == NodeKind::NameRef
                     || obj->kind == NodeKind::ThisExpr
                     || obj->kind == NodeKind::MemberAccess
-                    || member->names_variable_template);
+                    || member->names_value_template);
             // `x.operator() == p`: behind the name of an operator that is a symbol no other token belongs to it.
             const bool ends_operand = !after_member || is_punct(after_member, PunctuatorId::Semicolon)
                 || (!spell_member_operator(*member).empty()

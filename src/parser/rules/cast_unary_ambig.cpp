@@ -58,8 +58,8 @@ bool is_named_type_spelling(const Node& n) {
         }
         return true;
     }
-    if (n.kind == NodeKind::TemplateId) {
-        return !n.children.empty() && n.children[0]
+    if (n.kind == NodeKind::TemplateId) {   // (`(C<T>) + 2` with a concept or a variable template is a sum, `(f<T>)(2)` a call)
+        return !n.names_value_template && !n.children.empty() && n.children[0]
             && is_named_type_spelling(*n.children[0]);
     }
     return false;

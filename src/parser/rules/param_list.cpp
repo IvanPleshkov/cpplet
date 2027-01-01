@@ -191,9 +191,9 @@ public:
                 continue;
             }
             if (!t || !is_type_kind(t->kind)) break;
-            // `f(v<int>, w<int>)` with variable templates: arguments. A
-            // concept may stand before `auto`.
-            if (is_variable_template_id(t)
+            // `f(v<int>, w<int>)` with variable or function templates:
+            // arguments. A concept may stand before `auto`.
+            if (is_value_template_id(t)
                 && !(peek(p, j, 1) && peek(p, j, 1)->kind == NodeKind::BuiltinType)) return {};
             // CB-183 — `PackExpansion(<expr>)` is an expression-pack
             // (call-site arg expand `f(args...)` or

@@ -1,0 +1,20 @@
+// A name of a variable template, a function template or a concept is no type: `(K<T>) + 2 * G<T>` is a sum (#3511), `go(f<T>, f<T>)` a call (#3502).
+template<class T> constexpr int K = sizeof(T); template<class T> constexpr int G = 2 * K<T>; template<class T, int N> constexpr int P = N + K<T>; template<class T> T zero = T();
+template<class T> constexpr int sum() { return (K<T>) + 2 * G<T>; } template<class T> constexpr int difference() { return (G<T>) - K<T> * 1; } template<class T> constexpr int mask = (G<T>) & K<T>; template<class T> constexpr bool less = (K<T>) < (G<T>);
+template<class T> struct Table { enum { size = (K<T>) * 3, both = (P<T, 1>) + 3 }; static constexpr int of = (K<T>) + 1; int a[(K<T>) + 1]; };
+constexpr int go(int a, int b) { return a * 10 + b; } constexpr int go(int a) { return a; } struct Pair { int a, b; constexpr Pair(int x, int y) : a(x), b(y) {} int operator()(int x, int y) const { return x - y; } };
+template<class T> constexpr int called() { return go(K<T>, G<T>) + go(K<T>); } template<class T> concept Goes = requires { go(K<T>, G<T>); }; template<class T> concept Fails = requires { go(K<T>, G<T>, K<T>); }; template<class T> concept Needs = requires { requires go(K<T>, K<T>) > 0; { go(G<T>, K<T>) }; };
+template<class T> T one(T a) { return a; } int apply(int (*f)(int), int (*g)(int)) { return f(20) + g(22); } template<class T> struct Of { T v; Of(T a) : v(a) {} }; template<class T, class U> int sizes(T, U) { return sizeof(T) * 16 + sizeof(U); }
+struct Limits { static int most() { return 9; } }; template<class T> T most(T a) { return a; } template<class F> int called_with(F a, F b) { return a(2) + b(3); } template<class T> int called_in() { return called_with(one<T>, one<T>); } template<class T> concept Passes = requires { called_with(one<T>, one<T>); };
+template<template<class> class Any> int counted(Any<int>, Any<char>) { return 2; } int (parenthesized)(Of<int>, Of<char>); int (parenthesized)(Of<int> a, Of<char> b) { return a.v + b.v; } Of<int> first(Of<int>, Of<char>), *second(Of<int>, Of<char>); Of<int>* second(Of<int>, Of<char>) { static Of<int> v(9); return &v; }
+Pair file(K<int>, G<int>); Of<int> typed(Of<char>, Of<int>); int vexing(Of<int>, Of<char>); int vexing(Of<int> a, Of<char> b) { return a.v + b.v; }
+int main() {
+    if (sum<int>() != 20 || difference<char>() != 1 || mask<int> != 0 || !less<int> || (K<int>) + 2 * G<char> != 8 || (K<int>) - 1 != 3 || (zero<int>) + 1 != 1) return 50;
+    if (Table<int>::size != 12 || Table<char>::both != 5 || Table<char>::of != 2 || sizeof(Table<int>::a) != 20) return 51;
+    if (called<int>() != 52 || go(K<int>, K<char>) != 41 || !Goes<int> || Fails<int> || !Needs<char>) return 52;
+    Pair local(K<int>, G<int>); Pair made = Pair(G<int>, K<int>); if (file.a + file.b != 12 || local.b != 8 || made.a != 8 || local(G<int>, K<int>) != 4) return 53;
+    if (apply(one<int>, one<int>) != 42 || apply(&one<int>, one<int>) != 42 || vexing(Of<int>(1), Of<char>(2)) != 3 || sizes(Of<int>(1), Of<char>(1)) != 65) return 54;
+    if ((one<int>)(4) + (*one<int>)(5) != 9 || called_with(one<int>, one<int>) != 5 || called_in<int>() != 5 || !Passes<int> || apply(most<int>, most<int>) != 42 || apply(::most<int>, ::one<int>) != Limits::most() + 33 || !(one<int> == one<int> && one<int>) || parenthesized(Of<int>(3), Of<char>(4)) != 7 || second(Of<int>(3), Of<char>(4))->v != 9 || counted(Of<int>(1), Of<char>(1)) != 2) return 56;
+    int x = 3; unsigned char y = (unsigned char)(x) + (K<int>); bool z = (x < K<int>) && (K<int> > x); if (y != 7 || !z || ((Of<int>)4).v != 4 || (unsigned)-1 < 5) return 55;
+    return 42;
+}

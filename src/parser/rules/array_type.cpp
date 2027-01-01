@@ -88,7 +88,7 @@ public:
         const Node* nm = peek(p, i, 1);
         if (!t || !is_type_kind(t->kind)) return {};
         // `vz<char>[1]`: an element of a variable template's array.
-        if (is_variable_template_id(t)) return {};
+        if (is_value_template_id(t)) return {};
         // Anonymous-array form inside a ParenGroup: `Type [N]…` with
         // no name slot. The leading bracket is at offset 1; the rest
         // of the rule shares the same multi-dim collection logic.

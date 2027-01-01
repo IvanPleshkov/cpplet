@@ -78,7 +78,7 @@ public:
             && wrap->children.size() == 1) {
             const Node& inner = *wrap->children[0];
             // `sizeof(v<int>)` with a variable template is no type's.
-            const bool value = is_variable_template_id(&inner);
+            const bool value = is_value_template_id(&inner);
             if (is_type_kind(inner.kind) && inner.kind != NodeKind::NameRef && !value) {
                 auto rep = fresh(NodeKind::SizeofType, *k, *wrap);
                 rep->keyword_id = k->keyword_id;

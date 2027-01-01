@@ -1723,11 +1723,11 @@ struct Node : NodePayload {
     bool parse_clean = false;
     // [E5] below; declared here so the two flags share one padding slot.
     bool skel_walked = false;
-    // A `<` token, or the TemplateId made of it, whose name the file
-    // declares as a variable template or a concept and as nothing else
+    // A `<` token, or the TemplateId made of it, whose name the file declares
+    // as a variable template, a function template or a concept and as no type
     // (parser/angle_roles.h): an operand, never a type. Read while parsing
     // only. Never copied: `false` means undecided.
-    bool names_variable_template = false;
+    bool names_value_template = false;
     // Has `SymbolTable::bind_node_scope` ever bound a scope to this node? Every walk asks
     // `scope_for` of every node, and nearly every answer is "none". Never copied, as
     // `serial`: the scope is bound to this node.

@@ -1,4 +1,5 @@
 #include "parser/rules/all.h"
+#include "parser/pending_operand.h"
 #include "parser/rule_helpers.h"
 
 #include <vector>
@@ -18,7 +19,8 @@ namespace {
 // `this` is an expression, and so are a conditional one and a binary one
 // whose operator stands in no parameter outside its default argument:
 // `V v(a + b, e);`, `V v(a < b, e);`. A braced list, `V v({1, 2}, e);`,
-// is an initializer: a parameter has one only behind an `=`. NOT a name,
+// is an initializer: a parameter has one only behind an `=`. A variable or
+// function template with its arguments, `V v(pi<int>, e);`, is a value. NOT a name,
 // a call-shaped `U(u)`, a binary-operator shape `U * u` / `U & u` /
 // `U && u` or an unnamed parameter with a default argument, `U = u`: each
 // of those can still be a declarator ([dcl.ambig.res]) and needs the
@@ -46,7 +48,7 @@ bool any_non_parameter_at_arg_position(const Node& p) {
     for (std::size_t k = 0; k < p.children.size(); k += 2) {
         const Node* e = p.children[k].get();
         if (!e) return false;
-        if (is_literal(e->kind) || computes(*e)) return true;
+        if (is_literal(e->kind) || computes(*e) || is_value_template_id(e)) return true;
         if (k + 1 < p.children.size()
             && !is_punct(p.children[k + 1].get(), PunctuatorId::Comma)) {
             return false;

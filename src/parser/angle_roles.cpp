@@ -254,6 +254,7 @@ private:
                     head.names.insert(x->text);
                 } else if (names_a_template_parameter(k)) {
                     note_template(x->text, i);
+                    types_.insert(x->text);
                 } else if (depth == 1 && !in_default && ends_a_parameter(k)
                            && !starts_a_parameter(k) && !is_qualified(k)) {
                     head.names.insert(x->text);       // `std::size_t N`, `C<int> T`
@@ -322,7 +323,7 @@ private:
                                         || is_punct(at(name + 1), PunctuatorId::Assign)
                                         || is_id(at(name + 1)))) {
                     note_exact(name);
-                    not_variables_.insert(at(name)->text);
+                    types_.insert(at(name)->text);
                     class_head = false;
                 }
                 continue;
@@ -377,11 +378,10 @@ private:
         if (name == kNone || name + 1 != end
             || is_punct(before(name), PunctuatorId::ScopeResolution)) return;
         note_exact(name);
-        if (alias || is_punct(at(end), PunctuatorId::LeftParen)
-            || is_punct(at(end), PunctuatorId::Colon))
-            not_variables_.insert(at(name)->text);
+        if (alias || is_punct(at(end), PunctuatorId::Colon))
+            types_.insert(at(name)->text);
         else if (!class_head)
-            variables_.insert(at(name)->text);
+            values_.insert(at(name)->text);
     }
 
     // `struct [[a]] S`, `struct alignas(8) S`, `struct __attribute__((a)) S`
@@ -1040,6 +1040,27 @@ private:
             classes_.insert(at(i)->text);
     }
 
+    // Is the name at `i` the last one of `typename M::template apply<int>`, or of `M::template apply<int>` in a place where
+    // the first word may be missing ([temp.res.general]/4)? What else is named `apply` says nothing about it.
+    bool is_named_by_a_dependent_class(std::size_t i) const {
+        if (is_kw(before(i), KeywordId::Template)) return true;
+        std::size_t k = i;
+        while (true) {
+            if (is_kw(before(k), KeywordId::Template)) --k;
+            if (!is_punct(before(k), PunctuatorId::ScopeResolution)) break;
+            --k;
+            for (int depth = 0; k > 0;) {   // `X<T>::`
+                const Node* n = before(k);
+                depth += is_punct(n, PunctuatorId::Greater) ? 1 : is_punct(n, PunctuatorId::RightShift) ? 2 : 0;
+                if (depth <= 0) break;
+                depth -= is_punct(n, PunctuatorId::Less);
+                --k;
+            }
+            if (is_id(before(k))) --k;
+        }
+        return k != i && is_kw(before(k), KeywordId::Typename);
+    }
+
     bool is_namespace_name(const Node* n) const {
         return is_id(n) && namespaces_.count(n->text) && !classes_.count(n->text);
     }
@@ -1276,12 +1297,11 @@ private:
                         x->punct_id = PunctuatorId::LessOperator;
                         break;
                     }
-                    if (r == Role::Opener) {
-                        x->is_pack = true;
-                        const Node* head = before(i);
-                        x->names_variable_template = is_id(head)
-                            && variables_.count(head->text) && !not_variables_.count(head->text);
-                    }
+                    x->is_pack = r == Role::Opener;
+                    // (also when `max` of `std::max<int>` is a member elsewhere: if the `<` opens a list, it is one of a value)
+                    const Node* head = before(i);
+                    x->names_value_template = is_id(head) && values_.count(head->text) && !types_.count(head->text)
+                        && !is_named_by_a_dependent_class(i - 1);
                     level.open.push_back(i);
                     break;
                 }
@@ -1342,8 +1362,8 @@ private:
     std::unordered_set<std::string_view> templates_, member_templates_;
     // Names of templates that the file's scope finds without a qualifier.
     std::unordered_set<std::string_view> file_templates_;
-    // Names of variable templates and concepts; of any other template.
-    std::unordered_set<std::string_view> variables_, not_variables_;
+    // Names of variable templates, function templates and concepts; of class and alias templates.
+    std::unordered_set<std::string_view> values_, types_;
     std::unordered_set<std::size_t> declared_by_template_, template_parameters_;
     // The brackets where the templates of a name are declared, those of the file left out.
     std::unordered_map<std::string_view, std::vector<std::size_t>> nested_templates_;

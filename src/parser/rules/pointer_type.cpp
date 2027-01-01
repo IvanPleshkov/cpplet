@@ -236,7 +236,7 @@ public:
         const Node* name = peek(p, i, 2);
         if (!t || !is_type_kind(t->kind)) return {};
         if (!is_punct(star, PunctuatorId::Star)) return {};
-        if (is_variable_template_id(t)) return {};
+        if (is_value_template_id(t)) return {};
         // `f(a * V{1, 2})`: the product of brace-construct-expr.
         if (const Node* const list = name && is_type_kind(name->kind) && is_expr_kind(t->kind) ? peek(p, i, 3) : nullptr;
             list && list->kind == NodeKind::Block && multiplies_after_an_operand(p, i)) return {};

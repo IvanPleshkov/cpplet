@@ -11,12 +11,13 @@
 
 namespace rules {
 
-// Is `n` a template-id of a variable template or a concept, `v<int>`,
-// `n::v<int>`: an operand, though its kind is also one of a type?
-inline bool is_variable_template_id(const Node* n) {
+// Is `n` a template-id of a variable template, a function template or a
+// concept, `v<int>`, `n::v<int>`: an operand, though its kind is also one of
+// a type?
+inline bool is_value_template_id(const Node* n) {
     if (n && n->kind == NodeKind::QualifiedName && !n->children.empty())
         n = n->children.back().get();
-    return n && n->kind == NodeKind::TemplateId && n->names_variable_template;
+    return n && n->kind == NodeKind::TemplateId && n->names_value_template;
 }
 
 // Is the expression at `i` only the tail of an operand whose template-id
@@ -169,7 +170,7 @@ inline bool late_template_id_starts_declaration(const Node& p, std::size_t i, Pu
         return next && (next->kind == NodeKind::Block || next->kind == NodeKind::InitList)
             && (!end || is_punct(end, PunctuatorId::Semicolon) || is_punct(end, PunctuatorId::Comma));
     }
-    if (p.kind != NodeKind::Block || type.kind != NodeKind::TemplateId || is_variable_template_id(&type)) return false;
+    if (p.kind != NodeKind::Block || type.kind != NodeKind::TemplateId || is_value_template_id(&type)) return false;
     return is_punct(next, PunctuatorId::Semicolon) || is_punct(next, PunctuatorId::Comma)
         || (next && (behind == name + 1 || grouped) && (next->kind == NodeKind::Block || next->kind == NodeKind::InitList
                                            || next->kind == NodeKind::ParenGroup || next->kind == NodeKind::ParenExpr));
