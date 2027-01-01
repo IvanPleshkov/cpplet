@@ -1,0 +1,32 @@
+// `D<B>` with a local `using B = decltype(y);` and a default argument `bool C = is_integral_v<remove_cv_t<U>>`: the value
+// of the default was computed while the type of `B` was not known, and "no" stayed for every instance.
+#include <type_traits>
+template <class U, bool C = std::is_integral_v<U> && sizeof(U) == 4> struct Both { static constexpr int n = C ? 2 : 3; };
+template <class U, bool C = (std::is_integral_v<std::remove_cv_t<U>> && sizeof(std::remove_cv_t<U>) == 4)>
+struct BothOfBare { static constexpr int n = C ? 2 : 3; };
+template <class U, bool C = (sizeof(std::remove_cv_t<U>) == 4)> struct Size { static constexpr int n = C ? 2 : 3; };
+template <class U, bool C = std::is_integral_v<std::remove_cv_t<U>>> struct Trait { static constexpr int n = C ? 2 : 3; };
+
+#define FUNCTIONS(D) \
+    template <class T> int captured_##D(T t) { \
+        auto f = [&](auto y) { using B = decltype(y); return D<B>::n; }; \
+        return f(t); \
+    } \
+    template <class T> int local_##D(T t) { auto x = t; using B = decltype(x); return D<B>::n; } \
+    template <class T> int all_##D(T t) { \
+        auto l = [](auto y) { using B = decltype(y); return D<B>::n; }; \
+        return l(t) * 100 + captured_##D(t) * 10 + local_##D(t); \
+    }
+FUNCTIONS(Both)
+FUNCTIONS(BothOfBare)
+FUNCTIONS(Size)
+FUNCTIONS(Trait)
+
+int main() {
+    if (all_Both(1) != 222 || all_Both(2.5) != 333 || all_Both(7LL) != 333) return 50;
+    if (all_BothOfBare(1) != 222 || all_BothOfBare(2.5f) != 333 || all_BothOfBare(7LL) != 333) return 51;
+    if (all_Size(1) != 222 || all_Size(2.5) != 333 || all_Size('a') != 333) return 52;
+    if (all_Trait(1) != 222 || all_Trait(2.5) != 333 || all_Trait('a') != 222) return 53;
+    auto l = [](auto y) { using B = decltype(y); return Trait<B>::n; };
+    return l(1) == 2 && l(2.5) == 3 ? 42 : 54;
+}

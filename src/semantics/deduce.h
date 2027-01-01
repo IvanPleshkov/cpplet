@@ -570,8 +570,9 @@ bool decltype_dependent_through_variable(const Node& decltype_expr);
 // declared type is dependent (`sizeof(x)` with `T x`, the `auto x` of a
 // generic lambda) or deduced from a dependent initializer? The question
 // `operand_is_type_dependent` answers for a `decltype` operand, asked of
-// any expression.
-bool expr_is_dependent_in_pattern(const Node& n);
+// any expression. With `scope`, where `n` is written, a name that is not
+// bound yet is looked up from there.
+bool expr_is_dependent_in_pattern(const Node& n, const Scope* scope = nullptr);
 
 // w118 r4 (#2136) — the type of an UNPINNED operator expression
 // (`PostfixUnaryOp`, `UnaryOp`, `BinaryOp`) whose left operand is of

@@ -686,7 +686,10 @@ bool fold_default_filled_nttp_args(const Node& template_decl,
             if (!fold_placeholder_slot_to_value(*whole, i, st, tu_root)) continue;
             value = std::move(whole->children[1]->children[i]);
         } else {
+            // `D<B>` with a local `using B = decltype(y);` and `bool C = is_integral_v<remove_cv_t<U>>`: the value is the one for the type of `B`.
+            if (names_type_without_answer(*a, st)) continue;
             value = deep_copy(*a);
+            name_types_of_local_aliases(value, st);
             if (!(type ? fold_values_in_type(*value, st, tu_root) : fold_nttp_slot_to_value(value, st, tu_root))) continue;
         }
         a->live_ticket_.edited();

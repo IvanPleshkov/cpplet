@@ -1,0 +1,44 @@
+// A generic lambda names a class template and a trait with the type of its `auto` parameter: `acc<T>` was refused for
+// its constraint, and `if constexpr (std::is_arithmetic_v<T>)` took the wrong arm.
+#include <concepts>
+#include <limits>
+#include <string>
+#include <type_traits>
+#include <variant>
+#include <vector>
+template <class... Ts> struct overloaded : Ts... { using Ts::operator()...; };
+template <class... Ts> overloaded(Ts...) -> overloaded<Ts...>;
+template <class T> requires std::is_arithmetic_v<T> struct acc { T t{}; void add(T x) { t += x; } };
+template <std::integral T> struct num { T v; };
+
+int main() {
+    std::variant<int, std::string, double> v = 3;
+    const auto sum = [](const std::variant<int, std::string, double>& of) {
+        return std::visit(overloaded{[](const std::string& q) { return int(q.size()); },
+                                     [](auto x) { using T = std::decay_t<decltype(x)>; acc<T> a; a.add(x); a.add(x); return int(a.t); }}, of);
+    };
+    if (sum(v) != 6) return 50;
+    v = std::string("abcd");
+    if (sum(v) != 4) return 51;
+    v = 1.5;
+    if (sum(v) != 3) return 52;
+    const auto arm = [](const auto& of) {
+        return std::visit([](const auto& x) {
+            using T = std::remove_cvref_t<decltype(x)>;
+            if constexpr (std::is_same_v<T, std::string>) return 1;
+            else if constexpr (std::is_integral_v<T>) return 2;
+            else if constexpr (std::numeric_limits<T>::is_iec559) return 3;
+            else return 4;
+        }, of);
+    };
+    if (arm(v) != 3) return 53;
+    v = 7;
+    if (arm(v) != 2) return 54;
+    v = "x";
+    if (arm(v) != 1) return 55;
+    const auto loop = [](const auto& c) { int s = 0; for (auto e : c) { num<decltype(e)> n{e}; s += n.v; } return s; };
+    if (loop(std::vector<int>{40, 2}) != 42) return 56;
+    const auto references = [](const auto& c) { int s = 0; for (const auto& e : c) { using E = std::remove_cvref_t<decltype(e)>; num<E> n{e}; s += n.v; } return s; };
+    if (references(std::vector<int>{40, 2}) != 42) return 57;
+    return 42;
+}

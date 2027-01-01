@@ -475,6 +475,8 @@ bool local_decltype_alias_answerable(const SubstitutionMap& mapping,
 void reduce_answered_arguments(SubstitutionMap& mapping, SymbolTable& st, std::vector<NodePtr>& storage);
 void defer_alias_request(InstanceRegistry& registry, Request& req, const char* why = "unanswered-local-alias");
 bool asks_a_requirement(const Node& n);
+void name_types_of_local_aliases(NodePtr& slot, SymbolTable& st);
+bool names_type_without_answer(const Node& n, SymbolTable& st);
 
 namespace instantiate_internal {
 

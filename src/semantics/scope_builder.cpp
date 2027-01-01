@@ -7677,6 +7677,15 @@ bool name_is_dependent_here(std::string_view nm, const Scope* from) {
     return false;
 }
 
+// Is `s` in the body of a lambda with an `auto` parameter, or of the `operator()` of its closure class?
+bool in_generic_lambda(const Scope* s) {
+    for (; s; s = s->lambda_enclosing ? s->lambda_enclosing : s->parent)
+        if ((s->ast_node && s->ast_node->kind == NodeKind::LambdaExpr && semantics::is_generic_lambda(*s->ast_node))
+            || (s->kind == ScopeKind::TemplateParams && s->parent && s->parent->kind == ScopeKind::Class
+                && (s->parent->lambda_enclosing || s->parent->lambda_site))) return true;
+    return false;
+}
+
 // Walk an alias TARGET looking for a dependent name. A QualifiedName
 // contributes only its HEAD component: `typename Base::type`'s `type`
 // is looked up in `Base`, not in the scope the alias was written in,
@@ -7691,6 +7700,9 @@ bool target_mentions_dependent(const Node& n, const Scope* from) {
         return !n.children.empty()
                && target_mentions_dependent(*n.children[0], from);
     }
+    // `using T = std::decay_t<decltype(x)>;` in a lambda with an `auto x` ([temp.dep.type]).
+    if (n.kind == NodeKind::DecltypeExpr && !n.children.empty() && n.children[0] && in_generic_lambda(from)
+        && expr_is_dependent_in_pattern(*n.children[0], from)) return true;
     for (const auto& c : n.children) {
         if (c && target_mentions_dependent(*c, from)) return true;
     }
@@ -7742,7 +7754,7 @@ void collect_dependent_aliases(SymbolTable& st, std::size_t from,
         // to the instance's own grafted copy and the restriction is gone.
         // The recon puts the block-scope share at 750 of 40 118 hits,
         // all of them the cb74 `D` in make/push/pop_heap.
-        if (!scope_inside_template(d->owning_scope)) continue;
+        if (!declared_in_template(*d)) continue;   // (in a lambda of it too)
         const Node* target = alias_target_of(*d->ast_node);
         if (!target) continue;
         out.push_back(DerivedDependence{d, {target}});

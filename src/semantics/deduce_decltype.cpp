@@ -130,7 +130,8 @@ bool declared_in_template(const Declaration& d) {
     const Scope* s = d.owning_scope;
     if (!s) return true;
     for (; s; s = s->lambda_enclosing ? s->lambda_enclosing : s->parent)
-        if (s->kind == ScopeKind::TemplateParams) return true;
+        if (s->kind == ScopeKind::TemplateParams
+            || (s->ast_node && s->ast_node->kind == NodeKind::LambdaExpr && semantics::is_generic_lambda(*s->ast_node))) return true;
     return false;
 }
 
@@ -160,6 +161,73 @@ bool means_one_type(const Node& type, int depth) {
 namespace deduce_internal {
 namespace {
 
+// The variable that `[x]` or `[&]` holds, in the body of the lambda or in its closure class.
+const Declaration* variable_captured_as(const Declaration& d) {
+    const Node& held = *d.ast_node;
+    const Scope* const in = d.owning_scope;
+    const Scope* const around = !in ? nullptr
+        : held.kind == NodeKind::Capture && held.children.size() == 1 ? in->parent
+        : held.kind == NodeKind::VarDecl && held.children.size() == 2 && in->kind == ScopeKind::Class ? in->lambda_enclosing : nullptr;
+    const Scope* const where = around ? scope_where_found(around, d.name, false) : nullptr;
+    const auto* const found = where ? where->find_direct(d.name) : nullptr;
+    return found && found->size() == 1 && found->front() != &d && found->front()->ast_node ? found->front() : nullptr;
+}
+
+bool operand_is_type_dependent(const Node& n, int depth = 0, const SymbolTable* st = nullptr,
+                               const Scope* scope = nullptr, bool names_count = true);
+bool variable_is_type_dependent(const Declaration& d, int depth, const SymbolTable* st);
+
+// Does `n` name, in `scope`, something dependent by a name that is not bound yet? The aliases are asked before all names are
+// bound, and the closure class of a lambda is bound before the template that the lambda is written in.
+bool names_dependent_unbound(const Node& n, int depth, const SymbolTable* st, const Scope* scope) {
+    if (!scope || depth >= 8) return false;
+    if (n.kind == NodeKind::NameRef) {
+        const Scope* const where = n.resolved_decl || n.is_dependent || n.text.empty() ? nullptr : scope_where_found(scope, n.text, false);
+        const auto* const found = where ? where->find_direct(n.text) : nullptr;
+        if (!found || found->empty()) return false;
+        if (std::all_of(found->begin(), found->end(), [](const Declaration* d) { return d->is_dependent; })) return true;
+        const Declaration& d = *found->front();
+        return found->size() == 1 && d.kind == DeclKind::Variable && !d.is_template && d.ast_node
+            && variable_is_type_dependent(d, depth + 1, st);
+    }
+    // Of `a.b` and `A::b` the first name is looked up here.
+    const bool path = n.kind == NodeKind::QualifiedName || n.kind == NodeKind::MemberAccess;
+    for (std::size_t i = 0; i < n.children.size() && !(path && i > 0); ++i)
+        if (n.children[i] && names_dependent_unbound(*n.children[i], depth, st, scope)) return true;
+    return false;
+}
+
+// Is the type of the variable `d` a dependent one?
+bool variable_is_type_dependent(const Declaration& d, int depth, const SymbolTable* st) {
+    const Node& an = *d.ast_node;
+    // A parameter whose type is substituted already (constraint.cpp `parameter_scope_of_atom`).
+    if (an.kind == NodeKind::ParamDecl && d.synthesized_type && !c6f4b_any_dependent(*d.synthesized_type)) return false;
+    // `auto x` of a generic lambda, in the expression that is written in the program.
+    if (an.kind == NodeKind::ParamDecl && !an.children.empty() && an.children[0] && type_contains_auto_anchor(*an.children[0])) return true;
+    if ((an.kind == NodeKind::VarDecl || an.kind == NodeKind::ParamDecl || an.kind == NodeKind::FieldDecl)
+        && !an.children.empty() && an.children[0]
+        && (c6f4b_any_dependent(*an.children[0]) || names_enclosing_class_template(*an.children[0], d.owning_scope))) {
+        return true;
+    }
+    if (depth >= 8 || !declared_in_template(d)) return false;
+    if (an.kind != NodeKind::Capture && !an.children.empty() && an.children[0]
+        && names_dependent_unbound(*an.children[0], depth, st, d.owning_scope)) return true;
+    if (const Declaration* const outer = variable_captured_as(d)) return variable_is_type_dependent(*outer, depth + 1, st);
+    if (an.kind == NodeKind::Capture)
+        return an.children.size() > 1 && an.children[1]
+            && operand_is_type_dependent(*an.children[1], depth + 1, st, d.owning_scope ? d.owning_scope->parent : nullptr);
+    // A structured binding ([dcl.struct.bind]) is declared the same
+    // way — `auto& [c, n] = t;` — its slot and initializer at the
+    // VarDecl's indices. A variable outside every template has a type
+    // that depends on nothing, whatever names the initializer declares
+    // itself: `auto f = []<class A>(A) {};`.
+    return (an.kind == NodeKind::VarDecl || an.kind == NodeKind::StructuredBindingDecl)
+        && an.children.size() >= 3 && an.children[0] && an.children[2]
+        // (`auto l = [](T) {};` is declared with the closure of the template, which has no parameter that is known.)
+        && (type_contains_auto_anchor(*an.children[0]) || an.children[2]->kind == NodeKind::LambdaExpr)
+        && operand_is_type_dependent(*an.children[2], depth + 1, st, d.owning_scope);
+}
+
 // `st` / `scope` (#2729): the symbol table and the scope `n` was
 // written in, for `names_value_dependent_only_nttp`; null keeps every
 // dependent name type-dependent.
@@ -167,10 +235,7 @@ namespace {
 // question `substitute` asks of a pattern operand (a dependent name is
 // replaced by substitution; a variable's pin is the pattern's until the
 // instance is re-marked).
-bool operand_is_type_dependent(const Node& n, int depth = 0,
-                               const SymbolTable* st = nullptr,
-                               const Scope* scope = nullptr,
-                               bool names_count = true) {
+bool operand_is_type_dependent(const Node& n, int depth, const SymbolTable* st, const Scope* scope, bool names_count) {
     if (names_count && n.is_dependent
         && !names_value_dependent_only_nttp(n, st, scope)) {
         return true;
@@ -182,36 +247,9 @@ bool operand_is_type_dependent(const Node& n, int depth = 0,
         && n.resolved_decl->kind == DeclKind::Variable) {
         return false;
     }
-    if (n.kind == NodeKind::NameRef && n.resolved_decl
-        && n.resolved_decl->ast_node) {
-        const Node& an = *n.resolved_decl->ast_node;
-        // A parameter whose type is substituted already (constraint.cpp `parameter_scope_of_atom`).
-        if (an.kind == NodeKind::ParamDecl && n.resolved_decl->synthesized_type
-            && !c6f4b_any_dependent(*n.resolved_decl->synthesized_type)) return false;
-        if ((an.kind == NodeKind::VarDecl || an.kind == NodeKind::ParamDecl
-             || an.kind == NodeKind::FieldDecl)
-            && !an.children.empty() && an.children[0]
-            && (c6f4b_any_dependent(*an.children[0])
-                || names_enclosing_class_template(
-                       *an.children[0], n.resolved_decl->owning_scope))) {
-            return true;
-        }
-        // A structured binding ([dcl.struct.bind]) is declared the same
-        // way — `auto& [c, n] = t;` — its slot and initializer at the
-        // VarDecl's indices. A variable outside every template has a type
-        // that depends on nothing, whatever names the initializer declares
-        // itself: `auto f = []<class A>(A) {};`.
-        if ((an.kind == NodeKind::VarDecl
-             || an.kind == NodeKind::StructuredBindingDecl)
-            && depth < 8 && declared_in_template(*n.resolved_decl)
-            && an.children.size() >= 3 && an.children[0] && an.children[2]
-            // (`auto l = [](T) {};` is declared with the closure of the template, which has no parameter that is known.)
-            && (type_contains_auto_anchor(*an.children[0]) || an.children[2]->kind == NodeKind::LambdaExpr)
-            && operand_is_type_dependent(*an.children[2], depth + 1, st,
-                                         n.resolved_decl->owning_scope)) {
-            return true;
-        }
-    }
+    if (n.kind == NodeKind::NameRef && n.resolved_decl && n.resolved_decl->ast_node
+        && variable_is_type_dependent(*n.resolved_decl, depth, st)) return true;
+    if (n.kind == NodeKind::NameRef) return names_dependent_unbound(n, depth, st, scope);
     for (const auto& c : n.children) {
         if (c && operand_is_type_dependent(*c, depth, st, scope,
                                            names_count)) {
@@ -329,8 +367,8 @@ bool decltype_dependent_through_variable(const Node& decltype_expr) {
 }
 
 // #3247 r2 — see deduce.h.
-bool expr_is_dependent_in_pattern(const Node& n) {
-    return operand_is_type_dependent(n);
+bool expr_is_dependent_in_pattern(const Node& n, const Scope* scope) {
+    return operand_is_type_dependent(n, 0, nullptr, scope);
 }
 
 // An operand of the expression `n` is a name that nothing declares outside: the parameter
