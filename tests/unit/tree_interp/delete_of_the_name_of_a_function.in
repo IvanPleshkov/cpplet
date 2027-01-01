@@ -1,0 +1,17 @@
+// #3531, [expr.delete]/1: the name of a function is a function, and a function is no pointer to an object.
+struct C1 {};
+template <class U> U dv();
+template <class U> U* made();
+template <class T> auto deletes(int) -> decltype(delete dv<T>, true) { return true; }
+template <class> constexpr bool deletes(...) { return false; }
+template <class T> concept deletes_name = requires { delete dv<T>; };
+template <class T> concept deletes_result = requires { delete made<T>(); };
+template <class T> concept reads = requires { *dv<T>; };
+
+int main() {
+    if (deletes<C1>(0)) return 50;
+    if (deletes_name<C1> || deletes_name<int>) return 51;
+    if (!deletes_result<C1> || !deletes_result<int>) return 52;
+    if (!reads<int>) return 53;
+    return 42;
+}

@@ -1,0 +1,17 @@
+// #3531, [expr.unary.noexcept]/3: a conversion function that an operand needs may throw.
+struct Loud { operator int() &; };
+struct Quiet { operator int() & noexcept; };
+struct Both { operator int() const noexcept; operator int(); };
+template <class T> concept compares = requires (T a) { { a == 0 } noexcept; };
+template <class T> concept adds = requires (T a) { { a + 1 } noexcept; };
+template <class T> concept gives = requires (T a, int i) { { i = a } noexcept; };
+
+int main() {
+    if (compares<Loud> || adds<Loud> || gives<Loud>) return 50;
+    if (!compares<Quiet> || !adds<Quiet> || !gives<Quiet>) return 51;
+    if (compares<Both> || !compares<const Both>) return 52;
+    Loud l;
+    Quiet q;
+    if (noexcept(l == 0) || noexcept(-l) || !noexcept(q == 0) || !noexcept(-q)) return 53;
+    return 42;
+}

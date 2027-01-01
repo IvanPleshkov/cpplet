@@ -1,0 +1,26 @@
+// #3531, [except.spec]/7: an implicit constructor calls the protected one of a base, which may throw.
+struct Moves { protected: Moves(Moves&&); };
+struct Quiet { protected: Quiet(Quiet&&) noexcept; };
+struct Copies { protected: Copies(const Copies&); };
+struct Starts { protected: Starts(); };
+struct StartsQuietly { protected: StartsQuietly() noexcept; };
+template <class B> struct Of : B {};
+struct A1 : Moves {};
+struct Written : Moves { Written(Written&&) = default; };
+struct Promised : Moves { Promised(Promised&&) noexcept = default; };
+
+int main() {
+    if (__is_nothrow_constructible(Of<Moves>, Of<Moves>)) return 50;
+    if (!__is_nothrow_constructible(Of<Quiet>, Of<Quiet>)) return 51;
+    if (__is_nothrow_constructible(Of<Copies>, Of<Copies>)) return 52;
+    if (__is_nothrow_constructible(Of<Copies>, const Of<Copies>&)) return 53;
+    if (__is_nothrow_constructible(A1, A1)) return 54;
+    if (__is_nothrow_constructible(Written, Written)) return 55;
+    if (!__is_nothrow_constructible(Promised, Promised)) return 56;
+    if (!__is_constructible(Of<Moves>, Of<Moves>)) return 57;
+    if (__is_constructible(Of<Moves>, const Of<Moves>&)) return 58;
+    if (__is_nothrow_constructible(Of<Starts>)) return 59;
+    if (!__is_nothrow_constructible(Of<StartsQuietly>)) return 60;
+    if (__is_constructible(Moves, Moves) || __is_constructible(Starts)) return 61;
+    return 42;
+}

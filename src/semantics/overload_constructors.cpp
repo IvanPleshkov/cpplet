@@ -521,6 +521,27 @@ bool ctor_looks_trivial(const Declaration& decl) {
 // the real tiebreak would use).
 constexpr int kProbeNoMatch = 1 << 30;
 
+// While the constructor or `operator=` of a base or a member is asked for the implicit exception
+// specification of its class: g++ and clang++ read no default arguments there, although
+// [except.spec]/7.2 names them. What is protected in `base` its derived class may call
+// ([class.access.base]/5), which no trait may.
+struct SubobjectAsked {
+    static thread_local bool now;
+    static thread_local const Declaration* base;
+    const bool before = now;
+    const Declaration* const base_before = base;
+    explicit SubobjectAsked(bool asked, const Declaration* of = nullptr) {
+        now = asked;
+        base = of;
+    }
+    ~SubobjectAsked() {
+        now = before;
+        base = base_before;
+    }
+};
+thread_local bool SubobjectAsked::now = false;
+thread_local const Declaration* SubobjectAsked::base = nullptr;
+
 }  // namespace
 
 // #2959 — the traits' test definition / expression is checked "in a
@@ -533,7 +554,8 @@ constexpr int kProbeNoMatch = 1 << 30;
 // ones: it decides the answer (false) only when it is the best match.
 bool probe_inaccessible(const Declaration& d) {
     return d.access == Declaration::Access::Private
-        || d.access == Declaration::Access::Protected;
+        || (d.access == Declaration::Access::Protected
+            && !(SubobjectAsked::base && d.owning_scope == SubobjectAsked::base->introduced_scope));
 }
 
 // The argument expression a trait's type operand stands for
@@ -633,15 +655,6 @@ bool implicit_copy_nothrow(const Declaration* cls, bool assignment, bool move,
 
 bool implicit_default_nothrow(const Declaration* cls, SymbolTable& st, bool* undecided,
                               const Declaration* initialized = nullptr);
-// While the constructor of a base or a member is asked for the implicit exception specification of its
-// class: g++ and clang++ read no default arguments there, although [except.spec]/7.2 names them.
-struct SubobjectAsked {
-    static thread_local bool now;
-    const bool before = now;
-    explicit SubobjectAsked(bool asked) { now = asked; }
-    ~SubobjectAsked() { now = before; }
-};
-thread_local bool SubobjectAsked::now = false;
 const Node* member_initializer(const Node& field);
 bool member_initializer_throws(const Declaration& member, SymbolTable& st, bool* waits);
 
@@ -1576,11 +1589,7 @@ bool probe_construct(const Node& target_type,
                 // constructor that is not public does not construct
                 // (#2889). An implicit one (`best_copy == nullptr`) is
                 // public ([class.copy.ctor]/7, /9).
-                if (!copy_tied && best_copy
-                    && (best_copy->access == Declaration::Access::Private
-                        || best_copy->access == Declaration::Access::Protected)) {
-                    return false;
-                }
+                if (!copy_tied && best_copy && probe_inaccessible(*best_copy)) return false;
                 if (!require_trivial && !require_nothrow) return true;
                 // [meta.unary.prop]: exception and triviality properties belong
                 // to the selected construction, not every copy/move overload.
@@ -1860,9 +1869,7 @@ bool probe_construct(const Node& target_type,
             st.instance_registry(), &probe);
         if (probe.undecided && undecided) *undecided = true;
         const Declaration* winner = pick.template_decl ? pick.template_decl : pick.concrete;
-        if (!winner || winner->is_deleted
-            || winner->access == Declaration::Access::Private
-            || winner->access == Declaration::Access::Protected
+        if (!winner || winner->is_deleted || probe_inaccessible(*winner)
             || (!pick.template_decl && takes_a_barred_base(*winner))
             || inherited_constructor_deleted(*winner, *cls_decl, st, undecided)) return false;
         if (require_trivial && !ctor_looks_trivial(*winner)) return false;
@@ -2884,7 +2891,7 @@ bool implicit_copy_nothrow(const Declaration* cls, bool assignment, bool move,
         explicit Guard(int& v) : d(v) { ++d; }
         ~Guard() { --d; }
     } guard(depth);
-    auto subobject_nothrow = [&](const Node& type, const Scope* scope) {
+    auto subobject_nothrow = [&](const Node& type, const Scope* scope, const Declaration* as_base) {
         const Node* t = &type;
         for (int hop = 0; t && hop < 16; ++hop) {
             const Node* core = ast_helpers::peel_cv(t);
@@ -2914,7 +2921,7 @@ bool implicit_copy_nothrow(const Declaration* cls, bool assignment, bool move,
             target->children.push_back(deep_copy(*t));
         }
         auto probe = [&](bool require_nothrow, bool* waits) {
-            const SubobjectAsked asked(true);
+            const SubobjectAsked asked(true, as_base);
             return assignment
                 ? probe_assign(*target, *source_ref, st, scope, false, require_nothrow, waits)
                 : probe_construct(*t, {source_ref.get()}, st, scope, false, require_nothrow,
@@ -2947,12 +2954,12 @@ bool implicit_copy_nothrow(const Declaration* cls, bool assignment, bool move,
             name->text = base->name;
             name->resolved_decl = const_cast<Declaration*>(base);
         }
-        if (!subobject_nothrow(*name, base->owning_scope)) return false;
+        if (!subobject_nothrow(*name, base->owning_scope, base)) return false;
     }
     for (const Declaration* member : semantics::own_data_members(cls, st)) {
         if (!member || !member->ast_node || member->ast_node->children.empty()
             || !member->ast_node->children[0]) continue;
-        if (!subobject_nothrow(*member->ast_node->children[0], member->owning_scope)) {
+        if (!subobject_nothrow(*member->ast_node->children[0], member->owning_scope, nullptr)) {
             return false;
         }
     }
@@ -3345,7 +3352,7 @@ bool implicit_default_nothrow(const Declaration* cls, SymbolTable& st, bool* und
         if (undecided) *undecided = true;
         return false;
     };
-    const auto constructs = [&](const Node& type, const Scope* scope) {
+    const auto constructs = [&](const Node& type, const Scope* scope, const Declaration* as_base) {
         const Node* t = &type;
         for (int hop = 0; hop < 16; ++hop) {
             const Node* core = ast_helpers::peel_cv(t);
@@ -3367,7 +3374,7 @@ bool implicit_default_nothrow(const Declaration* cls, SymbolTable& st, bool* und
             return unread();
         }
         bool waits = false;
-        const SubobjectAsked asked(true);
+        const SubobjectAsked asked(true, as_base);
         if (probe_construct(*t, {}, st, scope, false, true, false, nullptr, &waits)) return true;
         if (waits) return unread();
         return !probe_construct(*t, {}, st, scope, false, false, false, nullptr, nullptr);
@@ -3381,34 +3388,18 @@ bool implicit_default_nothrow(const Declaration* cls, SymbolTable& st, bool* und
             if (!implicit_default_nothrow(base, st, undecided, initialized)) return false;
             continue;
         }
-        // The derived class may call a protected constructor, which no trait may.
-        const Declaration* own = nullptr;
-        bool one = true;
-        for (const Declaration* c : class_constructor_candidates(*base, &st)) {
-            if (!c || !c->ast_node || ctor_needs_arguments(*c) > 0) continue;
-            one = one && !own && !c->is_template && !c->associated_constraints();
-            own = c;
-        }
-        if (one && own && own->access == Declaration::Access::Protected && !own->is_deleted) {
-            bool waits = false;
-            const bool nothrow = defaulted_without_exception_spec(*own->ast_node)
-                ? implicit_default_nothrow(base, st, &waits)
-                : function_is_nothrow(*own->ast_node, st, own->owning_scope, &waits);
-            if (waits ? !unread() : !nothrow) return false;
-            continue;
-        }
         Node name;
         name.kind = NodeKind::NameRef;
         name.text = base->name;
         name.resolved_decl = const_cast<Declaration*>(base);
-        if (!constructs(name, base->owning_scope)) return false;
+        if (!constructs(name, base->owning_scope, base)) return false;
     }
     for (const Declaration* member : default_initialized_members(cls)) {
         const Node* field = member ? member->ast_node.get() : nullptr;
         if (!field || field->children.empty() || !field->children[0]) continue;
         const Node* const init = member_initializer(*field);
         if (!init) {
-            if (!constructs(*field->children[0], member->owning_scope)) return false;
+            if (!constructs(*field->children[0], member->owning_scope, nullptr)) return false;
             continue;
         }
         bool waits = false;
@@ -3701,6 +3692,20 @@ NodePtr lvalue_reference_to(NodePtr type) {
     return ref;
 }
 
+// Is `op`, a defaulted `operator=`, deleted because a base or a member of its class
+// `cls` cannot be assigned ([class.copy.assign]/7)? A deleted one that moves leaves the object to the one that copies.
+static bool defaulted_assignment_is_deleted(const Declaration& op, const Declaration& cls, SymbolTable& st) {
+    const Node* const from = op.is_template || !op.ast_node || !op.ast_node->is_defaulted ? nullptr : param_type_at(op, 0);
+    const Declaration* const owner = op.owning_scope ? op.owning_scope->owning_decl : nullptr;
+    if (!from || !owner || (owner != &cls && owner != cls.specialization_of)) return false;
+    const auto facts = semantics::assignment_operator_facts(&cls, st);
+    if (facts.pending) note_class_request_waited_for();
+    if (!facts.known || facts.pending) return false;
+    const bool copy_deleted = facts.implicit_copy_declared ? facts.implicit_copy_deleted : facts.defaulted_copy_deleted;
+    const bool moves = from->kind == NodeKind::ReferenceType && from->punct_id == PunctuatorId::LogicalAnd;
+    return moves ? facts.defaulted_move_deleted && copy_deleted : facts.defaulted_copy_deleted;
+}
+
 bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope* scope,
                                  const Scope* access_from, bool throwing) {
     if (expr.kind != NodeKind::BinaryOp || expr.punct_id != PunctuatorId::Assign
@@ -3740,6 +3745,8 @@ bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope*
         && (!selected ? parameter_initialised(strip_cv_ref(*lhs), scope, *expr.children[1], st, scope) == false
                       : !selected->is_template
                             && uses_a_barred_conversion(*selected, {expr.children[1].get()}, st, scope))) return true;
+    if (!throwing && !list && !probe.undecided && !probe.ambiguous && selected
+        && defaulted_assignment_is_deleted(*selected, *target, st)) return true;
     // A class that declares no operator has the implicit ones alone, the copy
     // deleted by a declared move constructor or by a member ([class.copy.assign]/4,7).
     const auto implicit = selected || probe.undecided || probe.ambiguous
@@ -3971,9 +3978,19 @@ static bool operands_proven_throwing(const Node& e, SymbolTable& st, const Scope
     if (!condition && e.kind != NodeKind::BinaryOp && e.kind != NodeKind::UnaryOp && e.kind != NodeKind::SubscriptExpr)
         return false;
     const bool subscript = e.kind == NodeKind::SubscriptExpr;
-    if (!condition && (e.punct_id == PunctuatorId::Assign || (subscript && e.children.size() != 2)
+    if (!condition && ((subscript && e.children.size() != 2)
                        || (e.kind == NodeKind::UnaryOp && e.punct_id == PunctuatorId::Amp))) return false;
     const InstanceRegistry* const registry = st.instance_registry();
+    if (!condition && e.punct_id == PunctuatorId::Assign) {
+        // `i = x` converts `x` to the type of `i` ([expr.ass]/3).
+        const NodePtr to = e.children.size() == 2 ? infer_operand_type(*e.children[0], st, scope, registry) : nullptr;
+        const NodePtr from = to ? infer_operand_type(*e.children[1], st, scope, registry) : nullptr;
+        const Node* const scalar = to ? peel_type_alias_chain(&strip_cv_ref(*to), st, scope, registry) : nullptr;
+        return scalar && from && !tree_has_dependent_name_ref(*from)
+            && (scalar->kind == NodeKind::BuiltinType || scalar->kind == NodeKind::PointerType)
+            && class_instance_for_type(strip_cv_ref(*from), st, scope, registry)
+            && initialization_nothrow(*scalar, scope, {e.children[1].get()}, st, scope, /*copy_init=*/true) == false;
+    }
     std::vector<const Node*> operands;
     for (std::size_t i = 0; i < (condition ? 1 : e.children.size()); ++i) operands.push_back(e.children[i].get());
     if (!condition) {
@@ -3994,7 +4011,10 @@ static bool operands_proven_throwing(const Node& e, SymbolTable& st, const Scope
             continue;
         }
         // The conversions of an object that is not called: no class declares this operator.
-        const auto conversions = pick_call_operator_of_type(*type, {}, st, scope, "operator()").conversions;
+        NodePtr lvalue;
+        if (type->kind != NodeKind::ReferenceType && arg_category(*o, type.get(), st, scope) == refbind::Category::LValue)
+            lvalue = lvalue_reference_to(deep_copy(*type));
+        const auto conversions = pick_call_operator_of_type(lvalue ? *lvalue : *type, {}, st, scope, "operator()").conversions;
         if (!conversions.empty() && std::all_of(conversions.begin(), conversions.end(), [&](const auto& c) {
                 return c.is_template ? c.function && declared_throwing(*c.function, st, nullptr) : !c.nothrow; })) return true;
         // Of several to one type the object chooses: `operator int()` before `operator int() const`.

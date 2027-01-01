@@ -2641,6 +2641,8 @@ NodePtr probed_operand_type(const Node& e, SymbolTable& st, const Scope* scope, 
     if (literal_call) by_return_type();
     else if (is_value_literal(bare)) category = refbind::Category::PRValue;
     if (category == refbind::Category::Unknown) category = arg_category(e, t.get(), st, scope);
+    // `f<int>`: an expression that names a function is an lvalue ([expr.prim.id.unqual]/3).
+    if (category == refbind::Category::Unknown && t->kind == NodeKind::FunctionType) category = refbind::Category::LValue;
     // A call not resolved yet is what its return type says ([expr.call]/13). A
     // pointer may be the decayed array of an `auto&`.
     if (category == refbind::Category::Unknown && bare.kind == NodeKind::CallExpr

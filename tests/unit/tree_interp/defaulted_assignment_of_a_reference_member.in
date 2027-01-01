@@ -1,0 +1,18 @@
+// #3531, [class.copy.assign]/7: a defaulted `operator=` is deleted where a member is a reference or constant.
+struct Refers { int& m; Refers& operator=(Refers&) = default; };
+struct Constant { const int m = 0; Constant& operator=(const Constant&) = default; };
+struct Plain { int m; Plain& operator=(Plain&) = default; };
+struct Binds { int* m; Binds& operator=(const Binds&) = default; };
+template <class T> struct Of { T& m; Of& operator=(const Of&) = default; };
+template <class T> constexpr bool assigns = requires (T a) { a = a; };
+
+int main() {
+    if (assigns<Refers>) return 50;
+    if (assigns<Constant>) return 51;
+    if (!assigns<Plain>) return 52;
+    if (assigns<Of<int>>) return 53;
+    if (!assigns<Binds>) return 54;
+    Plain a{1}, b{42};
+    a = b;
+    return a.m;
+}
