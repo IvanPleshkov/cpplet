@@ -1233,8 +1233,8 @@ ScalarConversionPick pick_scalar_conversion(const ScalarConversionQuery& q) {
                      && dst->pointee == (yt->kind == TypeKind::Array ? yt->array.elem : yt)) r = kScalarConvExact;
         }
         // `std::nullptr_t` lowers to the type of `void*`, but converts to every pointer
-        // ([conv.ptr]/1).
-        if (r <= 0 && dst->kind == TypeKind::Pointer) {
+        // ([conv.ptr]/1) and to every pointer to member ([conv.mem]/1).
+        if (r <= 0 && (dst->kind == TypeKind::Pointer || dst->member_of)) {
             const Node* t = m->ret_type_ast;
             while (t && (t->kind == NodeKind::QualifiedType || t->kind == NodeKind::ReferenceType)
                    && !t->children.empty()) {
@@ -1822,6 +1822,8 @@ int ctor_param_score(const ::target::TargetInfo& ti, const Function& ctor,
         // Any other arg type fails to bind to nullptr_t.
         return -1;
     }
+    // `nullptr` converts to a pointer to member as to a pointer ([conv.mem]/1).
+    if (arg_is_null_constant && pt && pt->member_of && at && at->kind == TypeKind::Pointer && !at->member_of) return 60;
     // [conv.ptr]/2: a pointer to a function converts to no object pointer,
     // `void*` among them; which function it is does not matter.
     if (at && pt && pt->kind == TypeKind::Pointer && !pt->member_of && pt->pointee

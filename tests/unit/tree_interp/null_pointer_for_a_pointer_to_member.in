@@ -1,0 +1,25 @@
+// #3515: `nullptr` converts to a pointer to a member for the parameter of a constructor ([conv.mem]/1).
+struct S { int m = 5; int f() { return 1; } };
+struct Y { int k; Y(int S::*p) : k(p ? 2 : 42) {} };
+struct F { int k; F(int (S::*p)()) : k(p ? 2 : 42) {} };
+struct Z { int k; Z(int S::*) : k(1) {} Z(int*) : k(2) {} Z(decltype(nullptr)) : k(42) {} };
+struct W { int k; W(const int S::*p = nullptr) : k(p ? 2 : 42) {} };
+int by_value(Y y) { return y.k; }
+Y returned() { return nullptr; }
+
+int main() {
+    Y a = nullptr, b(nullptr), c{nullptr}, d = {nullptr}, e = 0, f[1] = {nullptr};
+    if (a.k != 42 || b.k != 42 || c.k != 42 || d.k != 42 || e.k != 42 || f[0].k != 42) return 50;
+    F g = nullptr;
+    Z h = nullptr;
+    W i = nullptr, j;
+    if (g.k != 42 || h.k != 42 || i.k != 42 || j.k != 42) return 51;
+    const auto null = nullptr;
+    Y k = null;
+    Y* l = new Y(nullptr);
+    if (k.k != 42 || l->k != 42) return 52;
+    delete l;
+    if (by_value(nullptr) != 42 || returned().k != 42 || static_cast<Y>(nullptr).k != 42) return 53;
+    Y m = &S::m;
+    return m.k == 2 ? 42 : 54;
+}

@@ -8276,6 +8276,14 @@ private:
                                      moves ? InitCategory::Rvalue
                                            : InitCategory::Lvalue);
         }
+        // `operator nullptr_t()` for a pointer to member: a null one has a representation of its own ([conv.mem]/1).
+        const TypePtr given = op_fn->return_type->kind == TypeKind::Reference ? op_fn->return_type->pointee : op_fn->return_type;
+        if (dst->member_of && given && !given->member_of) {
+            auto null = make_node(IrKind::Convert, src);
+            null->type = dst;
+            null->children.push_back(to_rvalue(std::move(call)));
+            return null;
+        }
         return call;
     }
 

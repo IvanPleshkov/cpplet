@@ -1,0 +1,35 @@
+// #3531, [over.ics.rank]/2.1: what an ellipsis takes is taken worse than by a template, by a list or by
+// a conversion function.
+struct C0 { int a; };
+template <class T> struct W0 { template <class U> W0(U) {} };
+struct M { int n; M(W0<int>, ...) : n(50) {} template <class T> M(W0<int>, T) : n(42) {} };
+struct N { int n; template <class T> N(W0<int>, T) : n(42) {} N(W0<int>, ...) : n(50) {} };
+int f(W0<int>, ...) { return 50; }
+template <class T> int f(W0<int>, T) { return 42; }
+
+template <class M> int all() {
+    const C0 c{1};
+    M a(1, c), b(W0<int>(1), c), d(1, 2), e = {nullptr, c};
+    M* p = new M(nullptr, c);
+    const int worst = (a.n != 42) + (b.n != 42) + (d.n != 42) + (e.n != 42) + (p->n != 42) + (M(nullptr, c).n != 42);
+    delete p;
+    return worst;
+}
+
+// The conversion function makes the object, the ellipsis would only look at it.
+struct T { int k; T() : k(0) {} T(int i) : k(i) {} T(...) : k(1) {} };
+struct S { operator T() const { return T(42); } };
+T made() { S s; return s; }
+int taken(T t) { return t.k; }
+
+int main() {
+    if (all<M>()) return 50;
+    if (all<N>()) return 51;
+    if (f(nullptr, C0{1}) != 42) return 52;
+    S s;
+    T t = s;
+    if (t.k != 42) return 53;
+    if (made().k != 42) return 54;
+    if (taken(s) != 42) return 55;
+    return 42;
+}

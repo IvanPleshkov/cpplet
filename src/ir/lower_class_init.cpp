@@ -6566,6 +6566,14 @@ Function* Lowerer::rank_udc_template_against_concrete(
     constexpr int kBetterSequenceMargin = 10;
     bool better = false, worse = false;
     for (std::size_t i = 0; i < arg_types.size(); ++i) {
+        // An ellipsis takes an argument worse than any parameter does ([over.ics.rank]/2.1).
+        const auto by_ellipsis = [&](const Function& f) {
+            return i + 1 >= f.params.size() && callable_select::ctor_has_c_ellipsis(f); };
+        if (by_ellipsis(*concrete) || by_ellipsis(*tf)) {
+            better = better || !by_ellipsis(*tf);
+            worse = worse || !by_ellipsis(*concrete);
+            continue;
+        }
         const TypePtr cp = ctor_param_at(*concrete, i);
         const TypePtr tp = ctor_param_at(*tf, i);
         if (!cp || !tp) return concrete;   // a default / ellipsis position
@@ -7097,13 +7105,16 @@ bool SemanticBindingVeto::selects(const Function& ctor, bool allow_explicit) con
     }
     const Node*& chosen = selected_.ctor[allow_explicit];
     if (!std::exchange(selected_.known[allow_explicit], true)) {
-        for (std::size_t i = 0; i < args.size(); ++i)
-            if (!args[i] || !facts_for(i)) return false;
         std::vector<NodePtr> made;
+        std::vector<const Node*> given = ranked_args(made);
+        for (std::size_t i = 0; i < args.size(); ++i) {
+            if (!args[i] && i < lists.size() && lists[i]) given[i] = lists[i];
+            else if (!args[i] || !facts_for(i)) return false;
+        }
         const Scope* const cs = st->scope_for(cls->ast_back);
         const ::Declaration* const decl = cs ? cs->owning_decl : nullptr;
         const ::Declaration* const best =
-            decl ? best_constructor_if_plain(*decl, ranked_args(made), *st, scope, reg, allow_explicit) : nullptr;
+            decl ? best_constructor_if_plain(*decl, given, *st, scope, reg, allow_explicit) : nullptr;
         chosen = best ? best->ast_node.get() : nullptr;
     }
     return chosen == ctor.ast_back;

@@ -3911,6 +3911,13 @@ std::optional<ConvertingConstructor> converting_constructor_for(const Node& arg,
     if (!pick.template_decl && !pick.concrete) return std::nullopt;
     NodePtr signature;
     const Node* const param = chosen_param_type(pick, 0, st, signature);
+    if (const Declaration* const by = pick.template_decl ? pick.template_decl : pick.concrete;
+        !param && decl_has_c_ellipsis(*by)) {
+        ConvertingConstructor out;   // `T(...)`: every other conversion is better ([over.ics.rank]/2.1)
+        out.converts = true;
+        out.chosen = by;
+        return out;
+    }
     const NodePtr from = infer_operand_type(arg, st, scope, registry);
     if (!param || !from) return std::nullopt;
     NodePtr type = deep_copy(*param);
