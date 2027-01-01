@@ -4600,15 +4600,27 @@ static NodePtr fold_intrinsic_call(const Node& call, SymbolTable& st, std::strin
             // alias, not the decltype.
             if (a->kind == NodeKind::NameRef
                 || a->kind == NodeKind::QualifiedName) {
-                const Node* peeled = walk_aliases(a);
-                if (peeled && peeled != a
-                    && peeled->kind == NodeKind::DecltypeExpr) {
-                    stage(deep_copy(*peeled));
-                } else if (peeled && peeled->kind == NodeKind::TemplateId && template_id_names_alias_template(*peeled)
-                           && !contains_dependent_node(*peeled)) {
-                    // `using I = iterator_t<V>;`, where the alias template is a `decltype`.
-                    NodePtr type = try_reduce_alias_template_id(*peeled, st);
-                    if (type && type->kind == NodeKind::DecltypeExpr) stage(std::move(type));
+                // `using I = iterator_t<V>;`, where the alias template is a `decltype`, and `using P = remove_cvref_t<Q>;`
+                // with `using Q = decltype(x);`: an alias template names an alias again.
+                const long guesses = undecided_alias_pick_count();
+                NodePtr reduced;
+                const Node* named = a;
+                for (int hop = 0; hop < 16 && named; ++hop) {
+                    if (named->kind == NodeKind::NameRef || named->kind == NodeKind::QualifiedName) {
+                        const Node* const peeled = walk_aliases(named);
+                        if (peeled == named) break;
+                        named = peeled;
+                    } else if (named->kind == NodeKind::TemplateId && template_id_names_alias_template(*named)
+                               && !contains_dependent_node(*named)) {
+                        reduced = try_reduce_alias_template_id(*named, st);
+                        named = reduced.get();
+                    } else {
+                        break;
+                    }
+                }
+                if (named && named != a && named->kind == NodeKind::DecltypeExpr) {
+                    if (undecided_alias_pick_count() != guesses && (!t_final_fold || waits_for_a_value())) return nullptr;
+                    stage(deep_copy(*named));
                 }
             }
             // #2729 — a member of a template-id over a `decltype`

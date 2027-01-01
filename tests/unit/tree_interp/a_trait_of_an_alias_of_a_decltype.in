@@ -1,0 +1,42 @@
+// `using Q = decltype(x); using P = remove_cvref_t<Q>;`: a trait of `P` is the one of the type of `x`, however many
+// names are between. `__is_same(P, int)` and the variable template over it were false.
+template <class T> struct plain { using type = T; };
+template <class T> struct plain<T&> { using type = T; };
+template <class T> struct plain<T&&> { using type = T; };
+template <class T> using plain_t = typename plain<T>::type;
+template <class T> using same_t = T;
+template <class T> constexpr bool is_int_v = __is_same(T, int);
+template <class T> constexpr bool is_class_v = __is_class(T);
+template <class T> constexpr bool is_enum_v = __is_enum(T);
+struct S { int a; };
+enum class E { e };
+
+int main() {
+    int x = 3;
+    int& r = x;
+    const int& c = x;
+    S s{1};
+    E e = E::e;
+    using Q = decltype(x);
+    using P = plain_t<Q>;
+    using O = P;
+    if (!is_int_v<Q> || !is_int_v<P> || !is_int_v<O> || !is_int_v<same_t<P>>) return 50;
+    if (!__is_same(P, int) || !__is_same(O, int) || __is_same(P, long)) return 51;
+    using R = decltype(r);
+    using C = decltype(c);
+    if (is_int_v<R> || !is_int_v<plain_t<R>> || is_int_v<plain_t<C>> || !__is_same(plain_t<C>, const int)) return 52;
+    using PR = plain_t<R>;
+    using PC = plain_t<C>;
+    if (!is_int_v<PR> || is_int_v<PC>) return 53;
+    using K = decltype(s);
+    using PK = plain_t<K>;
+    if (!is_class_v<PK> || is_class_v<P> || !is_class_v<same_t<PK>>) return 54;
+    using N = decltype(e);
+    using PN = plain_t<N>;
+    if (!is_enum_v<PN> || is_enum_v<P> || is_class_v<PN>) return 55;
+    using M = decltype(s.a);
+    using PM = plain_t<M>;
+    if (!is_int_v<PM>) return 56;
+    if constexpr (is_int_v<PM> && is_class_v<PK>) return r + c + x == 9 ? 42 : 57;
+    else return 58;
+}
