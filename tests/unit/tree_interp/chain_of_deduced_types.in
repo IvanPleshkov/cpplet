@@ -1,0 +1,84 @@
+// Each link asks for the type of the one before, several times: the work must not double with each.
+template <class A, class B> struct is_same { static constexpr bool value = false; };
+template <class A> struct is_same<A, A> { static constexpr bool value = true; };
+template <bool, class A, class B> struct conditional { using type = A; };
+template <class A, class B> struct conditional<false, A, B> { using type = B; };
+template <class T> struct Box { T v; Box(T x) : v(x) {} };
+template <class T> struct Hold { T t; };
+template <class C> typename conditional<is_same<C, Box<int>>::value, short, long long>::type f(int) { return 3; }
+
+int plain() {
+    int c0 = 1;
+    using B1 = decltype(Box(c0));
+    auto c1 = f<B1>(1);
+    using B2 = decltype(Box(c1));
+    auto c2 = f<B2>(1);
+    using B3 = decltype(Box(c2));
+    auto c3 = f<B3>(1);
+    using B4 = decltype(Box(c3));
+    auto c4 = f<B4>(1);
+    using B5 = decltype(Box(c4));
+    auto c5 = f<B5>(1);
+    using B6 = decltype(Box(c5));
+    auto c6 = f<B6>(1);
+    using B7 = decltype(Box(c6));
+    auto c7 = f<B7>(1);
+    using B8 = decltype(Box(c7));
+    auto c8 = f<B8>(1);
+    using B9 = decltype(Box(c8));
+    auto c9 = f<B9>(1);
+    using B10 = decltype(Box(c9));
+    auto c10 = f<B10>(1);
+    using B11 = decltype(Box(c10));
+    auto c11 = f<B11>(1);
+    using B12 = decltype(Box(c11));
+    auto c12 = f<B12>(1);
+    using B13 = decltype(Box(c12));
+    auto c13 = f<B13>(1);
+    using B14 = decltype(Box(c13));
+    auto c14 = f<B14>(1);
+    using B15 = decltype(Box(c14));
+    auto c15 = f<B15>(1);
+    return sizeof(c1) * 10 + sizeof(c15);
+}
+template <class T> int in_template(T t) {
+    Hold<T> h{t};
+    auto c0 = h.t;
+    using B1 = decltype(Box(c0));
+    auto c1 = f<B1>(1);
+    using B2 = decltype(Box(c1));
+    auto c2 = f<B2>(1);
+    using B3 = decltype(Box(c2));
+    auto c3 = f<B3>(1);
+    using B4 = decltype(Box(c3));
+    auto c4 = f<B4>(1);
+    using B5 = decltype(Box(c4));
+    auto c5 = f<B5>(1);
+    using B6 = decltype(Box(c5));
+    auto c6 = f<B6>(1);
+    using B7 = decltype(Box(c6));
+    auto c7 = f<B7>(1);
+    using B8 = decltype(Box(c7));
+    auto c8 = f<B8>(1);
+    using B9 = decltype(Box(c8));
+    auto c9 = f<B9>(1);
+    using B10 = decltype(Box(c9));
+    auto c10 = f<B10>(1);
+    using B11 = decltype(Box(c10));
+    auto c11 = f<B11>(1);
+    using B12 = decltype(Box(c11));
+    auto c12 = f<B12>(1);
+    using B13 = decltype(Box(c12));
+    auto c13 = f<B13>(1);
+    using B14 = decltype(Box(c13));
+    auto c14 = f<B14>(1);
+    using B15 = decltype(Box(c14));
+    auto c15 = f<B15>(1);
+    return sizeof(c1) * 10 + sizeof(c15);
+}
+
+int main() {
+    if (plain() != 28) return 50;
+    if (in_template(1) != 28) return 51;
+    return 42;
+}

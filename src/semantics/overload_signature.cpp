@@ -2533,6 +2533,16 @@ int rank_template_candidate(const Declaration& cand,
         return kRankIncompat;
     };
     const long signature_waited_before = class_requests_waited_for();
+    // `f<B>(1)` with `using B = decltype(Box(h.t))`: `enable_if<same<B, Box<int>>>` needs the type.
+    if (undecided && !dependent) {
+        bool waits = false;
+        (void)name_types_of_expression_arguments(out_mapping, out_pack_mapping, out_storage, st, scope, waits);
+        if (waits) {
+            note_class_request_waited_for();
+            *undecided = true;
+            return kRankIncompat;
+        }
+    }
     // #2150 — a USED default template argument that is provably
     // ill-formed after substitution removes the candidate.
     if (used_template_default_prunes(template_decl, out_mapping,

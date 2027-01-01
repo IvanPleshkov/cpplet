@@ -78,7 +78,15 @@ bool may_be_a_reference_in_an_instance(const Node& type) {
 NodePtr ctad_argument_type(const Node& arg, SymbolTable& st, const Scope* scope, bool* lvalue = nullptr) {
     if (typed_by_a_dependent_call(arg)) return nullptr;   // `Box(g(t))` in a template: each instance finds its own `g`
     UnevaluatedOperandScope typing(scope);
+    const long guesses = undecided_alias_pick_count();
     NodePtr type = infer_operand_type(arg, st, scope);
+    // `Box a(f<B>(1));` with `template <class C> cond_t<is_same<C, Box<int>>::value, int, double> f(int);`, before `B` has a
+    // type: taken on a guess when no later round knows better.
+    if (const InstanceRegistry* const registry = st.instance_registry();
+        undecided_alias_pick_count() != guesses && registry && !registry->arguments_are_final()) {
+        registry->note_argument_without_verdict();
+        return nullptr;
+    }
     // `Box{…}` whose own arguments are not deduced yet has no type, and
     // `Box{…}.get()` has one in terms of the parameters of `Box`.
     const Node* named = type.get();

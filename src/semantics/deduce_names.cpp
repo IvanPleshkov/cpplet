@@ -360,11 +360,25 @@ struct AutoTypes {
         NodePtr type;                      // null: not asked for since its initializer was resolved, or none yet
         std::size_t none_with = 0;         // "none yet" was the answer with so many instances
         bool waits = false, guesses = false;
+        int cut_at = 0;                    // cut short by `kMaxAutoChain`, asked at this depth (from 1)
     };
     int users = 0;
     std::unordered_map<std::uint64_t, Answer> known;
+    // The answers of one question (`DecltypeAnswersKept`), where nobody keeps the others: each link of `auto a = f<decltype(b)>(1);
+    // auto c = f<decltype(a)>(1);` asks several times for the one before.
+    std::unordered_map<std::uint64_t, Answer> of_question;
+    unsigned long question = 0;
+    std::size_t instances = 0;
 };
 thread_local AutoTypes t_auto_types;
+// A type read from the initializer of a variable, whose type is read from the initializer of a variable, and so on.
+constexpr int kMaxAutoChain = 8;
+thread_local int t_auto_chain = 0;
+thread_local long t_auto_chains_cut = 0;
+void cut_auto_chain() {
+    note_cut_evaluation();
+    ++t_auto_chains_cut;
+}
 
 }  // namespace
 
@@ -380,10 +394,29 @@ NodePtr infer_through_auto_init(const Declaration& d, SymbolTable& st, const Sco
             return nullptr;
         }
     }
+    const unsigned long question = DecltypeAnswersKept::question();
+    if (t_auto_types.question != question || t_auto_types.instances != instances()) {
+        // (`clear()` would write all the buckets that a large question has left.)
+        if (!t_auto_types.of_question.empty()) decltype(t_auto_types.of_question)().swap(t_auto_types.of_question);
+        t_auto_types.question = question;
+        t_auto_types.instances = instances();
+    }
+    if (const auto it = question && d.ast_node ? t_auto_types.of_question.find(d.ast_node->serial) : t_auto_types.of_question.end();
+        it != t_auto_types.of_question.end() && (!it->second.cut_at || t_auto_chain + 1 >= it->second.cut_at)) {   // (Nearer, it sees more.)
+        if (it->second.cut_at) cut_auto_chain();
+        if (it->second.waits) note_class_request_waited_for();
+        if (it->second.guesses) note_undecided_alias_pick();
+        return it->second.type ? deep_copy(*it->second.type) : nullptr;
+    }
     const long cuts = cut_evaluation_count(), waits = class_requests_waited_for();
-    const long guesses = undecided_alias_pick_count();
+    const long guesses = undecided_alias_pick_count(), chains_cut = t_auto_chains_cut;
     const std::size_t before = instances();
     NodePtr type = read_auto_from_init(d, st, scope);
+    if (question && d.ast_node && cut_evaluation_count() - cuts == t_auto_chains_cut - chains_cut && before == instances()
+        && question == DecltypeAnswersKept::question())
+        t_auto_types.of_question[d.ast_node->serial] = {type ? deep_copy(*type) : nullptr, before, waits != class_requests_waited_for(),
+                                                        guesses != undecided_alias_pick_count(),
+                                                        chains_cut != t_auto_chains_cut ? t_auto_chain + 1 : 0};
     if (const auto it = kept(); it != t_auto_types.known.end()) {
         if (type) it->second.type = deep_copy(*type);
         else if (cuts == cut_evaluation_count() && before == instances())
@@ -415,12 +448,11 @@ NodePtr read_auto_from_init(const Declaration& d, SymbolTable& st, const Scope* 
     // `auto x = x;` is ill-formed, but a malformed tree could still
     // hand us a cycle; cap the chain depth rather than recursing on
     // the native stack.
-    static thread_local int depth = 0;
-    if (depth >= 8) {
-        note_cut_evaluation();
+    if (t_auto_chain >= kMaxAutoChain) {
+        cut_auto_chain();
         return nullptr;
     }
-    ++depth;
+    ++t_auto_chain;
     // The member for `[v = e]` is declared in the closure, `e` is written
     // outside of it, where a name may be a capture of the lambda around.
     const bool of_closure = d.owning_scope && d.owning_scope->kind == ScopeKind::Class
@@ -436,7 +468,7 @@ NodePtr read_auto_from_init(const Declaration& d, SymbolTable& st, const Scope* 
     inferred = qualify_member_expression_type(
         std::move(inferred), *vd->children[2],
         DecltypeCategoryContext{&st, init_scope, st.instance_registry()});
-    --depth;
+    --t_auto_chain;
     if (!inferred) return nullptr;
     if (type_mentions_dependent(*inferred)) return nullptr;
     // #2678 r5 — CTAD has not run on the initializer yet (`auto p =
@@ -844,6 +876,13 @@ bool names_local_hidden_from(const Node& operand, SymbolTable& st,
                 const Scope* const other = function_around(found->owning_scope);
                 if (other && other != function_around(pin->owning_scope)) return true;
             }
+            // `decltype(b)` of an instance asked from the pattern: `auto b = Box(x);` has its type in the instance only.
+            const auto has_type = [](const Declaration& d) {
+                return d.ast_node && !d.ast_node->children.empty() && d.ast_node->children[0]
+                    && !type_contains_auto_anchor(*d.ast_node->children[0]) && !tree_has_dependent_name_ref(*d.ast_node->children[0]);
+            };
+            if (found && found != pin && found->ast_node && copy_of(found->ast_node, pin->ast_node)
+                && has_type(*pin) && !has_type(*found)) return true;
         }
     }
     for (const auto& c : operand.children) {

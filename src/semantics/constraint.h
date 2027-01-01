@@ -142,6 +142,11 @@ ConstraintResult evaluate_constraint(const Node& expr,
 // [`->` type-constraint]), or a single simple requirement. 0 past the end.
 std::size_t requirement_extent(const Node& body, std::size_t i);
 
+// Puts `Box<char>` in for the argument `decltype(Box(x))` or `Box<decltype(x.t)>`, or for an alias of one. `waits`: such a type
+// is not known before an instance is made. True where an argument has changed.
+bool name_types_of_expression_arguments(SubstitutionMap& mapping, SubstitutionPackMap& packs, std::vector<NodePtr>& storage,
+                                        SymbolTable& st, const Scope* scope, bool& waits);
+
 // A declaration's associated constraints ([temp.constr.decl]/3) — the
 // head root, then the trailing root, conjoined with the same Kleene
 // `&&` as a written `head && trailing` (#2715). The ONE evaluator of

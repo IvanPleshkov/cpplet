@@ -1415,12 +1415,103 @@ const Node* innermost_name(const Node& type) {
     return t->kind == NodeKind::NameRef || t->kind == NodeKind::QualifiedName ? t : nullptr;
 }
 
+// `arg` with `type` in place of the name behind its references, pointers and cv.
+NodePtr with_innermost_name(const Node& arg, const Node& type) {
+    NodePtr out = deep_copy(arg);
+    NodePtr* at = &out;
+    while (innermost_name(**at) != at->get()) at = &(*at)->children[0];
+    *at = deep_copy(type);
+    return out;
+}
+
 // Does `n` make an object of a class template whose arguments are not deduced yet: `Box(dv<T>())`?
 bool makes_undeduced_class(const Node& n, const Scope* scope) {
     return ((n.kind == NodeKind::CallExpr || n.kind == NodeKind::NewExpr) && !n.children.empty() && n.children[0]
             && semantics::is_undeduced_class(*n.children[0], scope))
         || std::any_of(n.children.begin(), n.children.end(),
                        [&](const NodePtr& c) { return c && makes_undeduced_class(*c, scope); });
+}
+
+bool answer_decltypes(NodePtr& slot, SymbolTable& st, const Scope* scope);
+bool holds_decltype(const Node& n);
+
+// The type that the argument `arg` is, behind its aliases.
+const Node& type_of_argument(const Node& arg, SymbolTable& st, const Scope* scope) {
+    const Node* const named = innermost_name(arg);
+    const Node* const type = named ? peel_type_alias_chain(named, st, scope, st.instance_registry()) : nullptr;
+    return type ? *type : arg;
+}
+
+// Is a `decltype` in `n` written in the head of a template: `class X = decltype((dv<T>(), 0))`? The functions in it are looked
+// up there, not at the call (`substitute_template_param_default`).
+bool written_in_a_template_head(const Node& n) {
+    return (n.kind == NodeKind::DecltypeExpr && n.decltype_definition_scope
+            && n.decltype_definition_scope->kind == ScopeKind::TemplateParams)
+        || std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return c && written_in_a_template_head(*c); });
+}
+
+// Does `n` hold a name that means nothing yet, or a variable of a template: `decltype(x)` after `for (auto&& x : rg)`? In the
+// template it never has a type, and the names of an instance are bound in the next round.
+bool holds_unbound_name(const Node& n) {
+    if (n.kind == NodeKind::NameRef)
+        return !n.resolved_decl || (n.resolved_decl->kind == DeclKind::Variable && scope_inside_template(n.resolved_decl->owning_scope));
+    if (n.kind == NodeKind::QualifiedName) return false;
+    const std::size_t count = n.kind == NodeKind::MemberAccess ? 1 : n.children.size();
+    return std::any_of(n.children.begin(), n.children.begin() + std::min(count, n.children.size()),
+                       [](const NodePtr& c) { return c && holds_unbound_name(*c); });
+}
+
+// Does `n` make an object of a class that no guide gives, `P('a', 1)` with one parameter `T` for both?
+bool deduces_no_class(const Node& n, SymbolTable& st, const Scope* scope) {
+    return (n.kind == NodeKind::CallExpr && !n.children.empty() && n.children[0] && semantics::is_undeduced_class(*n.children[0], scope)
+            && construction_provably_ill_formed(st, n, scope))
+        || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && deduces_no_class(*c, st, scope); });
+}
+
+// Is the argument `decltype(Box(x))` or `Box<decltype(id(x))>`, or an alias of one?
+bool is_type_of_an_expression(const Node& arg, SymbolTable& st, const Scope* scope) {
+    const Node& type = type_of_argument(arg, st, scope);
+    return (holds_decltype(type) || makes_undeduced_class(type, scope)) && !tree_has_dependent_name_ref(type)
+        && !written_in_a_template_head(type);
+}
+
+bool holds_type_of_an_expression(const SubstitutionMap& mapping, const SubstitutionPackMap& packs, SymbolTable& st, const Scope* scope) {
+    const auto is = [&](const Node* arg) { return arg && is_type_of_an_expression(*arg, st, scope); };
+    return std::any_of(mapping.begin(), mapping.end(), [&](const auto& m) { return is(m.second); })
+        || std::any_of(packs.begin(), packs.end(), [&](const auto& p) { return std::any_of(p.second.begin(), p.second.end(), is); });
+}
+
+// Puts the types in for such arguments: `Box<char>` for `decltype(Box(x))`. `waits`: one of them has no type yet, because
+// `x` has none before an instance is made (#3552): a constraint that reads such an argument has no value, and a call is
+// not ranked by it. True where an argument has changed.
+bool name_types_of_expressions(SubstitutionMap& mapping, SubstitutionPackMap& packs, std::vector<NodePtr>& storage,
+                               SymbolTable& st, const Scope* scope, bool& waits) {
+    bool changed = false;
+    const auto name = [&](const Node*& arg) {
+        if (!arg || !is_type_of_an_expression(*arg, st, scope)) return;
+        const Node& of = type_of_argument(*arg, st, scope);
+        NodePtr out = deep_copy(of);
+        const bool deduces = makes_undeduced_class(of, scope);
+        if (deduces && (!semantics::deduce_classes_in(st, *out, scope) || makes_undeduced_class(*out, scope))) {
+            waits = waits || !deduces_no_class(*out, st, scope);   // (A default that is ill-formed removes the function.)
+            return;
+        }
+        if (!answer_decltypes(out, st, scope)) {
+            // `decltype(b)` of an `auto b = Box(h.t);` that has no type yet. In the last round nobody knows it.
+            const InstanceRegistry* const registry = st.instance_registry();
+            const bool later = registry && !registry->arguments_are_final();
+            if (later && !holds_unbound_name(of)) registry->note_argument_without_verdict();   // (It costs a round.)
+            waits = waits || deduces || later;
+            return;
+        }
+        storage.push_back(&of != arg ? with_innermost_name(*arg, *out) : std::move(out));
+        arg = storage.back().get();
+        changed = true;
+    };
+    for (auto& [parameter, arg] : mapping) name(arg);
+    for (auto& [parameter, args] : packs)
+        for (const Node*& arg : args) name(arg);
+    return changed;
 }
 
 // Is `type`, through its aliases, a member of a class that is still to be instantiated:
@@ -1562,6 +1653,8 @@ ConstraintResult eval_concept_id(const Node& tid,
                                      scope, &waits, &guessed)) {
         return waits ? ConstraintResult{true, nullptr, true} : ConstraintResult{false, &tid};
     }
+    bool class_waits = false;
+    (void)name_types_of_expressions(inner_mapping, inner_packs, storage, st, scope, class_waits);
     ConstraintResult result = kept_satisfaction(satisfaction_key(address(cd), inner_mapping, inner_packs, scope), tid, inner_mapping, inner_packs, st, scope,
                              [&]() -> ConstraintResult {
         static thread_local int depth = 0;
@@ -1571,7 +1664,12 @@ ConstraintResult eval_concept_id(const Node& tid,
         const Scope* const written = tid.requires_definition_scope;
         const SubstitutionContext written_in(written && !scope_of_a_concept(written)
             ? scope_in_instance(written, scope) : nullptr);
-        return evaluate_constraint(*ce, inner_mapping, inner_packs, st, scope);
+        ConstraintResult r = evaluate_constraint(*ce, inner_mapping, inner_packs, st, scope);
+        if (class_waits) {
+            note_class_request_waited_for();
+            r.undecided = true;
+        }
+        return r;
     });
     // `C<value_t<I>>` with an alias read from a specialization that is taken on a guess: the type is one, too.
     if (guessed && !result.satisfied) result.undecided = true;
@@ -4613,7 +4711,8 @@ bool answer_decltypes(NodePtr& slot, SymbolTable& st, const Scope* scope) {
     if (slot->kind == NodeKind::DecltypeExpr) {
         NodePtr type = infer_decltype_type(*slot, st, scope, st.instance_registry());
         if (!type || type_contains_auto_anchor(*type) || tree_has_dependent_name_ref(*type)
-            || holds_decltype(*type)) return false;
+            || holds_decltype(*type) || semantics::is_undeduced_class(*type, scope)
+            || semantics::has_undeduced_argument(*type, scope)) return false;
         slot = std::move(type);
         return true;
     }
@@ -5247,7 +5346,9 @@ bool fold_sizeof_in_place(Node& n, SymbolTable& st, const Scope* scope,
         }
     }
     if (type_has_no_size(*operand, st, scope)) return false;
-    if (operand->kind == NodeKind::TemplateId) (void)request_class_instance(*operand, st);
+    // `sizeof(B)` with `using B = Box<T>;` of the caller, too.
+    if (const Node* const named = peel_type_alias_chain(operand, st, scope, st.instance_registry());
+        named && named->kind == NodeKind::TemplateId && !tree_has_dependent_name_ref(*named)) (void)request_class_instance(*named, st);
     semantics::AstLayoutRefusal refusal;
     const std::int64_t v =
         n.keyword_id == KeywordId::Alignof
@@ -6162,14 +6263,16 @@ private:
         const Node* const type = name ? peel_type_alias_chain(name, st, scope, st.instance_registry()) : nullptr;
         if (!type || type == name || (type->kind != NodeKind::PointerType && type->kind != NodeKind::BuiltinType)
             || tree_has_dependent_name_ref(*type)) return nullptr;
-        NodePtr out = deep_copy(arg);
-        NodePtr* at = &out;
-        while (innermost_name(**at) != at->get()) at = &(*at)->children[0];
-        *at = deep_copy(*type);
-        return out;
+        return with_innermost_name(arg, *type);
     }
 };
 }  // namespace
+
+bool name_types_of_expression_arguments(SubstitutionMap& mapping, SubstitutionPackMap& packs, std::vector<NodePtr>& storage,
+                                        SymbolTable& st, const Scope* scope, bool& waits) {
+    return holds_type_of_an_expression(mapping, packs, st, scope)
+        && name_types_of_expressions(mapping, packs, storage, st, scope, waits);
+}
 
 // Every candidate of a call asks, and the operators of the library have the same candidates each time: an answer is kept
 // for the same constraints, the same arguments and the same place. It is stale when an instance is added, and gone with
@@ -6182,6 +6285,20 @@ ConstraintResult evaluate_associated_constraints(
     if (!c.first()) return judge_associated_constraints(c, mapping, pack_mapping, st, scope);
     const NamedArguments named(mapping, st, scope);
     if (named.changed()) return evaluate_associated_constraints(c, named.mapping, pack_mapping, st, scope);
+    if (holds_type_of_an_expression(mapping, pack_mapping, st, scope)) {
+        SubstitutionMap types = mapping;
+        SubstitutionPackMap packs = pack_mapping;
+        std::vector<NodePtr> storage;
+        bool waits = false;
+        const bool changed = name_types_of_expressions(types, packs, storage, st, scope, waits);
+        if (waits) {
+            ConstraintResult r = judge_associated_constraints(c, types, packs, st, scope);
+            note_class_request_waited_for();
+            r.undecided = true;
+            return r;
+        }
+        if (changed) return evaluate_associated_constraints(c, types, packs, st, scope);
+    }
     const auto judge = [&] { return judge_associated_constraints(c, mapping, pack_mapping, st, scope); };
     const auto written = [](const Node* n) { return n ? address(n) + ':' + std::to_string(n->serial) : std::string(); };
     const std::string key = satisfaction_key(written(c.head) + '&' + written(c.trailing) + ':'

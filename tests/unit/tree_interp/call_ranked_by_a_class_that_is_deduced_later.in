@@ -1,0 +1,110 @@
+// A call `f<B>(1)` whose constraint reads a class that is known in an instance only, `using B = decltype(Box(h.t));`: what takes
+// its type from the call takes it from the function that is called, not from the one that was chosen before `B` was known.
+template <class T> struct Box { T v; Box(T x) : v(x) {} };
+template <class T> struct Hold { T t; T get() const { return t; } };
+template <class A, class B> struct Two { A first; B second; };
+template <class T> T id(T t) { return t; }
+template <class A, class B> inline constexpr bool same = false;
+template <class A> inline constexpr bool same<A, A> = true;
+
+template <class C> concept NotIntBox = !same<C, Box<int>>;
+template <class C> requires (!NotIntBox<C>) int f(int) { return 1; }
+template <class C> requires NotIntBox<C> double f(int) { return 2.5; }
+// The constrained one is the better one where its condition holds.
+template <class C> double g(int) { return 2.5; }
+template <class C> requires (sizeof(C) == 4) int g(int) { return 1; }
+
+// The result is twice the value of the call, in the type that was taken from it: 2 for an `int`, 5 for a `double`.
+template <class T> int deduced_class(T x) {
+    using B = decltype(Box(Hold<T>{x}.get()));
+    Box a(f<B>(1));
+    return int(2 * a.v);
+}
+template <class T> int in_a_branch(T x) {
+    using B = decltype(Box(Hold<T>{x}.get()));
+    if constexpr (NotIntBox<B>) {
+        Box a(f<B>(1));
+        return int(2 * a.v);
+    } else {
+        return int(2 * f<B>(1));
+    }
+}
+template <class T> int placeholder(T x) {
+    Hold<T> h{x};
+    using B = decltype(Box(h.t));
+    auto a = f<B>(1);
+    return int(2 * a);
+}
+template <class T> int of_a_member(T x) {
+    Hold<T> h{x};
+    Box a = g<decltype(Box(h.t))>(1);
+    return int(2 * a.v);
+}
+template <class T> int class_with_the_type(T x) {
+    Hold<T> h{x};
+    using B = Box<decltype(h.t)>;
+    auto a = g<B>(1);
+    return int(2 * a);
+}
+template <class T> int of_an_object(T x) {
+    auto b = Box(x);
+    Box a = f<decltype(b)>(1);
+    return int(2 * a.v);
+}
+template <class T> int size_of_an_alias(T) {
+    using B = Box<T>;
+    auto a = g<B>(1);
+    return int(2 * a);
+}
+template <class T> int template_argument(T x) {
+    using B = decltype(Box(id(x)));
+    Two<decltype(f<B>(1)), int> a{f<B>(1), 1};
+    return int(2 * a.first);
+}
+template <class T> auto returned(T x) {
+    using B = decltype(Box(id(x)));
+    return f<B>(1);
+}
+template <class T> int in_a_range(T x) {
+    using B = decltype(Box(id(x)));
+    decltype(f<B>(1)) all[1] = {f<B>(1)};
+    int n = 0;
+    for (auto a : all) n += int(2 * a);
+    return n;
+}
+
+// No class is deduced for `Same('a', 1)`: the default is ill-formed, and the call does not wait for it but takes the other one.
+template <class T> T&& dv() noexcept;
+template <class T> struct Same { T a; Same(T x, T) noexcept : a(x) {} };
+template <class T, bool N = noexcept(Same(dv<T>(), dv<int>()))> int h(T) { return 30 + N; }
+int h(...) { return 9; }
+template <class T, int N = sizeof(Same(dv<T>(), 1))> int k(T) { return 30 + N; }
+int k(...) { return 9; }
+template <class T> int no_class(T x) { return h(x) + k(x); }
+
+int main() {
+    if (deduced_class('a') != 5) return 50;
+    if (deduced_class(1) != 2) return 51;
+    if (in_a_branch('a') != 5) return 52;
+    if (in_a_branch(1) != 2) return 53;
+    if (placeholder('a') != 5) return 54;
+    if (placeholder(1) != 2) return 55;
+    if (of_a_member('a') != 5) return 56;
+    if (of_a_member(1) != 2) return 57;
+    if (class_with_the_type(1) != 2) return 58;
+    if (class_with_the_type('a') != 5) return 59;
+    if (of_an_object('a') != 5) return 60;
+    if (of_an_object(1) != 2) return 61;
+    if (size_of_an_alias(1) != 2) return 62;
+    if (size_of_an_alias('a') != 5) return 63;
+    if (template_argument('a') != 5) return 64;
+    if (template_argument(1) != 2) return 65;
+    if (sizeof(returned('a')) != sizeof(double) || returned('a') != 2.5) return 66;
+    if (sizeof(returned(1)) != sizeof(int) || returned(1) != 1) return 67;
+    if (in_a_range(1) != 2) return 68;
+    if (in_a_range('a') != 5) return 69;
+    if (h('a') != 9 || h(1) != 31) return 70;
+    if (k('a') != 9 || k(1) != 30 + sizeof(int)) return 71;
+    if (no_class('a') != 18 || no_class(1) != 61 + sizeof(int)) return 72;
+    return 42;
+}

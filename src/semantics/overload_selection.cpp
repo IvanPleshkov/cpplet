@@ -475,11 +475,16 @@ static PickResult select_unevaluated_call(SymbolTable& st, const Node& callee, S
         if (kept.empty()) return {};
         cc.functions = std::move(kept);
     }
+    const DecltypeAnswersKept one_question;   // each function asks for the types of the same arguments
     PickProbe probe;
     ObjectArg object;
     const bool object_known = object_of_the_call(cc, scope, object, st);
-    return pick_best(cc.functions, cc.args_v, st, scope, explicit_template_args_of(callee),
-                     nullptr, &probe, object_known ? &object : nullptr);
+    PickResult pick = pick_best(cc.functions, cc.args_v, st, scope, explicit_template_args_of(callee),
+                                nullptr, &probe, object_known ? &object : nullptr);
+    // `Box a(f<B>(1));` in a template where `B` depends on its parameters: each instance picks for itself.
+    if (probe.viable > 1 && probe.viable_on_trust && pick.template_decl && pick.template_decl->associated_constraints()
+        && request_key_is_dependent(pick.template_mapping, pick.template_pack_mapping)) return {};
+    return pick;
 }
 
 UnevaluatedPick pick_unevaluated_call(SymbolTable& st,
