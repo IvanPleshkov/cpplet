@@ -4767,8 +4767,10 @@ IrNodePtr Lowerer::build_global_ctor_construct(
                 if (ternary_arm_category(*arg_irs[0])
                     != TernaryArmCategory::PRValue)
                     break;
-                // `L m = (f(), L(2));` — its right operand is (above).
-                if (comma_prvalue_tail(*arg_irs[0]) && same_class_prvalue(arg_irs, cls))
+                // `L m = (f(), L(2));` — its right operand is (above). So is the object that `L{1, 2}` makes
+                // by a constructor taking the list, in a slot of its own block: `std::set<int> g = std::set<int>{1, 2};`.
+                if ((arg_irs[0]->kind == IrKind::ExprBlock || comma_prvalue_tail(*arg_irs[0]))
+                    && same_class_prvalue(arg_irs, cls))
                     return built_by_funnel();
                 return nullptr;         // prvalue — elide
         }

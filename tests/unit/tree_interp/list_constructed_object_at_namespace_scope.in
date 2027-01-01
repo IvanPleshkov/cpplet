@@ -1,0 +1,68 @@
+// `S g = S{1, 2};` with a constructor that takes the list: the object of the prvalue is `g` ([dcl.init.general]/16.6.1), so
+// an object that holds its own address, as a `std::set` does, keeps it, and no other object is made.
+#include <initializer_list>
+#include <map>
+#include <set>
+#include <string>
+#include <utility>
+
+int alive = 0, copies = 0;
+struct S {
+    S* self;
+    int k;
+    S(int a) : self(this), k(a) { ++alive; }
+    S(std::initializer_list<int> l) : self(this), k(10 + int(l.size())) { ++alive; }
+    S(const S& o) : self(this), k(o.k) { ++alive; ++copies; }
+    ~S() { --alive; }
+};
+struct Element { int k; Element(int a) : k(a) { ++alive; } Element(const Element& e) : k(e.k) { ++alive; } ~Element() { --alive; } };
+struct OfElements {
+    OfElements* self;
+    int sum = 0;
+    OfElements(std::initializer_list<Element> l) : self(this) { for (const Element& e : l) sum += e.k; }
+    OfElements(const OfElements& o) : self(this), sum(o.sum) { ++copies; }
+};
+int calls = 0;
+
+S named = S{1, 2};
+S in_parentheses = S({1, 2, 3});
+S after_a_comma = (++calls, S{1, 2});
+S chosen = calls ? S{1} : S{1, 2, 3, 4};
+S converted = static_cast<S>(S{1, 2});
+OfElements elements = OfElements{Element(1), 2, 3};
+namespace inner { S named = S{1, 2}; }
+struct Static { static S outside; static inline S inside = S{1, 2}; };
+S Static::outside = S{1, 2};
+template <class T> struct Of { static T member; };
+template <class T> T Of<T>::member = T{1, 2};
+template <class T> T variable = T{1, 2};
+thread_local S of_thread = S{1, 2};
+struct Member { int i; S s = S{1, 2}; };
+Member member{7};
+S array[2] = {S{1, 2}, S{1, 2, 3}};
+std::pair<int, S> copied_into = {1, S{1, 2}};
+
+std::set<int> numbers = std::set<int>{3, 1, 2};
+std::map<int, std::string> names = std::map<int, std::string>{{1, "one"}, {2, "two"}};
+
+bool good(const S& s, int k) { return s.self == &s && s.k == k; }
+
+int main() {
+    if (!good(named, 12) || !good(in_parentheses, 13)) return 50;
+    if (calls != 1 || !good(after_a_comma, 12) || !good(chosen, 11)) return 51;
+    if (!good(converted, 12)) return 52;
+    if (elements.self != &elements || elements.sum != 6) return 53;
+    if (!good(inner::named, 12)) return 54;
+    if (!good(Static::outside, 12) || !good(Static::inside, 12)) return 55;
+    if (!good(Of<S>::member, 12) || !good(variable<S>, 12)) return 56;
+    if (!good(of_thread, 12)) return 57;
+    if (!good(member.s, 12) || !good(array[0], 12) || !good(array[1], 13)) return 58;
+    if (copies != 1 || !good(copied_into.second, 12)) return 59;
+    if (alive != 15) return 60;
+    if (numbers.size() != 3 || *numbers.begin() != 1) return 61;
+    numbers.insert(0);
+    if (*numbers.begin() != 0 || *numbers.rbegin() != 3) return 62;
+    names[3] = "three";
+    if (names.size() != 3 || names.at(2) != "two" || names.at(3) != "three") return 63;
+    return 42;
+}
