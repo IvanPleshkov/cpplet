@@ -1,0 +1,45 @@
+// `R x{f()};` in a lambda that declares `R`, with an `f` inside that returns an `R`: the element of the list has the type
+// of the object, as it has in `object_of_a_class_that_a_lambda_declares`.
+#include <memory>
+#include <optional>
+#include <utility>
+#include <vector>
+
+int sum(int n) {
+    const auto outer = [&](int a) {
+        struct Base { int k = 0; };
+        struct R : Base { R() {} R(const R& o) { k = o.k; } };
+        struct Member { R r; int other = 0; };
+        struct Pointer { const Base* p; };
+        struct Taken { int k; Taken(Base b) : k(b.k) {} Taken(Base b, int f) : k(b.k * f) {} };
+        enum class Kind { none, some };
+        struct OfKind { Kind kind; };
+        static R all[10];
+        const auto make = [&](int b) { R r; r.k = b; return r; };
+        const auto at = [&](int b) { all[b].k = b; return &all[b]; };
+        const auto kind = [](int b) { return b ? Kind::some : Kind::none; };
+        R x{make(a)};
+        const Base cut{make(a + 1)};
+        const Member m{make(a + 2), 1}, l = {make(a + 3)};
+        const Pointer p{at(a)};
+        const Taken t{make(1)}, u{make(2), 3};
+        const OfKind k{kind(a)};
+        const std::vector<R> v{make(1), make(2)};
+        const std::optional<R> o{make(3)};
+        const std::pair<R, int> q{make(4), 5};
+        x = {make(a + 4)};
+        R* const made = new R{make(5)};
+        const int of_new = made->k;
+        delete made;
+        const auto returned = [&](int b) -> Member { return {make(b), b}; };
+        const Member w = returned(6);
+        return x.k + cut.k + m.r.k + m.other + l.r.k + p.p->k + t.k + u.k + (k.kind == Kind::some) + v[0].k + v[1].k + o->k + q.first.k
+            + q.second + of_new + w.r.k + w.other;
+    };
+    return outer(n);
+}
+
+int main() {
+    if (sum(3) != 7 + 4 + 5 + 1 + 6 + 3 + 1 + 6 + 1 + 3 + 3 + 4 + 5 + 5 + 12) return 50;
+    return 42;
+}

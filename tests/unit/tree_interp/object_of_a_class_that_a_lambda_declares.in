@@ -1,0 +1,72 @@
+// A lambda that declares a class and calls a lambda inside which returns an object of it: the types of both are one
+// ([basic.def.odr]), in an object, in a class template, as a base and as the parameter of a constructor.
+#include <memory>
+#include <optional>
+#include <utility>
+#include <vector>
+
+int objects(int n) {
+    const auto outer = [&](int a) {
+        struct Base { int k = 0; };
+        struct Referent : Base { const char* name = nullptr; };
+        struct Holder { int k; Holder(Base b) : k(b.k) {} };
+        struct Source { int k = 0; operator Base() const { Base b; b.k = k; return b; } };
+        const auto referent = [&](int b) {
+            Referent r;
+            if (!b) return r;
+            r.k = b;
+            return r;
+        };
+        const auto source = [](int b) { Source s; s.k = b; return s; };
+        const Referent x = referent(a), y(referent(a + 1));
+        const Base cut = referent(a);
+        const Holder h = referent(1), i(referent(2));
+        Base converted = source(3);
+        converted = referent(4);
+        const auto again = [&](int c) -> Base { return referent(c); };
+        return x.k + y.k + cut.k + h.k + i.k + converted.k + again(5).k;
+    };
+    return outer(n);
+}
+
+int templates(int n) {
+    const auto outer = [&](int a) {
+        struct R { int k = 0; };
+        const auto list = [](int b) { std::vector<R> r(2); r[1].k = b; return r; };
+        const auto maybe = [](int b) { R r; r.k = b; return b ? std::optional<R>(r) : std::nullopt; };
+        const auto pair = [](int b) { R r; r.k = b; return std::pair<R, int>(r, 1); };
+        const auto one = [](int b) { R r; r.k = b; return r; };
+        const std::vector<R> v = list(a);
+        const std::optional<R> o = maybe(a + 1), p = one(a + 2);
+        const std::pair<R, long> q = pair(a + 3);
+        return v[1].k + o->k + p->k + q.first.k + int(q.second);
+    };
+    return outer(n);
+}
+
+int pointers(int n) {
+    const auto outer = [&](int a) {
+        struct Base { int k = 0; };
+        struct R : Base {};
+        enum class Kind { none, some };
+        struct Of { int k; Of(Kind kind) : k(int(kind)) {} };
+        static R all[10];
+        const auto at = [&](int b) { all[b].k = b; return &all[b]; };
+        const auto kind = [](int b) { return b ? Kind::some : Kind::none; };
+        const auto shared = [](int b) { auto r = std::make_shared<R>(); r->k = b; return r; };
+        const R* const x = at(a);
+        const Base* y = at(a + 1);
+        y = at(a + 2);
+        const Of k = kind(a);
+        const std::shared_ptr<const Base> s = shared(a);
+        return x->k + y->k + k.k + s->k;
+    };
+    return outer(n);
+}
+
+int main() {
+    if (objects(10) != 10 + 11 + 10 + 1 + 2 + 4 + 5) return 50;
+    if (templates(20) != 20 + 21 + 22 + 23 + 1) return 51;
+    if (pointers(2) != 2 + 4 + 1 + 2) return 52;
+    return 42;
+}

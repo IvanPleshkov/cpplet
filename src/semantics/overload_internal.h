@@ -553,6 +553,10 @@ const Node* initializer_list_element(const Node& type, SymbolTable& st,
 bool verdict_bases_known(const Declaration& cls,
                          const std::vector<const Declaration*>* concrete = nullptr);
 
+// Is `operand`, in the body of a lambda, made of a class of the copy of that body, the `operator()` of the closure class? A
+// lambda inside returns such an object. The names of the body itself mean another declaration of the class.
+bool is_of_a_copied_body(const Node& operand, SymbolTable& st, const Scope* scope);
+
 ListConversion list_conversion(const Node& list, const Node& target,
                                SymbolTable& st, const Scope* scope,
                                const Scope* target_scope,

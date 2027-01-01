@@ -2,6 +2,7 @@
 // a user-defined conversion selects, and the errors of such expressions.
 // The other files of the resolver: docs/maps/resolve.md.
 
+#include "semantics/bind_capture_types.h"
 #include "semantics/overload_internal.h"
 #include "semantics/instantiate_internal.h"
 
@@ -2574,6 +2575,25 @@ bool class_may_take_a_list(const Declaration& cls, SymbolTable& st) {
     return false;
 }
 
+// Is `type` a class that the body of a lambda declares, or made of one, as the `operator()` of the closure class has it?
+static bool names_a_class_of_a_closure(const Node& type) {
+    for (const Scope* p = type.resolved_decl ? type.resolved_decl->owning_scope : nullptr; p; p = p->parent)
+        if (p->kind == ScopeKind::Class && p->ast_node && is_closure_class_decl(*p->ast_node)) return true;
+    return std::any_of(type.children.begin(), type.children.end(),
+                       [](const NodePtr& c) { return c && names_a_class_of_a_closure(*c); });
+}
+
+static bool is_in_the_body_of_a_lambda(const Scope* scope) {
+    while (scope && scope->kind != ScopeKind::Function) scope = scope->parent;
+    return scope && scope->ast_node && scope->ast_node->kind == NodeKind::LambdaExpr;
+}
+
+bool overload_internal::is_of_a_copied_body(const Node& operand, SymbolTable& st, const Scope* scope) {
+    if (operand.kind == NodeKind::InitList || !is_in_the_body_of_a_lambda(scope)) return false;
+    const NodePtr type = infer_operand_type(operand, st, scope, st.instance_registry());
+    return type && names_a_class_of_a_closure(*type);
+}
+
 // The type a trait would be asked about for the operand `e`: its type under
 // `&` or `&&` for its value category. Null when either is not known, or when
 // `e` is more than its type — a braced list, a null pointer constant.
@@ -2590,6 +2610,9 @@ NodePtr probed_operand_type(const Node& e, SymbolTable& st, const Scope* scope, 
     UnevaluatedOperandScope unevaluated(scope);
     NodePtr t = infer_operand_type(e, st, scope, st.instance_registry());
     if (!t || tree_has_dependent_name_ref(*t) || type_contains_auto_anchor(*t)) return nullptr;
+    // The body of a lambda has a copy, the `operator()` of its closure class. A lambda inside returns an object of a class of
+    // that copy, and the names of the body itself mean the class that the body declares: not comparable.
+    if (is_in_the_body_of_a_lambda(scope) && names_a_class_of_a_closure(*t)) return nullptr;
     refbind::Category category = refbind::Category::Unknown;
     const auto by_return_type = [&] {
         switch (value_category::return_type_category(t.get())) {

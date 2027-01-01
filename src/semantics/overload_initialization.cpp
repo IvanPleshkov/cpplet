@@ -1830,6 +1830,8 @@ ListConversion list_conversion(const Node& list, const Node& target,
     ListConversion unknown;
     unknown.known = false;
     if (depth >= 24 || tree_has_dependent_name_ref(target)) return unknown;
+    if (std::any_of(list.children.begin(), list.children.end(),
+                    [&](const NodePtr& e) { return e && is_of_a_copied_body(*e, st, scope); })) return unknown;
     struct DepthGuard {
         unsigned& value;
         explicit DepthGuard(unsigned& v) : value(v) { ++value; }
