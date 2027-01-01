@@ -1021,9 +1021,52 @@ static const Declaration* named_type_or_variable_template(const Node& tid, Symbo
     return d && (d->kind == DeclKind::Type || d->kind == DeclKind::Variable) ? d : nullptr;
 }
 
+// The type that the alias template `d` stands for, null for any other template.
+static const Node* target_of_alias_template(const Declaration* d) {
+    return d && d->is_template && d->ast_node ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
+}
+
+// Is a template in `n` constrained, or one behind an alias template in it?
+static bool names_constrained_template(const Node& n, SymbolTable& st, const Scope* scope, int depth = 0) {
+    if (const Declaration* const d = named_type_or_variable_template(n, st, scope)) {
+        if (d->associated_constraints()) return true;
+        const Node* const target = depth < 16 ? target_of_alias_template(d) : nullptr;
+        if (target && names_constrained_template(*target, st, d->owning_scope, depth + 1)) return true;
+    }
+    return std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) {
+        return c && names_constrained_template(*c, st, scope, depth); });
+}
+
 bool class_constraints_fail(const Node& tid, SymbolTable& st, const Scope* scope) {
     const Declaration* const d = named_type_or_variable_template(tid, st, scope);
-    return d && template_constraints_fail(*d, *tid.children[1], st, scope);
+    if (!d) return false;
+    if (template_constraints_fail(*d, *tid.children[1], st, scope)) return true;
+    // `A<T>` is what `using A = S<T>;` stands for, with its arguments put in ([temp.alias]/2).
+    const Node* const target = target_of_alias_template(d);
+    if (!target || tree_has_dependent_name_ref(tid) || !names_constrained_template(*target, st, d->owning_scope)) return false;
+    static thread_local int depth = 0;
+    if (depth > 16) return false;
+    ++depth;
+    const NodePtr denoted = alias_reduce_hook(st)(tid);
+    const std::function<bool(const Node&)> fails = [&](const Node& n) {
+        return (n.kind == NodeKind::TemplateId && class_constraints_fail(n, st, scope))
+            || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && fails(*c); }); };
+    const bool fail = denoted && fails(*denoted);
+    --depth;
+    return fail;
+}
+
+std::string constraints_not_satisfied(const Node& tid, const SymbolTable& st) {
+    // (An alias is spelled as what it stands for.)
+    const Node* head = ast_helpers::child_at(tid, 0);
+    if (head && head->kind == NodeKind::QualifiedName && !head->children.empty()) head = head->children.back().get();
+    std::string name(head ? head->text : std::string_view{});
+    const Node* const args = ast_helpers::child_at(tid, 1);
+    for (std::size_t i = 0; args && i < args->children.size(); ++i) {
+        name += i ? ", " : "<";
+        if (!args->children[i] || !canonical::spell(*args->children[i], name, st.target_info())) name += "...";
+    }
+    return "the associated constraints of '" + name + (args && !args->children.empty() ? ">" : "") + "' are not satisfied";
 }
 
 // See constraint.h.
@@ -6217,161 +6260,6 @@ bool reaches_requires_expr(const Node& n, const Scope* scope, int depth) {
 
 bool constraint_reaches_requires_expr(const Node& expr, const Scope* scope) {
     return reaches_requires_expr(expr, scope, 0);
-}
-
-namespace {
-
-// A type whose identity and size no lookup or spelling can mistake.
-bool proof_type(const Node* t, const Scope* scope, int depth = 0) {
-    if (!t || depth > 16) return false;
-    switch (t->kind) {
-    case NodeKind::BuiltinType:
-        return t->keyword_id != KeywordId::Auto && t->keyword_id != KeywordId::Decltype;
-    case NodeKind::PointerType:
-    case NodeKind::QualifiedType:
-        return !t->children.empty() && proof_type(t->children[0].get(), scope, depth + 1);
-    case NodeKind::ReferenceType:
-        return (t->punct_id == PunctuatorId::Amp || t->punct_id == PunctuatorId::LogicalAnd)
-            && !t->children.empty() && proof_type(t->children[0].get(), scope, depth + 1);
-    case NodeKind::NameRef: {
-        const Declaration* d = t->resolved_decl;
-        if (t->is_dependent || !d || d->kind != DeclKind::Type || d->is_template
-            || d->is_specialization || d->template_decl_node || !d->ast_node
-            || d->ast_node->kind != NodeKind::ClassDecl) {
-            return false;
-        }
-        for (const Scope* s = d->owning_scope; s; s = s->parent) {
-            if (s->kind != ScopeKind::Namespace && s->kind != ScopeKind::Global) {
-                return false;
-            }
-        }
-        for (const NodePtr& c : d->ast_node->children) {
-            if (c && c->kind == NodeKind::ClassBody) return true;
-        }
-        return false;
-    }
-    default:
-        return false;
-    }
-}
-
-// The argument `a` stands for under `mapping`: a mapped parameter's node, or
-// `a` itself when it is written without one.
-const Node* proof_operand(const Node* a, const SubstitutionMap& mapping) {
-    if (a && a->kind == NodeKind::NameRef) {
-        const auto it = mapping.find(a->text);
-        if (it != mapping.end()) return it->second;
-    }
-    return a;
-}
-
-bool proof_trait_name(const Declaration& d) {
-    if (!d.owning_scope || !d.owning_scope->owning_decl
-        || d.owning_scope->owning_decl->name != "std") {
-        return false;
-    }
-    for (std::string_view n : {"is_same_v", "is_integral_v", "is_floating_point_v",
-                               "is_arithmetic_v", "is_signed_v", "is_unsigned_v",
-                               "is_pointer_v", "is_reference_v"}) {
-        if (d.name == n) return true;
-    }
-    return false;
-}
-
-bool proof_form(const Node& e, const SubstitutionMap& mapping,
-                const Scope* scope, int depth) {
-    if (depth > 32) return false;
-    switch (e.kind) {
-    case NodeKind::BoolLit:
-    case NodeKind::IntegerLit:
-        return true;
-    case NodeKind::NameRef: {
-        const Node* v = proof_operand(&e, mapping);
-        return v && v != &e
-            && (v->kind == NodeKind::BoolLit || v->kind == NodeKind::IntegerLit);
-    }
-    case NodeKind::ParenExpr:
-        return e.children.size() == 1 && e.children[0]
-            && proof_form(*e.children[0], mapping, scope, depth + 1);
-    case NodeKind::UnaryOp:
-        return e.children.size() == 1 && e.children[0]
-            && (e.punct_id == PunctuatorId::LogicalNot || e.punct_id == PunctuatorId::Minus)
-            && proof_form(*e.children[0], mapping, scope, depth + 1);
-    case NodeKind::BinaryOp:
-        return e.children.size() == 2 && e.children[0] && e.children[1]
-            && proof_form(*e.children[0], mapping, scope, depth + 1)
-            && proof_form(*e.children[1], mapping, scope, depth + 1);
-    case NodeKind::SizeofExpr:
-    case NodeKind::SizeofType:
-        return e.children.size() == 1
-            && proof_type(proof_operand(e.children[0].get(), mapping), scope);
-    case NodeKind::TemplateId:
-        break;
-    default:
-        return false;
-    }
-    // A concept, or one of the traits above, over such types.
-    if (e.children.size() != 2 || !e.children[0] || !e.children[1]
-        || e.children[1]->kind != NodeKind::TemplateArgList) {
-        return false;
-    }
-    const Node& head = *e.children[0];
-    std::vector<const Node*> args;
-    for (const NodePtr& a : e.children[1]->children) {
-        const Node* v = proof_operand(a.get(), mapping);
-        if (!v || (v->kind != NodeKind::BoolLit && v->kind != NodeKind::IntegerLit
-                   && !proof_type(v, scope))) {
-            return false;
-        }
-        args.push_back(v);
-    }
-    const Declaration* d = lookup_concept(head, scope);
-    if (!d) d = head.resolved_decl;
-    if (!d && head.kind == NodeKind::QualifiedName && !head.children.empty()
-        && head.children.back()) {
-        d = head.children.back()->resolved_decl;
-    }
-    if (!d && head.kind == NodeKind::NameRef) {
-        for (const Scope* s = scope; s && !d; s = s->parent) {
-            const auto* hit = s->find_direct(head.text);
-            if (!hit || hit->empty()) continue;
-            if (hit->size() != 1) return false;
-            d = hit->front();
-        }
-    }
-    if (!d) return false;
-    if (d->kind != DeclKind::Concept) return proof_trait_name(*d);
-    if (!d->template_decl_node || d->template_decl_node->children.size() < 2) return false;
-    const Node* params = d->template_decl_node->children[0].get();
-    const Node* decl = d->template_decl_node->children.back().get();
-    if (!params || params->kind != NodeKind::TemplateParamList || !decl
-        || decl->kind != NodeKind::ConceptDecl || decl->children.size() != 2
-        || !decl->children[1] || params->children.size() != args.size()) {
-        return false;
-    }
-    SubstitutionMap inner;
-    for (std::size_t i = 0; i < args.size(); ++i) {
-        const Node* p = params->children[i].get();
-        if (!p || p->is_pack || p->children.empty()) return false;
-        const Node* name = p->kind == NodeKind::TemplateTypeParam
-            ? p->children[0].get()
-            : p->kind == NodeKind::TemplateNonTypeParam && p->children.size() == 2
-                ? p->children[1].get() : nullptr;
-        if (!name || name->kind != NodeKind::NameRef) return false;
-        inner[name->text] = args[i];
-    }
-    return proof_form(*decl->children[1], inner, d->owning_scope, depth + 1);
-}
-
-}  // namespace
-
-bool unsatisfied_constraint_is_proof(const AssociatedConstraints& c,
-                                     const SubstitutionMap& mapping,
-                                     const SubstitutionPackMap& pack_mapping,
-                                     const Scope* scope) {
-    return c && pack_mapping.empty()
-        && (!c.head || proof_form(*c.head, mapping, scope, 0))
-        && (!c.trailing || proof_form(*c.trailing, mapping, scope, 0));
 }
 
 bool associated_constraints_dependent(const AssociatedConstraints& c) {

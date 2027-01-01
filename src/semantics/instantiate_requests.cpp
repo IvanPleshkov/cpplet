@@ -3,6 +3,7 @@
 // The other files of the subject: docs/maps/resolve.md.
 
 #include "semantics/instantiate_internal.h"
+#include "semantics/constraint_values.h"
 #include "semantics/deferred_members.h"
 #include "semantics/waiting_arm.h"
 
@@ -1815,6 +1816,13 @@ void scan_for_requests(const Node& n,
                 // instead of blindly the first collected. Everything
                 // the probe cannot introspect keeps today's order.
                 bool arm_undecided = false;   // its signature names a member of a class not made yet
+                // No call has a function of a template whose constraints refuse the written arguments.
+                const auto constraints_refuse = [&](const Node& arm) {
+                    const Declaration* const d = st.primary_for_template_decl(&arm);
+                    if (!d || d->kind != DeclKind::Function) return false;
+                    const semantics::NotingNoAtoms only_what_is_known;   // `to<C>(r)` in a template names its parameter
+                    return template_constraints_fail(*d, *n.children[1], st, d->owning_scope);
+                };
                 if (!pinned_arm) {
                     auto oit = g_fn_overloads.find(nm);
                     // The index is by BARE name, so `operator()` holds
@@ -1892,7 +1900,8 @@ void scan_for_requests(const Node& n,
                             const Scope* sc = st.scope_for(arm);
                             if (!sc) sc = &st.root();
                             const long waited_before = class_requests_waited_for();
-                            if (function_template_signature_prunes(*arm, m, pm,
+                            if (constraints_refuse(*arm)
+                                || function_template_signature_prunes(*arm, m, pm,
                                                                    st, sc)
                                 || used_template_default_prunes(*arm, m, pm,
                                     st, sc, probe->children[1].get())) {
@@ -1921,7 +1930,8 @@ void scan_for_requests(const Node& n,
                     if (build_mapping(*chosen, *probe, m, pm, st)) {
                         const Scope* sc = st.scope_for(chosen);
                         if (!sc) sc = &st.root();
-                        if (used_template_default_prunes(*chosen, m, pm, st,
+                        if (constraints_refuse(*chosen)
+                            || used_template_default_prunes(*chosen, m, pm, st,
                                                          sc, probe->children[1].get())) {
                             return;
                         }

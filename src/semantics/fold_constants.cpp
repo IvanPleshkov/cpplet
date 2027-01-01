@@ -11499,6 +11499,8 @@ void validate_template_arguments(const Node& n, SymbolTable& st, const Scope* sc
                                                     + " cannot be formed");
                 }
         // Of a function template the candidates of the call are judged, by `rank_template_candidate`.
+        if (class_constraints_fail(n, st, scope) && !diag.has_error_at(loc_of_node(n)))
+            diag.error(loc_of_node(n), constraints_not_satisfied(n, st));
         NodePtr parameter;
         if (const Node* const a = unconverted_template_argument(n, st, scope, &parameter);
             a && !diag.has_error_at(loc_of_node(*a))) {

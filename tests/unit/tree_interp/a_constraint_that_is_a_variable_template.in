@@ -1,0 +1,72 @@
+// `requires whole<T>` where `whole` is a variable template with a specialization (#3558): what it refuses is no candidate, and
+// what it does not refuse is used as before.
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <class T> constexpr bool whole = false;
+template <> constexpr bool whole<int> = true;
+template <> constexpr bool whole<long> = true;
+template <class T> constexpr bool whole<T*> = true;
+template <class T> concept Whole = whole<T>;
+template <class T> requires whole<T> struct S { T v{}; static constexpr int k = 7; };
+template <class T> using A = S<T>;
+template <class T> using Ptr = S<T>*;
+
+template <class T> requires whole<T> int pick(int) { return 1; }
+template <class T> int pick(...) { return 2; }
+template <class T> requires (whole<T>) int deduced(T) { return 1; }
+template <class T> int deduced(T) { return 2; }
+template <class T> int trailing(int) requires whole<T> { return 1; }
+template <class T> int trailing(...) { return 2; }
+template <class T> A<T> behind_an_alias(int) { return {}; }
+template <class T> char behind_an_alias(...) { return 'a'; }
+struct O {
+    template <class T> requires (!whole<T>) int m(int) { return 1; }
+    template <class T> int m(...) { return 2; }
+};
+
+template <class T> concept Names = requires { typename S<T>; };
+template <class T> concept NamesAlias = requires { typename A<T>; };
+template <class T> concept NamesPointer = requires { typename Ptr<T>; };
+template <class T> concept HasConstant = requires { S<T>::k; };
+
+// The arm that is not taken, and the member that is not called, name what does not exist.
+template <class T> int arm(T t) { if constexpr (whole<T>) { S<T> s{t}; return s.v; } else return 5; }
+template <class T> struct Holder { T v; int big() { S<T> s; return s.k; } int small() { return 6; } template <class U> S<U> make(U) { return {}; } };
+
+template <class D> requires (sizeof(D*) > 0) struct Base { int get() { return static_cast<D*>(this)->v; } };
+struct Derived : Base<Derived> { int v = 8; };
+template <class T> concept HasV = requires(T t) { t.v; };
+template <class T> struct Link { T* p = nullptr; int f() requires HasV<T> { return p->v; } };
+struct Later { int v = 9; Link<Later> self; };
+template <Whole T> struct Q { static constexpr int v = 1; };
+template <Whole T> requires same<T, int> struct Q<T> { static constexpr int v = 2; };
+template <template <Whole> class T> struct Takes { static constexpr int v = T<int>::v; };
+template <class T> struct Outer { template <class U> requires same<T, U> struct In { int v = 3; }; template <class U> requires same<T, U> int f(U) { return 4; } };
+template <class... T> requires (whole<T> && ...) struct All { int v = 11; };
+template <class T> requires whole<T> constexpr int variable = 12;
+template <class T> int reads() { if constexpr (whole<T>) return variable<T>; else return 0; }
+
+int main() {
+    if (pick<int>(0) != 1 || pick<double>(0) != 2 || pick<char*>(0) != 1) return 50;
+    if (deduced(1) != 1 || deduced(1.5) != 2) return 51;
+    if (trailing<long>(0) != 1 || trailing<char>(0) != 2) return 52;
+    if (sizeof(behind_an_alias<long>(0)) != sizeof(long) || sizeof(behind_an_alias<double>(0)) != 1) return 53;
+    if (O().m<int>(0) != 2 || O().m<double>(0) != 1) return 54;
+    if (!Names<int> || Names<double> || !NamesAlias<int> || NamesAlias<double> || !NamesPointer<int> || NamesPointer<double>) return 55;
+    if (!HasConstant<int> || HasConstant<double>) return 56;
+    if (arm(3) != 3 || arm(1.5) != 5) return 57;
+    Holder<double> h{};
+    if (h.small() != 6 || h.make(1).k != 7) return 58;
+    Later later;
+    later.self.p = &later;
+    if (Derived().get() != 8 || later.self.f() != 9) return 59;
+    if (Q<int>::v != 2 || Q<long>::v != 1 || Takes<Q>::v != 2) return 60;
+    Outer<int>::In<int> in;
+    if (in.v != 3 || Outer<double>().f(1.5) != 4) return 61;
+    All<> none;
+    All<int, long, char*> all;
+    if (none.v + all.v != 22 || reads<int>() != 12 || reads<double>() != 0) return 62;
+    Ptr<int> p = nullptr;
+    A<int> a{4};
+    return p == nullptr && a.v == 4 ? 42 : 63;
+}

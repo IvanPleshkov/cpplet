@@ -2520,12 +2520,7 @@ int rank_template_candidate(const Declaration& cand,
         if (cr.undecided && constraint_undecided) *constraint_undecided = true;
         if (!cr.satisfied) {
             if (!cr.undecided && substitution_fails) *substitution_fails = true;
-            if (!cr.undecided && constraint_failure
-                && unsatisfied_constraint_is_proof(cand.associated_constraints(),
-                                                   out_mapping, named_packs,
-                                                   cand.owning_scope)) {
-                *constraint_failure = true;
-            }
+            if (!cr.undecided && constraint_failure) *constraint_failure = true;
             return kRankIncompat;
         }
     }

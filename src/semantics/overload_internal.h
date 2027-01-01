@@ -710,8 +710,7 @@ struct PickProbe {
     int arity_matches = 0;   // candidates that passed the arity gate
     int viable = 0;          // candidates the ranker did NOT refuse
     int braced_non_deduced = 0; // proved missing bindings, not ranker gaps
-    // Associated constraints PROVEN not satisfied
-    // (`unsatisfied_constraint_is_proof`).
+    // Associated constraints that evaluated to false.
     int constrained_out = 0;
     // Associated constraints that evaluated to false, those included, or a
     // signature with no type for the deduced arguments: enough to refuse

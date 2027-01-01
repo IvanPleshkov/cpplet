@@ -306,8 +306,10 @@ struct InitializerCheck {
             || n.kind == NodeKind::RequiresExpr || n.kind == NodeKind::DecltypeExpr) return;
         const Scope* const around = s;
         if (const Scope* const own = st.scope_for(&n)) s = own;
-        if (fn)   // (in ordinary code `validate_template_arguments` has asked)
+        if (fn) {   // (in ordinary code `validate_template_arguments` has asked)
             if (const ::Node* const type = ambiguous_specialization_in(n, st, s)) report(*type, kAmbiguousSpecialization);
+            if (n.kind == NodeKind::TemplateId && class_constraints_fail(n, st, s)) report(n, constraints_not_satisfied(n, st));
+        }
         switch (n.kind) {
         case NodeKind::VarDecl: {
             // `C C::one{1};` is written in the scope of the class ([class.static.data]/4).

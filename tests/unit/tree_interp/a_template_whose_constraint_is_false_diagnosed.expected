@@ -1,0 +1,18 @@
+<unknown>:22:18: error: the associated constraints of 'S<double>' are not satisfied
+<unknown>:23:1: error: the associated constraints of 'S<char>' are not satisfied
+<unknown>:25:5: error: the associated constraints of 'S<double>' are not satisfied
+<unknown>:26:5: error: the associated constraints of 'N<double>' are not satisfied
+<unknown>:27:5: error: the associated constraints of 'A<double>' are not satisfied
+<unknown>:28:5: error: the associated constraints of 'B<double>' are not satisfied
+<unknown>:29:18: error: the associated constraints of 'S<float>' are not satisfied
+<unknown>:30:22: error: the associated constraints of 'S<unsigned int>' are not satisfied
+<unknown>:30:37: error: the associated constraints of 'S<short int>' are not satisfied
+<unknown>:31:12: error: no matching function for call to 'head': associated constraints are not satisfied
+<unknown>:31:30: error: no matching function for call to 'parens': associated constraints are not satisfied
+<unknown>:31:50: error: no matching function for call to 'type_constraint': associated constraints are not satisfied
+<unknown>:31:79: error: no matching function for call to 'trailing': associated constraints are not satisfied
+<unknown>:31:101: error: no matching function for call to 'both': associated constraints are not satisfied
+<unknown>:32:12: error: no matching function for call to 'several' with argument types (int): candidates: several(int) [its associated constraints are not satisfied], several(Box<T>*) [argument 1: no implicit conversion from 'int' to 'Box<double>*']
+<unknown>:33:16: error: no matching function for call to 'm': associated constraints are not satisfied
+<unknown>:33:31: error: no matching function for call to 'O::s': associated constraints are not satisfied
+<unknown>:34:12: error: call to function 'one_of_two' is ambiguous (no candidate has the best argument conversions)

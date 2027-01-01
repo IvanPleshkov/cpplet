@@ -1,0 +1,36 @@
+// A template-id whose arguments do not satisfy the constraints names nothing ([temp.names]/8), and a call finds no function (#3558).
+template <class T> constexpr bool whole = false;
+template <> constexpr bool whole<int> = true;
+template <class T> constexpr bool not_double = true;
+template <> constexpr bool not_double<double> = false;
+template <class T> concept Whole = whole<T>;
+template <class T> struct Box { using type = T; };
+template <class T> requires whole<T> struct S { T v{}; static constexpr int k = sizeof(T); };
+template <class T> requires not_double<typename Box<T>::type> struct N { };
+template <class T> using A = S<T>;
+template <Whole T> using B = int;
+template <class T> requires whole<T> int head(int) { return 42; }
+template <class T> requires (whole<T>) int parens(int) { return 42; }
+template <Whole T> int type_constraint(int) { return 42; }
+template <class T> int trailing(int) requires whole<T> { return 42; }
+template <class T> requires (!not_double<T> && sizeof(T) == 4) int both(int) { return 42; }
+template <class T> requires whole<T> int several(int) { return 42; }
+template <class T> int several(Box<T>*) { return 42; }
+template <class T> requires whole<T> int one_of_two(int) { return 1; }
+template <class T> requires (sizeof(T) == 4) int one_of_two(int) { return 2; }
+struct O { template <class T> requires whole<T> int m(int) { return 42; } template <class T> static int s() requires whole<T> { return 42; } };
+struct Derived : S<double> { };
+S<char> declared();
+int main() {
+    S<double> object;
+    N<double> reversed;
+    A<double> behind_an_alias;
+    B<double> alias = 42;
+    auto p = new S<float>;
+    int sum = sizeof(S<unsigned>) + S<short>::k;
+    sum += head<double>(0) + parens<double>(0) + type_constraint<double>(0) + trailing<double>(0) + both<double>(0);
+    sum += several<double>(1);
+    sum += O().m<double>(0) + O::s<double>();
+    sum += one_of_two<int>(0);
+    return sum;
+}

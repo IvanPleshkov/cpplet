@@ -186,6 +186,8 @@ long cut_evaluation_count();
 bool refused_as_a_requirement(const Node& atom, const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
                               SymbolTable& st, const Scope* scope);
 bool class_constraints_fail(const Node& tid, SymbolTable& st, const Scope* scope);
+// The message for such a `tid`.
+std::string constraints_not_satisfied(const Node& tid, const SymbolTable& st);
 
 // The first argument of `tid`, which names a template of a class, of variables or of aliases, that is no converted constant
 // expression of the type of its parameter ([temp.arg.nontype]/1); `parameter` becomes that type. Null: none, or not known.
@@ -204,21 +206,6 @@ const Node* ambiguous_class_specialization(const Node* type, SymbolTable& st, co
 // Are the constraints of the template `of` not satisfied for the arguments written? Of a function
 // those of its head alone. False when undecided.
 bool template_constraints_fail(const Declaration& of, const Node& args, SymbolTable& st, const Scope* scope);
-
-// #1518 — is a DECIDED "not satisfied" for `c` under this mapping a PROOF,
-// good enough to reject the call? The evaluator answers some decided `false`
-// wrongly (a `decltype` of another parameter, a base of a class still being
-// named by its own base list, a comparison of `common_reference_t`s), and
-// viability only needed a guess. True for a closed set of forms: literals,
-// arithmetic, comparison and logical operators over them, `sizeof` of a type,
-// a few `std::is_*_v` traits, and a concept whose body is again such a form —
-// every type operand being a built-in type, a pointer, reference or
-// cv-qualified form of one, or an ordinary complete class. Anything else
-// answers false: undecided for the verdict.
-bool unsatisfied_constraint_is_proof(const AssociatedConstraints& c,
-                                     const SubstitutionMap& mapping,
-                                     const SubstitutionPackMap& pack_mapping,
-                                     const Scope* scope);
 
 // Does either root of `c` still name a dependent entity?
 bool associated_constraints_dependent(const AssociatedConstraints& c);

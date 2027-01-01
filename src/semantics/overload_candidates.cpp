@@ -466,12 +466,7 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
                 on_trust = cr.undecided;
                 if (!cr.satisfied) {
                     if (probe) ++(cr.undecided ? probe->constraint_undecided : probe->substitution_fails);
-                    if (probe && !cr.undecided
-                        && unsatisfied_constraint_is_proof(
-                               d->associated_constraints(), {}, {},
-                               d->owning_scope)) {
-                        ++probe->constrained_out;
-                    }
+                    if (probe && !cr.undecided) ++probe->constrained_out;
                     continue;
                 }
             }

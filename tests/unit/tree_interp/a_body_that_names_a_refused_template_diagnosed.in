@@ -1,0 +1,11 @@
+// The bodies of functions that are called are instantiated: there too a template whose constraints are false names nothing (#3558).
+template <class T> constexpr bool whole = false;
+template <> constexpr bool whole<int> = true;
+template <class T> requires whole<T> struct S { T v{}; };
+template <class T> requires whole<T> int head(int) { return 42; }
+template <class T> int body(T) { S<T> s; return sizeof(s); }
+template <class T> int calls(T) { return head<T>(0); }
+template <class T> int unused(T) { S<T> s; return sizeof(s) + head<T>(0); }
+int main() {
+    return body(1.5) + calls(1.5) + sizeof(unused(1.5));
+}

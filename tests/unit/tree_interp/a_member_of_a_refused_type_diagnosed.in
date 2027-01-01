@@ -1,0 +1,13 @@
+// The members of a class made from a template are declared with it: a type in them whose constraints are false is an error (#3558).
+template <class T> constexpr bool whole = false;
+template <> constexpr bool whole<int> = true;
+template <class T> requires whole<T> struct S { T v{}; };
+template <class T> struct Member { S<T> s; };
+template <class T> struct Pointer { S<T>* p = nullptr; };
+template <class T> struct Result { S<T> f(); int not_called() { S<T> s; return sizeof(s); } };
+int main() {
+    Member<double> member;
+    Pointer<double> pointer;
+    Result<double> result;
+    return sizeof(member) + sizeof(pointer) + sizeof(result);
+}

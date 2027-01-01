@@ -1653,7 +1653,10 @@ bool explicit_template_provably_nonviable(
         if (!d->is_template || std::find(judged.begin(), judged.end(), d) != judged.end()) continue;
         judged.push_back(d);
         std::string why;
-        if (!explicit_arguments_misfit(*d, *tpl_args, args.size(), scope, st, why) && !refused(*d, why)) return false;
+        if (!explicit_arguments_misfit(*d, *tpl_args, args.size(), scope, st, why) && !refused(*d, why)) {
+            if (!template_constraints_fail(*d, *tpl_args, st, d->owning_scope)) return false;
+            why = "its associated constraints are not satisfied";
+        }
         proven.emplace_back(candidate_spelling(*d, st.target_info()), std::move(why));
     }
     if (proven.empty()) return false;

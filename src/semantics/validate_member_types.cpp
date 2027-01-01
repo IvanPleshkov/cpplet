@@ -190,10 +190,16 @@ private:
                      || t->kind == NodeKind::ReferenceType || t->kind == NodeKind::ArrayType)) t = child_at(*t, 0);
         if (!t) return;
         name(*t, MemberWanted::Type, s);
-        if (t->kind == NodeKind::TemplateId) arguments(*t, s);
+        if (t->kind == NodeKind::TemplateId) constrained(*t, s);
         if (t->kind == NodeKind::QualifiedName)
             for (const NodePtr& c : t->children)
-                if (c && c->kind == NodeKind::TemplateId) arguments(*c, s);
+                if (c && c->kind == NodeKind::TemplateId) constrained(*c, s);
+    }
+
+    // The template-id `id` of a type and what is in it ([temp.names]/8).
+    void constrained(const Node& id, const Scope* s) {
+        if (class_constraints_fail(id, st_, s) && !diag_.has_error_at(loc_of(id))) diag_.error(loc_of(id), constraints_not_satisfied(id, st_));
+        arguments(id, s);
     }
 
     void name(const Node& written, MemberWanted wanted, const Scope* s) {

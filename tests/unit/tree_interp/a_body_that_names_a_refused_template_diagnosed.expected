@@ -1,0 +1,2 @@
+<unknown>:7:42: error: no matching function for call to 'head': no candidate can accept the arguments
+<unknown>:6:34: error: the associated constraints of 'S<double>' are not satisfied

@@ -910,14 +910,23 @@ static bool no_function_is_best(const Node& callee, const CallCandidates& cc, co
             || candidate_refused_by_proof(st, d, cc.args_v, probe.arg_types, cc.res.candidates, scope); });
 }
 
-// Are two of the templates that partial ordering has proven to be no better than each other of two namespaces? In one
-// they may still be declarations of one template.
-static bool templates_of_two_namespaces_tie(const PickProbe& probe) {
-    if (!probe.ambiguous || probe.tied_templates.empty()) return false;
-    const Scope* const first = function_namespace_owner(probe.tied_templates.front());
-    return first && std::any_of(probe.tied_templates.begin(), probe.tied_templates.end(), [&](const Declaration* d) {
+// Has partial ordering proven that two of these templates are no better than each other? Two of one namespace may be
+// declarations of one template, if not both are definitions. For a call `f<int>(0)` the templates have type parameters alone:
+// the conversion of a value to the type of its parameter is not compared.
+static bool two_templates_tie(const PickProbe& probe, const Node* template_arguments) {
+    if (!probe.ambiguous || probe.tied_templates.empty() || probe.viable_on_trust) return false;
+    const Declaration* const first = probe.tied_templates.front();
+    const Scope* const space = function_namespace_owner(first);
+    const auto takes_types = [](const Declaration* d) {
+        const Node* const params = d->template_decl_node ? ast_helpers::child_at(*d->template_decl_node, 0) : nullptr;
+        return params && std::all_of(params->children.begin(), params->children.end(), [](const NodePtr& p) {
+            return p && p->kind == NodeKind::TemplateTypeParam; });
+    };
+    const auto defined = [](const Declaration* d) { return d->ast_node && d->ast_node->kind == NodeKind::FuncDef; };
+    if (template_arguments && !std::all_of(probe.tied_templates.begin(), probe.tied_templates.end(), takes_types)) return false;
+    return space && std::any_of(probe.tied_templates.begin(), probe.tied_templates.end(), [&](const Declaration* d) {
         const Scope* const other = function_namespace_owner(d);
-        return other && other != first; });
+        return d != first && ((other && other != space) || (defined(d) && defined(first))); });
 }
 
 void resolve_callee(SymbolTable& st,
@@ -1076,7 +1085,7 @@ void resolve_callee(SymbolTable& st,
         // different call than the one being judged.
         if (ambiguity_may_be_noted(probe)
             && (probe.reference_ambiguity || (qualified_free_set && probe.ambiguous && probe.namespace_ambiguity)
-                || templates_of_two_namespaces_tie(probe)
+                || two_templates_tie(probe, tpl_args)
                 || no_function_is_best(callee, cc, tpl_args, probe, st, scope))) {
             std::string arg_spelling;
             if (verdict_arg_list(args_v, probe.arg_types, arg_spelling, st.target_info())) {
