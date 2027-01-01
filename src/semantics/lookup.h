@@ -259,7 +259,8 @@ NodePtr type_in_instance(const Node& type, const Node& instance, const Declarati
 bool is_or_derives_from(const Declaration& cls, const std::vector<Declaration*>& classes);
 
 // Is `name` a variable or a function of the object in a base of `cls` that has no declaration yet, as `Wrap<long>::type`?
-bool is_object_member_of_base_by_type(SymbolTable& st, const Declaration& cls, std::string_view name);
+// `of_this_class`: also in one that depended on a parameter.
+bool is_object_member_of_base_by_type(SymbolTable& st, const Declaration& cls, std::string_view name, bool of_this_class);
 
 // The base of `cls` with no instance yet that declares a type `name`, a
 // template of one included, as a specifier writes it: `TT<char>` for `It` in

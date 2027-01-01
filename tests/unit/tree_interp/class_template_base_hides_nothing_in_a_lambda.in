@@ -1,0 +1,55 @@
+// A base that depends on a parameter hides no name of the namespace, in a lambda with the object as elsewhere, also
+// where the base is known by an alias or by a class in a template ([temp.dep.type], [temp.dep]/4). In a member that
+// is specialized it does: `D<int>` depends on nothing there.
+template <class T> struct Base {
+    T filler{};
+    template <class U> int made(U) const { return 2; }
+    int plain(char) const { return 2; }
+    static int fixed(char) { return 2; }
+    int field = 2;
+};
+template <class U> int made(U) { return 1; }
+int plain(char) { return 1; }
+int fixed(char) { return 1; }
+int field = 1;
+template <bool B, class T, class F> struct pick { using type = T; };
+template <class T, class F> struct pick<false, T, F> { using type = F; };
+template <bool B, class T, class F> using pick_t = typename pick<B, T, F>::type;
+template <class T> struct Wrap { using type = Base<T>; };
+
+template <class T> struct Of : pick_t<(sizeof(long) > 2), Base<T>, Base<char>> {
+    int a() const { auto l = [this] { return made('a') * 1000 + plain('a') * 100 + fixed('a') * 10 + field; }; return l(); }
+    int b() const { return [*this] { return made('a') * 1000 + plain('a') * 100 + fixed('a') * 10 + field; }(); }
+    int c() const { return [=, this](auto x) { return [this, x] { return made(x) * 10 + field; }(); }('a'); }
+    int d() const;
+    int e() const { return [this] { return this->made('a') * 1000 + this->plain('a') * 100 + this->fixed('a') * 10 + this->field; }(); }
+};
+template <class T> int Of<T>::d() const { return [this] { return plain('a') * 10 + field; }(); }
+
+template <class T> struct By : Wrap<T>::type {
+    int a() const { return [this] { return made('a') * 1000 + plain('a') * 100 + fixed('a') * 10 + field; }(); }
+    int s() const;
+};
+template <> int By<short>::s() const { return [this] { return plain('a') * 10 + field; }(); }
+
+// The base depends on nothing.
+template <class T> struct One : pick_t<(sizeof(long) > 2), Base<int>, Base<char>> {
+    int a() const { return [this] { return made('a') * 1000 + plain('a') * 100 + fixed('a') * 10 + field; }(); }
+};
+struct Two : Wrap<int>::type {
+    int a() const { return [*this] { return made('a') * 1000 + plain('a') * 100 + fixed('a') * 10 + field; }(); }
+};
+
+int main() {
+    Of<int> of;
+    if (of.a() != 1111) return 50;
+    if (of.b() != 1111) return 51;
+    if (of.c() != 11) return 52;
+    if (of.d() != 11) return 53;
+    if (of.e() != 2222) return 54;
+    if (By<int>{}.a() != 1111) return 55;
+    if (By<short>{}.s() != 22) return 56;
+    if (One<int>{}.a() != 2222) return 57;
+    if (Two{}.a() != 2222) return 58;
+    return 42;
+}

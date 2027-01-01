@@ -510,9 +510,13 @@ void collect_members_of_unnamed_base(const Node& n, const Scope* cls, Scope* fro
         while (s && s != in) s = s->parent;
         return s || scope_pred::is_namespace_like(in);
     };
+    // A base that depended on a parameter hides nothing, but in `template <> int D<int>::f() {...}`.
+    bool of_one_class = false;
+    for (const Scope* s = from; s && s != cls; s = s->parent)
+        of_one_class = of_one_class || (s->ast_node && s->ast_node->is_concrete_member_specialization);
     const auto is_hidden = [&](std::string_view name, const auto& found) {
         return std::all_of(found.begin(), found.end(), [&](const Declaration* d) { return d && d->owning_scope && is_around(d->owning_scope); })
-            && is_object_member_of_base_by_type(st, *cls->owning_decl, name);
+            && is_object_member_of_base_by_type(st, *cls->owning_decl, name, of_one_class);
     };
     const auto in_namespace = [&](std::string_view name) {
         return std::any_of(st.all_decls().begin(), st.all_decls().end(), [&](const auto& d) {

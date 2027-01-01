@@ -3120,9 +3120,9 @@ bool is_or_derives_from(const Declaration& cls, const std::vector<Declaration*>&
     return false;
 }
 
-bool is_object_member_of_base_by_type(SymbolTable& st, const Declaration& cls, std::string_view name) {
+bool is_object_member_of_base_by_type(SymbolTable& st, const Declaration& cls, std::string_view name, bool of_this_class) {
     std::vector<BaseWithMember> bases;
-    bases_by_type(st, cls, name, nullptr, /*of_this_class=*/true, /*in_lambda=*/true, nullptr, bases);
+    bases_by_type(st, cls, name, nullptr, of_this_class, /*in_lambda=*/true, nullptr, bases);
     return std::any_of(bases.begin(), bases.end(), [](const BaseWithMember& base) {
         return (base.member->kind == DeclKind::Variable || base.member->kind == DeclKind::Function) && !base.member->is_static_member; });
 }
