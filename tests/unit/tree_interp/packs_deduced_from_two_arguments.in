@@ -1,0 +1,36 @@
+// A pack deduced from two arguments stands for one list ([temp.deduct.type]/2), of types, also function types, or of values (#3532).
+enum class E { a, b };
+constexpr E named = E::b;
+template <class... T> struct Tu { };
+template <int...> struct Nu { };
+template <class T, T...> struct Sq { };
+template <auto...> struct Au { };
+struct Derived : Nu<5, 6> { };
+template <class F> struct Fx { };
+template <class... T> void types(Tu<T...>, Tu<T...>);
+template <int... N> void values(Nu<N...>, Nu<N...>);
+template <class T, T... N> void sequence(Sq<T, N...>);
+template <auto... N> void any(Au<N...>, Au<N...>);
+template <class R, class... A> void function(Fx<R(A...)>, A...);
+
+template <class A, class B> concept Types = requires(A a, B b) { types(a, b); };
+template <class A, class B> concept Values = requires(A a, B b) { values(a, b); };
+template <class A> concept Sequence = requires(A a) { sequence(a); };
+template <class A, class B> concept Any = requires(A a, B b) { any(a, b); };
+template <class A, class... B> concept Function = requires(A a, B... b) { function(a, b...); };
+template <class T> constexpr int number = 1;   // (no `bool`, so it may not be asked for)
+template <class T> concept Is = number<T>;
+template <class A, class B> concept Returns = requires(A a, B b) { { types(a, b) } -> Is; };
+
+int main() {
+    if (!Types<Tu<int, long>, Tu<int, long>> || Types<Tu<int>, Tu<>> || Types<Tu<int, long>, Tu<long, int>>) return 50;
+    if (!Types<Tu<int(int)>, Tu<int(int)>> || Types<Tu<int(int)>, Tu<>> || Types<Tu<int(int)>, Tu<int(long)>>) return 51;
+    if (Types<Tu<int(int)>, Tu<int(int, ...)>> || Types<Tu<int(int)>, int>) return 52;
+    if (!Values<Nu<>, Nu<>> || !Values<Nu<1, 4>, Nu<2 - 1, sizeof(int)>> || Values<Nu<1>, Nu<2>> || Values<Nu<1>, Nu<1, 2>>) return 53;
+    if (Values<int, int> || Values<Nu<1>, int> || Values<Nu<1>, Tu<int>> || !Values<Derived, Nu<5, 6>> || Values<Derived, Nu<5>>) return 54;
+    if (!Sequence<Sq<char, 'a', 'b'>> || !Sequence<Sq<int>> || Sequence<Nu<1>> || Sequence<E>) return 55;
+    if (!Any<Au<E::b, 1>, Au<named, 1>> || Any<Au<E::b>, Au<E::a>> || Any<Au<1>, Au<1L>> || Any<Au<E::b>, Au<1>> || !Any<Au<E::b>, Au<E(1)>>) return 56;
+    if (!Function<Fx<void(int, long)>, int, long> || Function<Fx<void(int, long)>, int> || Function<Fx<void(int)>, long> || Function<int>) return 57;
+    if (Returns<Tu<int(int)>, Tu<>> || Returns<Tu<int>, Tu<long>>) return 58;
+    return 42;
+}

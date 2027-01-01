@@ -222,7 +222,7 @@ public:
             if (const std::optional<bool> answer = without_a_class(e, with_class)) return *answer;
             if (with_class) return refused(*with_class);
         }
-        if (e.kind == NodeKind::CallExpr && passes_void(e)) return true;
+        if (e.kind == NodeKind::CallExpr && (passes_void(e) || calls_what_has_no_type(e))) return true;
         if (e.resolved_decl) {   // `f(x)` for a variable `f`, `A()` and `E(x)` for a type
             if (e.kind != NodeKind::CallExpr || tree_has_dependent_name_ref(e)) return false;
             const DeclKind kind = e.resolved_decl->kind;
@@ -270,6 +270,41 @@ public:
                                    || bare->kind == NodeKind::NamedCast)
                        && operand(*bare).view.kind == Kind::Void;
                }) && !(names_a_type(*e.children[0]) && view(*e.children[0]).kind == Kind::Void);
+    }
+
+    // Is some function that `callee` may name declared with `auto` for its return type? Few are, and to choose the
+    // one that is called costs far more. What is no name of functions alone is an object, called by its `operator()`.
+    bool may_call_deduced_type(const Node& callee) {
+        const Node* name = ast_helpers::peel_parens(&callee);
+        if (name->kind == NodeKind::TemplateId && !name->children.empty() && name->children[0]) name = name->children[0].get();
+        std::vector<std::string_view> path;
+        if (name->kind == NodeKind::QualifiedName || name->kind == NodeKind::MemberAccess) {
+            for (const NodePtr& c : name->children) {
+                const Node* part = c.get();
+                if (part && part->kind == NodeKind::TemplateId && !part->children.empty()) part = part->children[0].get();
+                path.push_back(part && part->kind == NodeKind::NameRef ? part->text : std::string_view{});
+            }
+        } else if (name->kind == NodeKind::NameRef) {
+            path.push_back(name->text);
+        }
+        if (path.empty() || path.back().empty() || st_.has_function_of_deduced_type(path.back())) return true;
+        if (!st_.has_function_of_deduced_type("operator()")) return false;
+        if (name->kind == NodeKind::MemberAccess || std::any_of(path.begin(), path.end(), [](std::string_view p) { return p.empty(); }))
+            return true;
+        const std::vector<const Declaration*> found = declared_as(path);
+        return (found.empty() && path.size() > 1) || std::any_of(found.begin(), found.end(), [](const Declaration* d) {
+                   return !d || d->kind != DeclKind::Function; });
+    }
+
+    // `auto f();` has no return type where no definition follows ([dcl.spec.auto.general]/13).
+    bool calls_what_has_no_type(const Node& e) {
+        if (e.children.size() != 2 || !e.children[1] || e.children[1]->kind != NodeKind::ArgList
+            || !may_call_deduced_type(*e.children[0]) || tree_has_dependent_name_ref(e)) return false;
+        UnevaluatedOperandScope unevaluated(scope_);
+        const Declaration* const f = pick_unevaluated_callee(st_, e, const_cast<Scope*>(scope_)).decl;
+        const Node* const type = f && f->ast_node && f->ast_node->kind == NodeKind::FuncDecl && !f->ast_node->children.empty()
+            ? f->ast_node->children[0].get() : nullptr;
+        return type && return_type_not_known_yet(e, *type);
     }
 
     bool names_what_is_only_declared(const Node& type) { return view(type).incomplete; }
@@ -708,10 +743,7 @@ private:
     static bool return_type_not_known_yet(const Node& call, const Node& type) {
         if (call.kind != NodeKind::CallExpr || call.children.empty() || !call.children[0]
             || ast_helpers::is_auto_builtin(*call.children[0])) return false;
-        const Node* t = &type;
-        while ((t->kind == NodeKind::ReferenceType || t->kind == NodeKind::QualifiedType) && !t->children.empty() && t->children[0])
-            t = t->children[0].get();
-        return ast_helpers::is_auto_builtin(*t) || ast_helpers::is_decltype_auto(*t);
+        return ast_helpers::is_deduced_return_type(type);
     }
 
     Operand operand(const Node& e) {
@@ -1479,7 +1511,20 @@ private:
             const Kind object = under(f).kind;
             return object == Kind::Function || object == Kind::Void || destructor_refused(under(f));
         }
-        case Kind::Class: return class_provably_converts_to_no_object_pointer(*f.named, st_);
+        case Kind::Class: {   // [conv.general]/5: by the functions that are not `explicit`, and to one type
+            std::vector<TypeView> given;
+            if (!offers(f, false, given)) return class_provably_converts_to_no_object_pointer(*f.named, st_);
+            if (std::any_of(given.begin(), given.end(), [](const TypeView& v) { return v.kind == Kind::Any; })) return false;
+            keep(given, [&](const TypeView& v) {
+                return v.kind == Kind::Pointer && under(v).kind != Kind::Function && under(v).kind != Kind::Void; });
+            if (given.empty() || destructor_refused(under(given[0]))
+                || std::any_of(given.begin(), given.end(), [&](const TypeView& v) {
+                       return !same_canonical_type(*v.core, *given[0].core, st_.target_info()); })) return true;
+            TypeView to = given[0];
+            to.ref = TypeView::None;
+            to.is_const = to.is_volatile = false;
+            return initialises(*to.core, to, from, /*copy=*/true) == false;
+        }
         default: return true;
         }
     }

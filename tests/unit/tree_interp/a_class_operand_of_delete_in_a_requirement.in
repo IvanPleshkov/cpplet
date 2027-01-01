@@ -1,0 +1,40 @@
+// `delete a` of a class converts it to a pointer to an object, by a function that is not `explicit`, and to one such type
+// ([expr.delete]/1, [conv.general]/5) (#3532).
+using Null = decltype(nullptr);
+typedef void (*Function)();
+template <class T> struct Made { operator T*() const { return nullptr; } };
+struct Pointer { operator int*() const { return nullptr; } };
+struct Derived : Pointer { };
+struct NotConst { operator int*() { return nullptr; } };
+struct Reference { operator int*&() const; };
+struct Two { operator int*() const; operator char*() const; };
+struct AndExplicit { operator int*() const; explicit operator char*() const; };
+struct AndNull { operator int*() const; operator Null() const; };
+struct AndFunction { operator int*() const; operator Function() const; };
+struct ToNull { operator Null() const { return nullptr; } };
+struct Explicit { explicit operator int*() const; };
+struct ToVoid { operator void*() const; };
+struct ToFunction { operator Function() const; };
+struct Number { operator int() const; };
+struct Deleted { operator int*() = delete; };
+class Private { operator int*(); };
+struct Nothing { };
+class Undestroyed { ~Undestroyed(); };
+struct Rvalue { operator int*() &&; };
+
+template <class T> concept Deletes = requires(T& t) { delete t; };
+template <class T> concept DeletesArray = requires(T& t) { delete[] t; };
+template <class T> constexpr bool both = Deletes<T> && DeletesArray<T>;
+template <class T> constexpr bool none = !Deletes<T> && !DeletesArray<T>;
+
+int main() {
+    if (!both<Pointer> || !both<const Pointer> || !both<Derived> || !both<NotConst> || !both<Reference>) return 50;
+    if (!none<const NotConst>) return 51;
+    if (!none<Two> || !both<AndExplicit> || !both<AndNull> || !both<AndFunction>) return 52;
+    if (!none<ToNull> || !none<Explicit>) return 53;
+    if (!none<ToVoid> || !none<ToFunction> || !none<Number> || !none<Nothing>) return 54;
+    if (!none<Deleted> || !none<Private> || !none<Rvalue>) return 55;
+    if (!both<Made<int>> || !none<Made<void>> || !none<Made<Undestroyed>> || !both<Made<const int>>) return 56;
+    if (!both<int*> || !none<int> || !none<void*> || !none<Null>) return 57;
+    return 42;
+}

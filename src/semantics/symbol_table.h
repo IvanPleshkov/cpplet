@@ -530,6 +530,9 @@ public:
     // hundreds of thousands of declarations and asks at every comparison of two enumerators.
     const std::vector<const Declaration*>& operators_named(std::string_view name) const;
 
+    // Is a function named `name`, of any scope, declared with `auto` or `decltype(auto)` for its return type?
+    bool has_function_of_deduced_type(std::string_view name) const;
+
     // #3152 — a `static` / `thread_local` VarDecl written directly in a
     // lambda's body -> its copy in the closure's `operator()`
     // (`lower_lambdas` copies the body, and only the copy is lowered).
@@ -615,9 +618,11 @@ private:
     mutable std::shared_ptr<semantics::AstLayoutCache> ast_layout_cache_;
     std::vector<std::unique_ptr<Scope>> scopes_;
     std::vector<std::unique_ptr<Declaration>> decls_;
-    // `operators_named` for the first `operators_read_` of them.
+    // `operators_named` and `has_function_of_deduced_type` for the first `names_read_` of them.
+    void read_new_names() const;
     mutable std::unordered_map<std::string_view, std::vector<const Declaration*>> operators_;
-    mutable std::size_t operators_read_ = 0;
+    mutable std::unordered_set<std::string_view> functions_of_deduced_type_;
+    mutable std::size_t names_read_ = 0;
     Scope* root_ = nullptr;
     NodeScopeTable node_scopes_;
     // Owns synthesised AST nodes registered through

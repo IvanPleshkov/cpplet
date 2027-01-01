@@ -80,37 +80,12 @@ std::string candidate_spelling(const Declaration& d, const target::TargetInfo& t
 
 // #1394 — a class whose lvalue can bind ONLY to a reference to its own
 // type: no base (so no derived-to-base binding, [dcl.init.ref]/5) and
-// no member whose name begins with `operator` (so no conversion
-// function can hand out a reference to something else). Deliberately
-// blunt on the second half — `operator+` is not a conversion function,
-// but refusing to judge a class that has one costs only silence, and
-// silence is the safe direction for a widening diagnostic.
-bool class_binds_only_its_own_type(const Declaration* cls) {
-    if (!cls || cls->kind != DeclKind::Type || !cls->ast_node) return false;
-    const Node* body = nullptr;
-    for (const auto& c : cls->ast_node->children) {
-        if (!c) continue;
-        if (c->kind == NodeKind::BaseSpec || c->kind == NodeKind::BaseSpecList) {
-            return false;
-        }
-        if (c->kind == NodeKind::ClassBody) body = c.get();
-    }
-    if (!body) return false;
-    for (const auto& m : body->children) {
-        if (!m) continue;
-        const Node* name = nullptr;
-        if (m->kind == NodeKind::FuncDef || m->kind == NodeKind::FuncDecl) {
-            if (m->children.size() >= 2) name = m->children[1].get();
-        } else if (m->kind == NodeKind::TemplateDecl) {
-            return false;      // a member template may be anything
-        }
-        if (name && name->kind == NodeKind::NameRef
-            && name->text.rfind("operator", 0) == 0) {
-            return false;
-        }
-        if (!m->text.empty() && m->text.rfind("operator", 0) == 0) return false;
-    }
-    return true;
+// no conversion function, which could hand out a reference to something else.
+bool class_binds_only_its_own_type(const Declaration* cls, SymbolTable& st) {
+    return cls && cls->kind == DeclKind::Type && cls->ast_node
+        && std::none_of(cls->ast_node->children.begin(), cls->ast_node->children.end(), [](const NodePtr& c) {
+               return c && (c->kind == NodeKind::BaseSpec || c->kind == NodeKind::BaseSpecList); })
+        && class_has_no_conversion_function(*cls, 0, &st, st.instance_registry());
 }
 
 // #1394 — the PROOF: parameter `X&` (a plain, non-const lvalue
@@ -139,7 +114,7 @@ bool param_provably_cannot_bind(const Node& param_type, const Node& arg_type,
     if (!provably_different_canonical_type(*p.core, *a.core, st.target_info())) return false;
     const Declaration* acls = class_decl_of_type(*a.core, st, scope);
     if (!acls) return false;
-    return class_binds_only_its_own_type(acls);
+    return class_binds_only_its_own_type(acls, st);
 }
 
 // ---- refbind S4 (#2273) — the PROOF, widened to the predicate ----------

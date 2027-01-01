@@ -1,6 +1,7 @@
 #include "semantics/symbol_table.h"
 
 #include "parser/ast.h"
+#include "semantics/ast_helpers.h"
 
 #include <algorithm>
 #include <ostream>
@@ -243,11 +244,25 @@ void SymbolTable::unbind_node_scope(const Node* ast_node) {
     node_scopes_.set(ast_node, nullptr);
 }
 
-const std::vector<const Declaration*>& SymbolTable::operators_named(std::string_view name) const {
-    for (; operators_read_ < decls_.size(); ++operators_read_) {
-        const Declaration* const d = decls_[operators_read_].get();
-        if (d && d->name.substr(0, 8) == "operator") operators_[d->name].push_back(d);
+void SymbolTable::read_new_names() const {
+    for (; names_read_ < decls_.size(); ++names_read_) {
+        const Declaration* const d = decls_[names_read_].get();
+        if (!d) continue;
+        if (d->name.substr(0, 8) == "operator") operators_[d->name].push_back(d);
+        if (d->kind != DeclKind::Function || !d->ast_node) continue;
+        const Node& function = *d->ast_node;
+        if (function.kind != NodeKind::FuncDecl || function.children.empty() || !function.children[0]
+            || ast_helpers::is_deduced_return_type(*function.children[0])) functions_of_deduced_type_.insert(d->name);
     }
+}
+
+bool SymbolTable::has_function_of_deduced_type(std::string_view name) const {
+    read_new_names();
+    return functions_of_deduced_type_.count(name) != 0;
+}
+
+const std::vector<const Declaration*>& SymbolTable::operators_named(std::string_view name) const {
+    read_new_names();
     static const std::vector<const Declaration*> none;
     const auto named = operators_.find(name);
     return named == operators_.end() ? none : named->second;

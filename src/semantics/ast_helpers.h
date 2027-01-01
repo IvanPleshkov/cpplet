@@ -277,6 +277,15 @@ inline bool is_decltype_auto(const Node& n) {
         && is_auto_builtin(*n.children[0]);
 }
 
+// Is the return type `t` of a function left to its definition: `auto`, `const auto&`, `decltype(auto)`
+// ([dcl.spec.auto.general]/3)?
+inline bool is_deduced_return_type(const Node& t) {
+    const Node* n = &t;
+    while ((n->kind == NodeKind::ReferenceType || n->kind == NodeKind::QualifiedType) && !n->children.empty() && n->children[0])
+        n = n->children[0].get();
+    return is_auto_builtin(*n) || is_decltype_auto(*n);
+}
+
 // Is `name` compiler-synthesised? Everything the pipeline invents for
 // itself is spelled with a leading `__`, and the validators use that to
 // stay silent on trees the user never wrote.

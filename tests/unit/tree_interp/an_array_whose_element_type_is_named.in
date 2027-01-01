@@ -1,0 +1,27 @@
+// `C[3]` where the name `C` stands for `const int` is an array of `const int`, and is const for `S<const T>` ([basic.type.qualifier]/3),
+// before and after the class that has the name is made (#3532).
+template <class T> struct Id { using type = T; };
+template <class T> struct Again { using type = T; };
+template <class T> using Plain = T;
+using C = const int;
+struct M { using type = const int; };
+template <class T> struct S { static constexpr int v = 1; };
+template <class T> struct S<const T> { static constexpr int v = 2; };
+template <class T> constexpr int value = 1;
+template <class T> constexpr int value<const T> = 2;
+template <class T> struct Of { static constexpr int v = 1; };
+template <class T, unsigned long N> struct Of<const T[N]> { static constexpr int v = 2; };
+template <class T, unsigned long N> struct Of<T[N]> { static constexpr int v = 3; };
+template <class T> struct In {
+    static constexpr int direct = S<typename Id<T>::type[3]>::v, behind = Id<S<typename Id<T>::type[3]>>::type::v;
+};
+
+int main() {
+    if (Id<S<typename Id<const int>::type[3]>>::type::v != 2) return 50;
+    if (S<typename Again<const long>::type[3]>::v != 2 || Of<typename Again<const char>::type[3]>::v != 2) return 51;
+    if (value<typename Again<const short>::type[3]> != 2 || value<typename Again<short>::type[3]> != 1) return 52;
+    if (S<C[3]>::v != 2 || S<M::type[3]>::v != 2 || S<Plain<const int>[3]>::v != 2 || S<C[2][3]>::v != 2) return 53;
+    if (S<int[3]>::v != 1 || Of<typename Id<int>::type[3]>::v != 3 || Of<M::type[4]>::v != 2) return 54;
+    if (In<const int>::direct != 2 || In<const int>::behind != 2 || In<int>::direct != 1 || In<int>::behind != 1) return 55;
+    return 42;
+}

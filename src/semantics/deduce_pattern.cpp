@@ -1424,7 +1424,14 @@ bool deduce_pattern(const Node& pattern,
             }
             return deep_copy(*t);
         };
-        const auto deduce_parameter = [&](const Node& p, const Node& a) {
+        // `R(A...)` is matched by `R(B...)` alone when two patterns are ordered, as above for `P<A...>`; the pack of a
+        // parameter list can be a mark at the parameter.
+        const auto expands = [](const Node& parameter) {
+            return parameter.is_pack || parameter.children[0]->kind == NodeKind::PackExpansion; };
+        const auto deduce_parameter = [&](const Node& p_decl, const Node& a_decl) {
+            if (strict_partial_spec && expands(a_decl) && !expands(p_decl)) return false;
+            const Node& p = *p_decl.children[0];
+            const Node& a = *a_decl.children[0];
             auto pt = adjusted_parameter(p);
             auto at = adjusted_parameter(a);
             const Node* pp = pt.get();
@@ -1482,7 +1489,7 @@ bool deduce_pattern(const Node& pattern,
                     || pp->children.empty() || ap->children.empty()) {
                     return false;
                 }
-                if (!deduce_parameter(*pp->children[0], *ap->children[0])) {
+                if (!deduce_parameter(*pp, *ap)) {
                     return false;
                 }
             }
@@ -1507,7 +1514,7 @@ bool deduce_pattern(const Node& pattern,
             if (pp->kind != NodeKind::ParamDecl
                 || ap->kind != NodeKind::ParamDecl) return false;
             if (pp->children.empty() || ap->children.empty()) return false;
-            if (!deduce_parameter(*pp->children[0], *ap->children[0])) {
+            if (!deduce_parameter(*pp, *ap)) {
                 return false;
             }
         }

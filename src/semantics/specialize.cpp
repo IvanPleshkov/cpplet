@@ -4712,9 +4712,39 @@ bool binds_non_type_parameter(const Node* template_decl, std::size_t index) {
         && (index < params.size() || param->is_pack);
 }
 
+// `typename Id<const int>::type`: the type `const int` that the name stands for. Null where it stands for another one.
+static NodePtr cv_type_behind_name(const Node& name, SymbolTable& st) {
+    NodePtr at;
+    for (int hop = 0; hop < 16; ++hop) {
+        const Node& n = at ? *at : name;
+        if (n.kind == NodeKind::QualifiedType) return at;
+        if ((n.kind != NodeKind::NameRef && n.kind != NodeKind::QualifiedName && n.kind != NodeKind::TemplateId)
+            || tree_has_dependent_name_ref(n)) return nullptr;
+        const long guesses = undecided_alias_pick_count();
+        NodePtr next = alias_reduce_hook(st)(n);
+        const Node* const target = next ? nullptr : canonical::peel_alias_target(n);
+        if (undecided_alias_pick_count() != guesses || (!next && (!target || target == &n))) return nullptr;
+        at = next ? std::move(next) : deep_copy(*target);
+    }
+    return nullptr;
+}
+
 // `const A3` with `using A3 = int[3]` is `const int[3]`, an array of `const int`
-// ([basic.type.qualifier]/3), and is matched as that. Null for any other type.
+// ([basic.type.qualifier]/3), and is matched as that; `C[3]` with `using C = const int` too. Null for any other type.
 static NodePtr array_with_element_cv(const Node& t, SymbolTable& st) {
+    if (t.kind == NodeKind::ArrayType) {
+        std::size_t dimensions = 0;
+        const Node* element = &t;
+        for (; element && element->kind == NodeKind::ArrayType && !element->children.empty(); ++dimensions)
+            element = element->children[0].get();
+        NodePtr qualified = element && element->kind != NodeKind::ArrayType ? cv_type_behind_name(*element, st) : nullptr;
+        if (!qualified) return nullptr;
+        NodePtr array = deep_copy(t);
+        NodePtr* slot = &array;
+        while (dimensions-- > 0) slot = &(*slot)->children[0];
+        *slot = std::move(qualified);
+        return array;
+    }
     if (t.kind != NodeKind::QualifiedType) return nullptr;
     const Node* inner = ast_helpers::peel_cv(&t);
     inner = inner ? peel_type_alias_chain(inner, st, &st.root(), st.instance_registry()) : nullptr;

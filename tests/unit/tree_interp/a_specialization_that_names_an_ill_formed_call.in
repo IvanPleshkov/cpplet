@@ -1,0 +1,49 @@
+// A partial specialization, a return type and a requirement that name a call which takes no function, or one of a function
+// that has no type, and a call that is well-formed by a conversion to a reference (#3532).
+template <class...> using Void = void;
+template <class T> T&& val() noexcept;
+template <class T> auto undefined();
+template <class T> auto defined() { return T(); }
+template <class T> auto defined_below();
+template <class T> struct W { };
+template <class T> struct Takes { Takes(const T*) { } };
+struct Text { operator const char*() const { return "a"; } };
+struct ToW { operator W<int*>() const { return {}; } };
+int& one(W<int*>);
+int& other(Takes<char>);
+
+// Each class below is asked about once: no other question has made `W<int*>` or `Takes<char>`.
+template <class V, class T> struct Of { static constexpr int v = 1; };
+template <class T> struct Of<Void<decltype(one(*val<T>()))>, T> { static constexpr int v = 2; };
+template <class V, class T> struct Other { static constexpr int v = 1; };
+template <class T> struct Other<Void<decltype(other(val<T>()))>, T> { static constexpr int v = 2; };
+template <class V, class T> struct Un { static constexpr int v = 1; };
+template <class T> struct Un<Void<decltype(undefined<T>())>, T> { static constexpr int v = 2; };
+template <class V, class T> struct De { static constexpr int v = 1; };
+template <class T> struct De<Void<decltype(defined<T>())>, T> { static constexpr int v = 2; };
+template <class T> concept Undefined = requires { undefined<T>(); };
+template <class T> concept Defined = requires { defined<T>(); defined_below<T>(); };
+template <class T> auto defined_below() { return T(); }
+struct Members { auto f(); auto g() { return 1; } template <class T> auto h(); template <class T> auto k() { return T(); } };
+template <class T> concept F = requires(T t) { t.f(); };
+template <class T> concept G = requires(T t) { t.g(); t.template k<int>(); };
+template <class T> concept H = requires(T t) { t.template h<int>(); };
+
+struct Object { int v; } object{7};
+struct ToObject { operator Object&() { return object; } };
+struct ToConst { operator const Object&() { return object; } };
+int takes(Object& o) { return o.v; }
+template <class T> auto detects(int, T&& t) -> decltype(takes(t)) { return takes(t); }
+template <class T> int detects(long, T&&) { return 0; }
+
+int main() {
+    if (Of<void, Text>::v != 1 || Other<void, const char*>::v != 2) return 50;
+    if (Of<void, W<int*>*>::v != 2 || Of<void, ToW*>::v != 2 || Of<void, int*>::v != 1 || Other<void, Text>::v != 1) return 51;
+    if (Un<void, int>::v != 1 || De<void, int>::v != 2) return 52;
+    if (Undefined<int> || !Defined<int>) return 53;
+    if (F<Members> || !G<Members> || H<Members>) return 54;
+    ToObject to;
+    ToConst to_const;
+    if (detects(0, to) != 7 || detects(0, object) != 7 || detects(0, to_const) != 0) return 55;
+    return 42;
+}

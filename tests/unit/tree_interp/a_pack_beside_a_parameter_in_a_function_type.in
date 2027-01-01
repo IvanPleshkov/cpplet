@@ -1,0 +1,46 @@
+// `R (*)(A)` is more specialized than `R (*)(A...)` ([temp.deduct.type]/10, [temp.deduct.partial]/11): each is deduced
+// from the other's type, but nothing is deduced for `A` from a pack. The call was ambiguous, or found no function.
+int f0() { return 0; }
+int f1(int) { return 0; }
+int f2(int, long) { return 0; }
+int fp(int*) { return 0; }
+int fe(int, ...) { return 0; }
+struct S { int g0() { return 0; } int g1(int) { return 0; } int g2(int, int) const { return 0; } };
+
+template <class R, class... A> int pointer(R (*)(A...)) { return 10 + int(sizeof...(A)); }
+template <class R, class A> int pointer(R (*)(A)) { return 1; }
+template <class R, class... A> int reference(R (&)(A...)) { return 10 + int(sizeof...(A)); }
+template <class R, class A> int reference(R (&)(A)) { return 1; }
+template <class R, class... A> int tail(R (*)(A...)) { return 10 + int(sizeof...(A)); }
+template <class R, class A, class... B> int tail(R (*)(A, B...)) { return 20 + int(sizeof...(B)); }
+template <class R, class A, class B> int tail(R (*)(A, B)) { return 2; }
+template <class R, class... A> int none(R (*)(A...)) { return 10 + int(sizeof...(A)); }
+template <class R> int none(R (*)()) { return 3; }
+template <class C, class R, class... A> int member(R (C::*)(A...)) { return 10 + int(sizeof...(A)); }
+template <class C, class R, class A> int member(R (C::*)(A)) { return 1; }
+template <class C, class R, class... A> int member(R (C::*)(A...) const) { return 30 + int(sizeof...(A)); }
+template <class C, class R, class A, class B> int member(R (C::*)(A, B) const) { return 4; }
+template <class R, class... A> int pointers(R (*)(A...)) { return 10 + int(sizeof...(A)); }
+template <class R, class... A> int pointers(R (*)(A*...)) { return 50 + int(sizeof...(A)); }
+template <class R, class A> int pointers(R (*)(A*)) { return 5; }
+template <class R, class... A> int ellipsis(R (*)(A..., ...)) { return 10 + int(sizeof...(A)); }
+template <class R, class A> int ellipsis(R (*)(A, ...)) { return 7; }
+template <class T> struct K { static constexpr int v = 0; };
+template <class R, class... A> struct K<R(A...)> { static constexpr int v = 10 + int(sizeof...(A)); };
+template <class R, class A> struct K<R(A)> { static constexpr int v = 1; };
+template <class R, class A, class... B> struct K<R(A, int, B...)> { static constexpr int v = 20; };
+template <class... A> int two(int (*)(A...), A...) { return 10; }
+template <class A> int two(int (*)(A), A) { return 1; }
+
+int main() {
+    if (pointer(f0) != 10 || pointer(f1) != 1 || pointer(&f1) != 1 || pointer(f2) != 12) return 50;
+    if (reference(f0) != 10 || reference(f1) != 1 || reference(f2) != 12) return 51;
+    if (tail(f0) != 10 || tail(f1) != 20 || tail(f2) != 2) return 52;
+    if (none(f0) != 3 || none(f1) != 11) return 53;
+    if (member(&S::g0) != 10 || member(&S::g1) != 1 || member(&S::g2) != 4) return 54;
+    if (pointers(f0) == 5 || pointers(f1) != 11 || pointers(fp) != 5) return 55;
+    if (ellipsis(fe) != 7) return 56;
+    if (K<int>::v != 0 || K<int()>::v != 10 || K<int(long)>::v != 1 || K<int(long, int)>::v != 20 || K<int(long, long)>::v != 12) return 57;
+    if (two(f1, 3) != 1 || two(f2, 1, 2L) != 10 || two(f0) != 10) return 58;
+    return 42;
+}
