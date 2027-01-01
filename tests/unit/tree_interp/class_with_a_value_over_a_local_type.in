@@ -1,0 +1,53 @@
+// `constant<bool, __is_same(B, int)>` and `cond<same<B, int>::value, X, Y>` with a local `using B = decltype(h.v);`: the request for
+// the class waits until the value of the argument is known. Without that it had no identity and was dropped for good.
+template <class T, T v> struct constant { static constexpr T value = v; constexpr operator T() const { return v; } };
+template <bool b> using bool_constant = constant<bool, b>;
+template <class A, class B> struct same : bool_constant<__is_same(A, B)> {};
+template <bool C> struct num { static constexpr int n = C ? 2 : 8; };
+template <bool C, class A, class B> struct cond { using type = A; };
+template <class A, class B> struct cond<false, A, B> { using type = B; };
+template <class T> struct Box { T v; Box(T x) : v(x) {} };
+struct Small { short v = 1; };
+struct Large { double v = 2; };
+
+template <class T> int an_enumerator(T t) {
+    Box<T> h(t);
+    using B = decltype(h.v);
+    enum { e = same<B, int>::value };
+    return e ? 2 : 8;
+}
+template <class T> int a_constant(T t) {
+    Box<T> h(t);
+    using B = decltype(h.v);
+    constexpr bool b = same<B, int>::value;
+    return num<b>::n;
+}
+template <class T> struct M {
+    int f(T t) const {
+        Box<T> h(t);
+        typedef decltype(h.v) Q;
+        typedef Q* B;
+        enum { e = same<B, int*>::value };
+        return e ? 2 : 8;
+    }
+};
+template <class T> int a_type(T t) {
+    Box<T> h(t);
+    using B = decltype(h.v);
+    typename cond<same<B, int>::value, Small, Large>::type r;
+    auto c = r.v;
+    return sizeof(c);
+}
+
+int main() {
+    if (an_enumerator(1) != 2) return 50;
+    if (an_enumerator(2.5) != 8) return 51;
+    if (an_enumerator('a') != 8) return 52;
+    if (a_constant(1) != 2) return 53;
+    if (a_constant(2.5) != 8) return 54;
+    if (M<int>{}.f(1) != 2) return 55;
+    if (M<double>{}.f(2.5) != 8) return 56;
+    if (a_type(1) != 2) return 57;
+    if (a_type(2.5) != 8) return 58;
+    return 42;
+}

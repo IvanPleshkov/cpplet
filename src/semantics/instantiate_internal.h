@@ -472,7 +472,8 @@ bool local_decltype_alias_answerable_at(const Node& n, SymbolTable& st,
 bool local_decltype_alias_answerable(const SubstitutionMap& mapping,
                                      const SubstitutionPackMap& pack_mapping,
                                      SymbolTable& st);
-void reduce_answered_arguments(SubstitutionMap& mapping, SymbolTable& st, std::vector<NodePtr>& storage);
+bool reduce_answered_arguments(const Node& template_decl, SubstitutionMap& mapping, SymbolTable& st, InstanceRegistry& registry,
+                               std::vector<NodePtr>& storage);
 void defer_alias_request(InstanceRegistry& registry, Request& req, const char* why = "unanswered-local-alias");
 bool asks_a_requirement(const Node& n);
 void name_types_of_local_aliases(NodePtr& slot, SymbolTable& st);

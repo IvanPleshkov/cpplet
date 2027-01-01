@@ -1,0 +1,48 @@
+// `Box h(t); auto& r = h; using B = decltype(r.get()); constexpr bool b = IsInt<B>; num<b>`: in the template the class of `r`
+// is not deduced, so `B` has no type there, and `b` no value. cpplet took "no" for all instances of `f`.
+#include <type_traits>
+template <class T> struct Box {
+    T v;
+    Box(T x) : v(x) {}
+    T get() const { return v; }
+};
+template <class T> concept IsInt = std::is_same_v<T, int>;
+template <bool C> struct num { static constexpr int n = C ? 2 : 3; };
+int same(int n) { return n; }
+
+template <class T> int concept_of_call(T t) {
+    Box h(t);
+    auto& r = h;
+    using B = decltype(r.get());
+    constexpr bool b = IsInt<B>;
+    return same(num<b>::n);
+}
+template <class T> int trait_of_call(T t) {
+    Box h(t);
+    auto& r = h;
+    using B = decltype(r.get());
+    constexpr bool b = std::is_same_v<B, int>;
+    return same(num<b>::n);
+}
+template <class T> int of_pointer(T t) {
+    Box h(t);
+    auto* p = &h;
+    using B = decltype(p->get());
+    constexpr bool b = !IsInt<B> || sizeof(B) == 1;
+    return same(num<b>::n);
+}
+template <class T> int concept_of_member(T t) {
+    Box h(t);
+    auto& r = h;
+    using B = decltype(r.v);
+    constexpr bool b = IsInt<B>;
+    return same(num<b>::n);
+}
+
+int main() {
+    if (concept_of_call(1) != 2 || concept_of_call(2.5) != 3 || concept_of_call(7L) != 3) return 50;
+    if (trait_of_call(1) != 2 || trait_of_call(2.5) != 3 || trait_of_call(7L) != 3) return 51;
+    if (of_pointer(1) != 3 || of_pointer(2.5) != 2 || of_pointer(7L) != 2) return 52;
+    if (concept_of_member(1) != 2 || concept_of_member(2.5) != 3 || concept_of_member(7L) != 3) return 53;
+    return 42;
+}

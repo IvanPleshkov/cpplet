@@ -1,0 +1,54 @@
+// A constant over the type of a local variable, `auto x = l(); using B = decltype(x);`, that is declared in a block of its
+// own: `{ constexpr bool b = is_same_v<B, int>; num<b> … }`. In a function template the instances know the type of `x`. In
+// a generic lambda nobody does before the body is bound, and the constant waits.
+#include <type_traits>
+template <bool C> struct num { static constexpr int n = C ? 2 : 3; };
+int out = 0;
+void P(int n) { out = out * 10 + n; }
+int taken() { int o = out; out = 0; return o; }
+
+template <class T> void from_a_call(T t) {
+    auto l = [&] { return t; };
+    auto x = l();
+    using B = decltype(x);
+    { constexpr bool b = std::is_same_v<B*, int*>; P(num<b>::n); }
+    { constexpr bool b = std::is_same_v<B, int>; P(num<b>::n); }
+}
+template <class T> void from_a_parameter(T t) {
+    auto x = t;
+    using B = decltype(x);
+    { constexpr bool b = std::is_same_v<B, int>; P(num<b>::n); }
+    { constexpr bool b = std::is_same_v<B*, int*>; P(num<b>::n); }
+}
+template <class T> void in_a_lambda(T t) {
+    auto l = [&](auto y) {
+        using B = decltype(y);
+        { constexpr bool b = std::is_same_v<B*, int*>; P(num<b>::n); }
+    };
+    l(t);
+    auto m = [&](auto y) {
+        auto z = y;
+        using B = decltype(z);
+        constexpr bool b = std::is_same_v<B, int> || sizeof(B) == 2;
+        P(num<b>::n);
+    };
+    m(t);
+}
+
+int main() {
+    from_a_call(1), from_a_call(2.5), from_a_call(7LL);
+    if (taken() != 223333) return 50;
+    from_a_parameter(1), from_a_parameter(2.5), from_a_parameter(7LL);
+    if (taken() != 223333) return 51;
+    in_a_lambda(1), in_a_lambda(2.5), in_a_lambda(7LL);
+    if (taken() != 223333) return 52;
+    auto g = [](auto y) {
+        using B = decltype(y);
+        { constexpr bool b = std::is_integral_v<std::remove_cv_t<B>> && sizeof(B) == 4; num<b> q; P(q.n); }
+        constexpr bool same = std::is_same_v<B, int>;
+        return num<same>::n;
+    };
+    const int r = g(1) * 100 + g(2.5) * 10 + g(7LL);
+    if (taken() != 233 || r != 233) return 53;
+    return 42;
+}

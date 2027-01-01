@@ -1,0 +1,27 @@
+// `if constexpr (same<B, int*>::value)` with a local `using B = decltype(h.v)*;` asks for a class of each instance and of each
+// function that has a `B`, and that class is made from `same<A, A>` where `B` is `int*`.
+template <class A, class B> struct same { static constexpr bool value = false; };
+template <class A> struct same<A, A> { static constexpr bool value = true; };
+template <class T> struct Box { T v; Box(T x) : v(x) {} };
+
+template <class T> int branch(T t) {
+    Box<T> h(t);
+    using B = decltype(h.v)*;
+    if constexpr (same<B, int*>::value) return 2;
+    else return 8;
+}
+template <class T> int of_the_parameter(T t) {
+    Box<T*> h(&t);
+    using B = decltype(h.v);
+    if constexpr (same<B, int*>::value) return 2;
+    else return 8;
+}
+
+int main() {
+    if (branch(1) != 2) return 50;
+    if (branch(1L) != 8) return 51;
+    if (branch('a') != 8) return 52;
+    if (of_the_parameter(1) != 2) return 53;
+    if (of_the_parameter(1.5) != 8) return 54;
+    return 42;
+}

@@ -8,9 +8,53 @@
 
 bool asks_a_requirement(const Node& n);
 
+// Puts the types in for the local aliases that a `decltype` computes, `__is_same(int, int)` for `__is_same(B, int)`.
+void name_types_of_local_aliases(NodePtr& slot, SymbolTable& st) {
+    if (slot->kind == NodeKind::DecltypeExpr) {
+        if (NodePtr type = reduce_decltype_template_arg(*slot, st)) slot = std::move(type);
+    } else if (const Node* const target = block_alias_target(*slot)) {
+        if (local_decltype_alias_state(*slot, st) != LocalAliasState::Deferred) return;
+        slot = deep_copy(*target);
+        name_types_of_local_aliases(slot, st);
+    } else {
+        for (auto& c : slot->children)
+            if (c) name_types_of_local_aliases(c, st);
+    }
+}
+
 // `D<cv<rr<I>>>` with `using I = decltype(v.begin());`, whose arguments could not be read
-// when they were substituted: the body takes the types they stand for.
-void reduce_answered_arguments(SubstitutionMap& mapping, SymbolTable& st, std::vector<NodePtr>& storage) {
+// when they were substituted: the body takes the types they stand for. And the value of
+// `cond<is_same<B, int>::value, X, Y>` with such a `B`, which had none when the constants were folded. False where it
+// has none yet: the names in the body of an instance are bound in the next round.
+bool reduce_answered_arguments(const Node& template_decl, SubstitutionMap& mapping, SymbolTable& st, InstanceRegistry& registry,
+                               std::vector<NodePtr>& storage) {
+    const Node* const tu_root = registry.root_ast();
+    const Node& params = *template_decl.children[0];
+    for (std::size_t i = 0; i < params.children.size() && tu_root; ++i) {
+        const Node& param = *params.children[i];
+        if (param.kind != NodeKind::TemplateNonTypeParam || param.is_pack || param.children.size() < 2 || !param.children[1]) continue;
+        const auto bound = mapping.find(param.children[1]->text);
+        if (bound == mapping.end() || !bound->second || !nttp_arg_wants_evaluation(*bound->second, params, i, st.target_info())
+            || local_decltype_alias_state(*bound->second, st) != LocalAliasState::Deferred) continue;
+        const long guesses = undecided_alias_pick_count();
+        NodePtr value = deep_copy(*bound->second);
+        name_types_of_local_aliases(value, st);
+        if (!fold_nttp_slot_to_value(value, st, tu_root) || undecided_alias_pick_count() != guesses) {
+            if (registry.arguments_are_final()) continue;
+            registry.note_argument_without_verdict();
+            return false;
+        }
+        bound->second = value.get();
+        storage.push_back(std::move(value));
+    }
+    // `same<A, A>` matches `same<B, int*>` with a local `using B = decltype(h.v)*;` by the type of `B`.
+    for (auto& [name, bound] : mapping) {
+        if (!bound || local_decltype_alias_state(*bound, st) != LocalAliasState::Deferred) continue;
+        NodePtr type = deep_copy(*bound);
+        name_types_of_local_aliases(type, st);
+        bound = type.get();
+        storage.push_back(std::move(type));
+    }
     for (auto& [name, bound] : mapping) {
         if (!bound || (bound->kind != NodeKind::TemplateId && bound->kind != NodeKind::QualifiedName)
             || !args_are_concrete(*bound)) continue;
@@ -24,6 +68,7 @@ void reduce_answered_arguments(SubstitutionMap& mapping, SymbolTable& st, std::v
         bound = type.get();
         storage.push_back(std::move(type));
     }
+    return true;
 }
 
 void defer_alias_request(InstanceRegistry& registry, Request& req, const char* why) {
@@ -55,15 +100,44 @@ bool asks_a_requirement(const Node& n) {
                        [](const NodePtr& c) { return c && asks_a_requirement(*c); });
 }
 
+// Is `s` in the body of a lambda with an `auto` parameter, or in the closure class of one?
+bool in_generic_lambda(const Scope* s) {
+    for (; s; s = s->lambda_enclosing ? s->lambda_enclosing : s->parent) {
+        if (s->ast_node && s->ast_node->kind == NodeKind::LambdaExpr && semantics::is_generic_lambda(*s->ast_node)) return true;
+        const bool closure = s->kind == ScopeKind::Class && (s->lambda_enclosing || s->lambda_site);
+        const auto* const calls = closure ? s->find_direct(std::string_view("operator()")) : nullptr;
+        if (calls && std::any_of(calls->begin(), calls->end(), [](const Declaration* d) { return d && d->is_template; })) return true;
+    }
+    return false;
+}
+
+// Does `n` name a local alias, `using B = decltype(h.v);`, whose type is computed when the class of `h` is made?
+bool names_type_known_later(const Node& n, SymbolTable& st) {
+    return (block_alias_target(n) && local_decltype_alias_state(n, st) == LocalAliasState::Deferred)
+        || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && names_type_known_later(*c, st); });
+}
+
+// Has such an alias in `n` no type yet? In the template `decltype(r.get())` has none where the class of `r` is deduced.
+bool names_type_without_answer(const Node& n, SymbolTable& st) {
+    if (block_alias_target(n) && local_decltype_alias_state(n, st) == LocalAliasState::Deferred) {
+        NodePtr type = deep_copy(n);
+        name_types_of_local_aliases(type, st);
+        return subtree_has_decltype(*type);
+    }
+    return std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && names_type_without_answer(*c, st); });
+}
+
 // The initializer of the local constant that `a` names (`constexpr bool u = C<T>; S<u> s;`) if it
-// asks a requirement, else null. The folds of constants do not read a concept there.
-const Node* requirement_of_local_constant(const Node& a) {
+// asks a requirement or a type that is known later, else null. The folds of constants do not read a concept there.
+const Node* late_value_of_local_constant(const Node& a, SymbolTable& st) {
     const Declaration* const d = a.kind == NodeKind::NameRef ? a.resolved_decl : nullptr;
     const Scope* const in = d && d->kind == DeclKind::Variable ? d->owning_scope : nullptr;
     if (!in || (in->kind != ScopeKind::Block && in->kind != ScopeKind::Function)) return nullptr;
     const Node* const var = d->ast_node;
     if (!var || !d->is_constexpr || var->kind != NodeKind::VarDecl || var->children.size() < 3 || !var->children[2]) return nullptr;
-    return asks_a_requirement(*var->children[2]) ? var->children[2].get() : nullptr;
+    // (Elsewhere the folds of the instance know the type.)
+    return asks_a_requirement(*var->children[2]) || (in_generic_lambda(in) && names_type_known_later(*var->children[2], st))
+        ? var->children[2].get() : nullptr;
 }
 
 // Does the parameter take a value? A reference or a pointer names an object.
@@ -91,10 +165,13 @@ bool fold_args_asking_requirements(const Node& template_decl, const Node& tid, S
     bool changed = false;
     for_each_value_argument(template_decl, tid, [&](NodePtr& a, const Node& param) {
         if (!tu_root || template_arg_is_default_filled(*a)) return;
-        const Node* const init = requirement_of_local_constant(*a);
+        const Node* const init = late_value_of_local_constant(*a, st);
         const bool of_instance = takes_a_value(param) && names_constant_of_an_instance(*a);
         NodePtr value = init ? deep_copy(*init) : of_instance || asks_a_requirement(*a) ? deep_copy(*a) : nullptr;
-        if (!value || !fold_nttp_slot_to_value(value, st, tu_root)) return;
+        if (!value) return;
+        if (init && names_type_without_answer(*init, st)) return;
+        if (init) name_types_of_local_aliases(value, st);
+        if (!fold_nttp_slot_to_value(value, st, tu_root)) return;
         a->live_ticket_.edited();
         std::swap(a, value);
         replaced.push_back(std::move(value));
@@ -105,11 +182,11 @@ bool fold_args_asking_requirements(const Node& template_decl, const Node& tid, S
 
 // Is an argument of `tid` a requirement that has no value yet, or such a constant
 // (`InstanceRegistry::note_argument_without_verdict`)?
-bool argument_has_no_verdict(const Node& template_decl, const Node& tid, InstanceRegistry& registry) {
+bool argument_has_no_verdict(const Node& template_decl, const Node& tid, SymbolTable& st, InstanceRegistry& registry) {
     if (registry.arguments_are_final()) return false;
     bool waits = false;
     for_each_value_argument(template_decl, tid, [&](NodePtr& a, const Node& param) {
-        waits = waits || asks_a_requirement(*a) || requirement_of_local_constant(*a)
+        waits = waits || asks_a_requirement(*a) || late_value_of_local_constant(*a, st)
             || (takes_a_value(param) && names_constant_of_an_instance(*a));
     });
     if (waits) registry.note_argument_without_verdict();
@@ -563,7 +640,7 @@ int instantiate_all(SymbolTable& st,
                 continue;
             }
         }
-        if (argument_has_no_verdict(*req.template_decl, *request_id, registry)) {
+        if (argument_has_no_verdict(*req.template_decl, *request_id, st, registry)) {
             wait_for_verdict(registry, req);
             continue;
         }
@@ -709,7 +786,10 @@ int instantiate_all(SymbolTable& st,
                 defer_alias_request(registry, req);
                 continue;
             }
-            reduce_answered_arguments(effective_mapping_seed, st, answered_arguments);
+            if (!reduce_answered_arguments(*effective_template_decl, effective_mapping_seed, st, registry, answered_arguments)) {
+                defer_alias_request(registry, req);
+                continue;
+            }
         }
         bool spec_pick_waits = false;   // #3002 — see g_spec_pick_wait_out
         bool spec_pick_asks = false;
@@ -938,7 +1018,7 @@ void drain_pending_instances(SymbolTable& st,
                 continue;
             }
         }
-        if (argument_has_no_verdict(*req.template_decl, *request_id, registry)) {
+        if (argument_has_no_verdict(*req.template_decl, *request_id, st, registry)) {
             wait_for_verdict(registry, req);
             continue;
         }
@@ -959,7 +1039,10 @@ void drain_pending_instances(SymbolTable& st,
                 defer_alias_request(registry, req);
                 continue;
             }
-            reduce_answered_arguments(mapping, st, answered_arguments);
+            if (!reduce_answered_arguments(*req.template_decl, mapping, st, registry, answered_arguments)) {
+                defer_alias_request(registry, req);
+                continue;
+            }
         }
         bool spec_pick_waits = false;   // #3002 — see g_spec_pick_wait_out
         bool spec_pick_asks = false;
@@ -1114,7 +1197,7 @@ const Declaration* class_instance_for_layout(const Node& template_id, SymbolTabl
     RequestedClass asked;
     read_requested_class(template_id, st, *g_layout_registry, asked);
     if (!asked.decl) return nullptr;
-    if (argument_has_no_verdict(*asked.decl, *asked.id, *g_layout_registry)) {
+    if (argument_has_no_verdict(*asked.decl, *asked.id, st, *g_layout_registry)) {
         note_class_request_waited_for();
         return nullptr;
     }

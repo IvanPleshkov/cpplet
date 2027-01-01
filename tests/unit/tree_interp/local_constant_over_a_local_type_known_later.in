@@ -1,0 +1,34 @@
+// `num<b>` with `constexpr bool b = same_v<B, int>;` and a local `using B = decltype(h.v);`: the value of `b` is known when the
+// class of `h` is made, and `num` waits for it. The key must not have the name `b`.
+template <class A, class B> struct same { static constexpr bool value = false; };
+template <class A> struct same<A, A> { static constexpr bool value = true; };
+template <class A, class B> inline constexpr bool same_v = same<A, B>::value;
+template <bool C> struct num { static constexpr int n = C ? 2 : 8; };
+template <class T> struct Box { T v; Box(T x) : v(x) {} };
+
+template <class T> int of_a_member(T t) {
+    Box<T> h(t);
+    using B = decltype(h.v);
+    constexpr bool b = same_v<B, int>;
+    return num<b>::n;
+}
+template <class T> int of_a_parameter(T t) {
+    using B = decltype(t);
+    constexpr bool b = same_v<B, int>;
+    return num<b>::n;
+}
+template <class T> int of_a_member_of_the_class(T t) {
+    Box<T> h(t);
+    using B = decltype(h.v);
+    constexpr bool b = same<B, int>::value;
+    return num<b>::n;
+}
+int main() {
+    if (of_a_member(1) != 2) return 50;
+    if (of_a_member(1.5) != 8) return 51;
+    if (of_a_parameter(1) != 2) return 52;
+    if (of_a_parameter('a') != 8) return 53;
+    if (of_a_member_of_the_class(1) != 2) return 54;
+    if (of_a_member_of_the_class(1.5f) != 8) return 55;
+    return 42;
+}

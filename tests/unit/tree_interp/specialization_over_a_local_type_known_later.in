@@ -1,0 +1,41 @@
+// The class `same<B, int*>` with a local `using B = decltype(h.v)*;` is made from `same<A, A>` where `B` is `int*`: the type of
+// `B` is known when the class of `h` is made, and the name `B` matches no specialization.
+template <class A, class B> struct same { static constexpr bool value = false; };
+template <class A> struct same<A, A> { static constexpr bool value = true; };
+template <bool C, class A, class B> struct cond { using type = A; };
+template <class A, class B> struct cond<false, A, B> { using type = B; };
+template <bool C, class A, class B> using cond_t = typename cond<C, A, B>::type;
+template <class A> struct kind { static constexpr int n = 1; };
+template <class A> struct kind<A*> { static constexpr int n = 2; };
+template <> struct kind<int*> { static constexpr int n = 3; };
+template <class T> struct Box { T v; Box(T x) : v(x) {} };
+struct Small { short v = 1; };
+struct Large { double v = 2; };
+
+template <class T> int alias_template(T t) {
+    Box<T> h(t);
+    using B = decltype(h.v)*;
+    cond_t<same<B, int*>::value, Small, Large> r;
+    return sizeof(r.v);
+}
+template <class T> int member_type(T t) {
+    Box<T> h(t);
+    using B = decltype(h.v)*;
+    typename cond<same<B, int*>::value, Small, Large>::type r;
+    return sizeof(r.v);
+}
+template <class T> int partial(T t) {
+    Box<T> h(t);
+    using B = decltype(h.v)*;
+    return kind<B>::n * 10 + kind<decltype(h.v)>::n;
+}
+
+int main() {
+    if (alias_template(1) != 2) return 50;
+    if (alias_template(1.5) != 8) return 51;
+    if (member_type(1) != 2) return 52;
+    if (member_type('a') != 8) return 53;
+    if (partial(1) != 31) return 54;
+    if (partial(1.5) != 21) return 55;
+    return 42;
+}
