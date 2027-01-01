@@ -2002,6 +2002,7 @@ std::optional<int> Compiler::run_once(Stage stop) {
         loc.tu_index = refusal.tu_index;
         if (!diagnostics_.has_error_at(loc)) diagnostics_.error(loc, refusal.reason);
     }
+    STEP("prune_refused_instances", prune_refused_instances(registry, st));
     STEP("validate_array_initializers", validate_array_initializers(st, diagnostics_, *root));
     STEP("validate_enumeration_lists", validate_enumeration_lists(st, diagnostics_, *root));
     STEP("validate_member_types", validate_member_types(st, registry, diagnostics_, *root));

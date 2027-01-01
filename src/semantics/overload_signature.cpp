@@ -3138,6 +3138,16 @@ bool member_of_class_pattern(const Declaration& tmpl) {
 
 }  // namespace
 
+// The function of `pick`, which is a template. What a template without an answer about its constraints gives is asked again.
+static const Declaration* make_instance(const PickResult& pick, const Declaration* outer_class_inst, SymbolTable& st,
+                                        InstanceRegistry& registry, Diagnostics& diagnostics) {
+    const std::size_t before = registry.entries().size();
+    const Declaration* const made = instantiate_on_demand(*pick.template_decl->template_decl_node, pick.template_mapping,
+                                                          pick.template_pack_mapping, outer_class_inst, st, registry, diagnostics);
+    if (pick.on_trust) registry.note_made_on_trust(made, before);
+    return made;
+}
+
 // Materialise a PickResult into a concrete Declaration. If the pick
 // is already concrete, returns it as-is. If it's a template win,
 // triggers on-demand instantiation and returns the resulting
@@ -3170,11 +3180,7 @@ const Declaration* materialise_pick(PickResult& pick,
         }
         complete_deduced_arguments(pick.template_mapping, pick.template_pack_mapping,
                                    pick.mapping_storage, st.target_info());
-        return instantiate_on_demand(
-            *pick.template_decl->template_decl_node,
-            pick.template_mapping,
-            pick.template_pack_mapping,
-            st, registry, diagnostics);
+        return make_instance(pick, /*outer_class_inst=*/nullptr, st, registry, diagnostics);
     }
     return nullptr;
 }
@@ -3346,12 +3352,7 @@ const Declaration* materialise_pick_with_outer(
         }
         complete_deduced_arguments(pick.template_mapping, pick.template_pack_mapping,
                                    pick.mapping_storage, st.target_info());
-        return instantiate_on_demand(
-            *pick.template_decl->template_decl_node,
-            pick.template_mapping,
-            pick.template_pack_mapping,
-            outer_class_inst,
-            st, registry, diagnostics);
+        return make_instance(pick, outer_class_inst, st, registry, diagnostics);
     }
     return nullptr;
 }

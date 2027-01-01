@@ -1,0 +1,27 @@
+// #3524: `data_fn` was made for an `iota<int>&` while the constraint of its second function had no answer, and stayed when that was
+// "no": the body `i.operator->()` has no meaning for a `counter` (an error under CPPLET_UNTYPED_STRICT=1).
+template <class I> struct is_pointer_like { static constexpr bool value = false; };
+template <class T> struct is_pointer_like<T*> { static constexpr bool value = true; };
+template <class I> concept pointer_like = is_pointer_like<I>::value;
+struct begin_fn { template <class T> constexpr auto operator()(T&& t) const { return t.begin(); } };
+template <class I> auto address(I i) { return i.operator->(); }
+template <class T> concept has_data = requires(T& t) { { t.data() } -> pointer_like; };
+struct data_fn {
+    template <class T> requires has_data<T> constexpr auto operator()(T&& t) const { return t.data(); }
+    template <class T> requires (!has_data<T>) && requires(T& t) { { begin_fn{}(t) } -> pointer_like; } constexpr auto operator()(T&& t) const { return address(begin_fn{}(t)); }
+};
+inline constexpr data_fn data{};
+template <class R> concept contiguous = requires(R& r) { { begin_fn{}(r) } -> pointer_like; };
+template <class R> struct view {
+    R r;
+    constexpr auto first() { return begin_fn{}(r); }
+    constexpr auto data() requires contiguous<R> { return ::data(r); }
+};
+struct counter { int n; int operator*() const { return n; } };
+template <class W> struct iota { W w; auto begin() const { return counter{w}; } };
+template <class T> struct list { T v[3]; auto begin() { return v + 0; } auto data() { return v + 0; } };
+int main() {
+    view<iota<int>> a{{7}};
+    view<list<int>> b{{{4, 5, 6}}};
+    return *a.first() * 5 + *b.data() + 3;
+}

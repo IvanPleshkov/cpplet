@@ -236,6 +236,7 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
         std::vector<NodePtr> storage;
         bool pack_elements_ranked = true;   // the conversion to each element of a pack is known
         bool ambiguous_conversion = false;   // of an argument: refused when it is the best
+        bool on_trust = false;               // the constraints of the template have no answer yet
     };
     std::vector<Candidate> survivors;
     bool undecided = false;
@@ -418,6 +419,7 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
             c.rank = r;
             c.ranks = std::move(ranks);
             c.is_template = true;
+            c.on_trust = constraint_undecided;
             c.mapping = std::move(mapping);
             c.pack_mapping = std::move(pack_mapping);
             c.storage = std::move(storage);
@@ -1382,6 +1384,7 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
         r.template_mapping = std::move(c.mapping);
         r.template_pack_mapping = std::move(c.pack_mapping);
         r.mapping_storage = std::move(c.storage);
+        r.on_trust = c.on_trust;
         return r;
     };
 

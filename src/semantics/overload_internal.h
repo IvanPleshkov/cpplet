@@ -685,6 +685,7 @@ struct PickResult {
     SubstitutionMap template_mapping;
     SubstitutionPackMap template_pack_mapping;
     std::vector<NodePtr> mapping_storage;
+    bool on_trust = false;   // the constraints of `template_decl` had no answer yet
 };
 
 // The bindings as the registry keys them ([temp.arg]/9). One deduced from a type that is no declaration's

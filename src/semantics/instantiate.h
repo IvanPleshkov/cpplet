@@ -50,6 +50,9 @@ struct Instance {
     // stays in the registry for visibility but doesn't participate in
     // lookup or further instantiation.
     bool pruned = false;
+    // A call has chosen this function while the constraints of its template had no answer: the type that the call
+    // gives was needed. `prune_refused_instances` asks again.
+    bool made_on_trust = false;
     // c6f5 — this instance belongs to a SUPERSEDED pattern closure
     // (`Declaration::superseded_pattern_closure`): a member of it
     // (`__lambda_N::operator()<int>`) or an instance whose key names
@@ -140,6 +143,9 @@ public:
     // overloaded function-template instances during `find_for_template`.
     Instance* add(std::string name, NodePtr tree, int depth,
                   const Node* template_decl = nullptr);
+
+    // Stamps `Instance::made_on_trust` on that of `made`, when it is not among the `before` oldest.
+    void note_made_on_trust(const Declaration* made, std::size_t before);
 
     const std::vector<std::unique_ptr<Instance>>& entries() const {
         return entries_;
@@ -656,6 +662,10 @@ bool operand_leaf_spells_template_id_member(const Node& t);
 struct Scope;
 void bind_zero_arg_calls_at_definition(Node& n, const Scope* def_scope,
                                        SymbolTable& st);
+
+// Before the lowering: a function that was made on trust (`Instance::made_on_trust`) and whose constraints are false by now
+// has no call, and its body may have no meaning.
+void prune_refused_instances(const InstanceRegistry& registry, SymbolTable& st);
 
 // Pretty-print the registry: `== Instance: <name> ==` for successful
 // instances, then `== Pruned: <name> ==` blocks for those rejected

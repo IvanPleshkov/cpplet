@@ -158,6 +158,19 @@ const Instance* InstanceRegistry::find(std::string_view canonical_name) const {
     return nullptr;
 }
 
+void InstanceRegistry::note_made_on_trust(const Declaration* made, std::size_t before) {
+    for (std::size_t i = before; made && i < entries_.size(); ++i)
+        if (entries_[i]->decl == made || entries_[i]->bare_name_alias == made) entries_[i]->made_on_trust = true;
+}
+
+void prune_refused_instances(const InstanceRegistry& registry, SymbolTable& st) {
+    for (const auto& i : registry.entries()) {
+        const Declaration* const of = i && i->made_on_trust && !i->pruned && i->decl ? i->decl->specialization_of : nullptr;
+        const Node* const args = of ? i->synth_args_tree.get() : nullptr;
+        if (args && template_constraints_fail(*of, *args, st, of->owning_scope)) i->pruned = true;
+    }
+}
+
 const Instance* InstanceRegistry::find_for_template(
     const Node* template_decl,
     std::string_view canonical_name) const {
