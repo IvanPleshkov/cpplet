@@ -11,3 +11,5 @@
 <unknown>:20:19: error: no viable conversion from 'n2::A' to 'n2::B' (no constructor of the destination takes it, and it has no conversion function)
 <unknown>:62:19: error: no viable conversion from 'n9::A' to 'n9::B' (no constructor of the destination takes it, and it has no conversion function)
 <unknown>:45:9: error: no viable conversion from 'n6::A' to 'n6::B' (no constructor of the destination takes it, and it has no conversion function)
+<unknown>:14:15: error: no viable conversion from 'n1::A' to 'n1::B'
+<unknown>:56:24: error: no viable conversion from 'n8::A' to 'n8::B'

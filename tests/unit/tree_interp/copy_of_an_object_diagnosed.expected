@@ -1,3 +1,4 @@
+<unknown>:62:15: error: no constructor of 'Takes' takes an argument of type 'X'
 <unknown>:47:21: error: the constructor that copies the object is private or ambiguous
 <unknown>:14:43: error: the constructor that copies the object is private or ambiguous
 <unknown>:18:17: error: the constructor that copies the object is private or ambiguous
@@ -35,6 +36,5 @@
 <unknown>:58:13: error: the constructor that copies the object is private or ambiguous
 <unknown>:59:18: error: the constructor that copies the object is private or ambiguous
 <unknown>:60:16: error: no constructor of the class copies this object
-<unknown>:62:15: error: no constructor of the class copies this object
 <unknown>:63:15: error: no constructor of the class copies this object
 <unknown>:27:53: error: the constructor that copies the object is private or ambiguous

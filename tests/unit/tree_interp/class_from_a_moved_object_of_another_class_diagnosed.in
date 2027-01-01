@@ -1,0 +1,21 @@
+// #3540: each marked line initializes a class from a moved object of an unrelated one. Before, the bytes of
+// that object were read as the parameter of the constructor.
+struct Fixed { int n = 5; };
+struct Moves { int m = 9; };
+struct ByValue { int k; ByValue(Fixed f) : k(f.n) {} };
+struct ByMove { int k; ByMove(Fixed&& f) : k(f.n) {} };
+struct ByReference { int k; ByReference(const Fixed& f, int = 0) : k(f.n) {} };
+struct Explicit { int k; explicit Explicit(Fixed f) : k(f.n) {} };
+Moves mv;
+
+ByValue made() { return static_cast<Moves&&>(mv); }    // no viable conversion
+
+int main() {
+    ByValue a = static_cast<Moves&&>(mv);              // no viable conversion
+    ByValue b(static_cast<Moves&&>(mv));               // no viable constructor
+    ByMove c = static_cast<Moves&&>(mv);               // no viable conversion
+    ByReference d(static_cast<Moves&&>(mv));           // no viable constructor
+    Explicit e(static_cast<Moves&&>(mv));              // no viable constructor
+    ByValue f = mv;                                    // no viable conversion
+    return a.k + b.k + c.k + d.k + e.k + f.k + made().k;
+}

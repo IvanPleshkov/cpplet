@@ -305,7 +305,8 @@ private:
         report(*from, spelling(*bare), *type);
     }
 
-    // An object of a class from a value of a type that is no class: `std::string s = 'a';` ([dcl.init.general]/16.6).
+    // An object of a class from a value of a type that is no class, `std::string s = 'a';`, or from an object of a class
+    // that has nothing to do with it ([dcl.init.general]/16.6).
     void make_object(const Node& type, const Node* from, const Scope* s, bool copy, const Scope* written_in, bool moves) {
         while (from->kind == NodeKind::ArgList || from->kind == NodeKind::ParenExpr || from->kind == NodeKind::ParenGroup) {
             if (from->children.size() != 1 || !from->children[0]) return;
@@ -318,15 +319,20 @@ private:
         const Node* const to = scalar_type(type, written_in);
         const Declaration* const target = to ? class_instance_for_type(*to, st_, written_in, st_.instance_registry()) : nullptr;
         if (!target || !target->ast_node || !is_whole_class(*target) || !context_is_unprivileged(*target, s)) return;
-        const NodePtr of = probed_operand_type(*from, st_, s);
+        bool prvalue = false;
+        const NodePtr of = probed_operand_type(*from, st_, s, &prvalue);
         const Node* const bare = of ? unwrap(*of) : nullptr;
-        if (!bare || tree_has_dependent_name_ref(*bare) || type_awaits_arguments(*bare, st_, s) || !is_read(*bare, s)) return;
+        if (!bare || tree_has_dependent_name_ref(*bare) || type_awaits_arguments(*bare, st_, s)) return;
+        const Declaration* const cls = class_instance_for_type(*bare, st_, s, st_.instance_registry());
+        const bool object = cls && cls->ast_node && cls->ast_node->kind != NodeKind::EnumDecl;
+        if (object ? !is_unrelated_class(*cls, *target, s) : !is_read(*bare, s)) return;
         // Of constructors that a using-declaration brings others judge which is the best.
         const std::vector<const Declaration*> constructors = overload_internal::class_constructor_candidates(*target, &st_);
         if (std::any_of(constructors.begin(), constructors.end(), [&](const Declaration* c) {
                 return c && c->owning_scope && c->owning_scope->owning_decl != target; })) return;
         bool undecided = false;
         if (can_construct_type(*to, {of.get()}, st_, written_in, false, false, copy, &undecided) || undecided) return;
+        if (prvalue && object && constructs_of_prvalues(*to, *target, {of.get()}, {true}, st_, written_in, copy)) return;
         if (moves && moves_from(*from) && of->kind == NodeKind::ReferenceType) {
             of->punct_id = PunctuatorId::LogicalAnd;
             if (can_construct_type(*to, {of.get()}, st_, written_in, false, false, copy, &undecided) || undecided) return;
@@ -341,6 +347,29 @@ private:
             error(*from, "the initialization of " + spelling(*to) + " is ambiguous: no constructor is the best for the argument");
         else if (copy) report(*from, spelling(*bare), *to);
         else error(*from, "no constructor of " + spelling(*to) + " takes an argument of type " + spelling(*bare));
+    }
+
+    // An object of `from` is none of `to`, and every function that could convert it is read.
+    bool is_unrelated_class(const Declaration& from, const Declaration& to, const Scope* s) const {
+        return is_whole_class(from) && !may_be_one_class(&from, &to) && &from != &to && !derives_from(&from, &to, st_)
+            && !derives_from(&to, &from, st_) && !class_may_convert_by_template(from, st_)
+            && !imports_an_unread_conversion_function(from) && !may_convert_to_derived(from, to)
+            && context_is_unprivileged(from, s);
+    }
+
+    // A function of `from` that gives an object of a class derived from `to` converts it, too ([over.match.copy]/1.2).
+    bool may_convert_to_derived(const Declaration& from, const Declaration& to) const {
+        const InstanceRegistry* const registry = st_.instance_registry();
+        for (const Declaration* d : declarations_in_order(*from.introduced_scope, "operator ")) {
+            const Node* const type = d->kind == DeclKind::Function && d->ast_node && !d->ast_node->children.empty()
+                ? d->ast_node->children[0].get() : nullptr;
+            const Declaration* const given = type
+                ? class_instance_for_type(*unwrap(*type), st_, from.introduced_scope, registry) : nullptr;
+            if (given && derives_from(given, &to, st_)) return true;
+        }
+        for (const Declaration* base : concrete_member_bases(&from, st_, registry))
+            if (!base || !base->introduced_scope || may_convert_to_derived(*base, to)) return true;
+        return false;
     }
 
     // `D(1.5)`, `(D)1.5` and `D{1.5}` initialize the object as `D d(1.5);` does ([expr.static.cast]/4).

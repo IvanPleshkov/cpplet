@@ -1,0 +1,7 @@
+<unknown>:11:25: error: no viable conversion from 'Moves' to 'ByValue'
+<unknown>:14:17: error: no viable conversion from 'Moves' to 'ByValue'
+<unknown>:15:15: error: no constructor of 'ByValue' takes an argument of type 'Moves'
+<unknown>:16:16: error: no viable conversion from 'Moves' to 'ByMove'
+<unknown>:17:19: error: no constructor of 'ByReference' takes an argument of type 'Moves'
+<unknown>:18:16: error: no constructor of 'Explicit' takes an argument of type 'Moves'
+<unknown>:19:17: error: no viable conversion from 'Moves' to 'ByValue'
