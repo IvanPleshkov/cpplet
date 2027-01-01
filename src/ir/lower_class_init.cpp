@@ -1,6 +1,7 @@
 #include "ir/lower_internal.h"
 #include "ir/object_init.h"
 #include "ir/callable_select.h"
+#include "semantics/overload_internal.h"
 #include "semantics/default_args.h"
 #include "semantics/aggregate.h"
 #include "semantics/value_category.h"
@@ -2211,113 +2212,6 @@ Function* Lowerer::pick_constructor(Class* cls,
                             const std::vector<TypePtr>& arg_types) {
     return callable_select::pick_constructor_by_types(
         module_->target.info, cls, arg_types);
-}
-
-// #1731 — the same pick, told which arguments are braced-init-lists
-// and how many elements each holds: [over.ics.list]/10 makes a list of
-// two or more elements unviable at a scalar / pointer parameter, which
-// the untyped list slot cannot say by its type.
-std::vector<std::size_t> Lowerer::brace_elem_counts(
-        const std::vector<const Node*>& arg_asts) {
-    std::vector<std::size_t> out;
-    out.reserve(arg_asts.size());
-    for (const Node* a : arg_asts) {
-        out.push_back(a && a->kind == NodeKind::InitList
-                          ? a->children.size() : 0);
-    }
-    return out;
-}
-
-Function* Lowerer::pick_constructor(Class* cls,
-                            const std::vector<TypePtr>& arg_types,
-                            const std::vector<const Node*>& arg_asts) {
-    const std::vector<std::size_t> elems = brace_elem_counts(arg_asts);
-    const auto kinds = brace1_elem_kinds(arg_asts);
-    return callable_select::pick_constructor_by_types(
-        module_->target.info, cls, arg_types, /*allow_udc=*/false, /*allow_explicit=*/true,
-        /*arg_is_null=*/nullptr,
-        elems.size() == arg_types.size() ? &elems : nullptr,
-        /*arg_is_const=*/nullptr, /*veto=*/nullptr, /*ambiguous=*/nullptr,
-        kinds.size() == arg_types.size() ? &kinds : nullptr);
-}
-
-Function* Lowerer::pick_constructor(Class* cls,
-                            const std::vector<TypePtr>& arg_types,
-                            const std::vector<const Node*>& arg_asts,
-                            const std::vector<IrNodePtr>& arg_irs,
-                            bool* ambiguous) {
-    const std::vector<std::size_t> elems = brace_elem_counts(arg_asts);
-    SemanticBindingVeto veto_store;
-    const SemanticBindingVeto* veto = nullptr;
-    if (arg_asts.size() == arg_types.size()
-        && arg_irs.size() == arg_types.size()) {
-        std::vector<const Node*> veto_args;
-        std::vector<const IrNode*> veto_irs;
-        for (std::size_t k = 0; k < arg_asts.size(); ++k) {
-            const Node* a = arg_asts[k];
-            veto_args.push_back(a);
-            veto_irs.push_back(arg_irs[k].get());
-        }
-        veto_store = binding_veto(veto_args, veto_irs);
-        veto = &veto_store;
-    }
-    std::vector<bool> arg_is_null;
-    if (arg_asts.size() == arg_types.size())
-        for (std::size_t k = 0; k < arg_irs.size(); ++k)
-            arg_is_null.push_back(arg_irs[k] && is_nullptr_argument(*arg_irs[k], arg_asts[k]));
-    const auto kinds = brace1_elem_kinds(arg_asts);
-    return callable_select::pick_constructor_by_types(
-        module_->target.info, cls, arg_types, /*allow_udc=*/false, /*allow_explicit=*/true,
-        arg_is_null.size() == arg_types.size() ? &arg_is_null : nullptr,
-        elems.size() == arg_types.size() ? &elems : nullptr,
-        /*arg_is_const=*/nullptr, veto, ambiguous,
-        kinds.size() == arg_types.size() ? &kinds : nullptr);
-}
-
-// wave-d10 — contract in lower_internal.h.
-Function* Lowerer::prefer_better_ctor_template_for_args(
-        Class* cls, Function* crowned, const std::vector<TypePtr>& arg_types,
-        const std::vector<const Node*>& arg_asts,
-        const std::vector<IrNodePtr>& arg_irs, const Node& args_holder,
-        const Node& loc_src) {
-    if (!crowned || arg_asts.size() != arg_types.size()
-        || arg_irs.size() != arg_types.size()) {
-        return crowned;
-    }
-    std::vector<const Node*> veto_args;
-    std::vector<const IrNode*> veto_irs;
-    for (std::size_t k = 0; k < arg_asts.size(); ++k) {
-        const Node* a = arg_asts[k];
-        veto_args.push_back(a);
-        veto_irs.push_back(arg_irs[k].get());
-    }
-    const SemanticBindingVeto veto = binding_veto(veto_args, veto_irs);
-    return prefer_better_ctor_template(cls, crowned, arg_types,
-                                       /*arg_is_null=*/nullptr, args_holder,
-                                       loc_src, /*allow_explicit=*/true, &veto);
-}
-
-Function* Lowerer::pick_constructor_via_conversion(
-        Class* cls, const std::vector<TypePtr>& arg_types,
-        const std::vector<const Node*>* arg_asts) {
-    std::vector<bool> is_const;
-    SemanticBindingVeto veto_store;
-    const SemanticBindingVeto* veto = nullptr;
-    if (arg_asts) {
-        is_const = arg_constness(*arg_asts);
-        if (arg_asts->size() == arg_types.size()) {
-            std::vector<const Node*> veto_args;
-            for (const Node* a : *arg_asts)
-                veto_args.push_back(a);
-            veto_store = binding_veto(veto_args, /*irs=*/{}, InitCategory::AsWritten,
-                                      &arg_types);
-            veto = &veto_store;
-        }
-    }
-    return callable_select::pick_constructor_by_types(
-        module_->target.info, cls, arg_types, /*allow_udc=*/true, /*allow_explicit=*/true,
-        /*arg_is_null=*/nullptr, /*arg_brace_elems=*/nullptr,
-        is_const.size() == arg_types.size() ? &is_const : nullptr, veto);
 }
 
 // #2160 r3 — the per-argument constness the constructor scorer's UDC
@@ -5925,8 +5819,12 @@ Function* Lowerer::try_instantiate_own_ctor_template(
                                     const SubstitutionMap& mapping,
                                     const SubstitutionPackMap& packs) {
         // A clause behind the parameters and the constraint of `Big auto&&` are in the declaration alone.
-        const Declaration* const declared =
-            constraints >= CtorTemplateConstraints::RequireGuards ? st_.primary_for_template_decl(&member) : nullptr;
+        const Declaration* const constructor = st_.primary_for_template_decl(&member);
+        const Node* const wrapped = template_wrapped_decl(member);
+        if (constructor && wrapped && wrapped->children.size() > 1 && wrapped->children[1]
+            && overload_internal::makes_a_constructor_by_value(*constructor, *wrapped, *wrapped->children[1], mapping, packs, st_,
+                                            enclosing_scope)) return false;
+        const Declaration* const declared = constraints >= CtorTemplateConstraints::RequireGuards ? constructor : nullptr;
         if (!declared && constraints == CtorTemplateConstraints::RequireGuards) return false;
         const AssociatedConstraints all = declared ? declared->associated_constraints()
                                                    : AssociatedConstraints{template_head_constraint(member), nullptr};
@@ -7065,26 +6963,24 @@ std::vector<const Node*> SemanticBindingVeto::ranked_args(std::vector<NodePtr>& 
     return given;
 }
 
-// Contract in callable_select.h. Only for a call with an argument of a class
-// other than `cls`, where a user-defined conversion can tie, or with a list,
-// which the scorer does not rank.
+// Contract in callable_select.h. Only for a call with an argument of a class: a user-defined conversion can
+// tie, and so can `C(const C&)` and `C(const volatile C&)`, or with a list, which the scorer does not rank.
 Function* SemanticBindingVeto::best_of_tied(
         const Class& cls, const std::vector<Function*>& tied) const {
     if (!st || !cls.ast_back || args.empty()) return nullptr;
-    bool converts = false;
+    bool asked = false;
     std::vector<NodePtr> made;
     std::vector<const Node*> given = ranked_args(made);
     for (std::size_t i = 0; i < args.size(); ++i) {
         if (!args[i] && i < lists.size() && lists[i]) {
             given[i] = lists[i];
-            converts = true;
+            asked = true;
             continue;
         }
         if (!args[i] || !facts_for(i)) return nullptr;
-        converts = converts || (shapes[i].kind == IrOperandShape::Kind::Class
-                                && shapes[i].class_ast != cls.ast_back);
+        asked = asked || shapes[i].kind == IrOperandShape::Kind::Class;
     }
-    const Scope* cs = converts ? st->scope_for(cls.ast_back) : nullptr;
+    const Scope* cs = asked ? st->scope_for(cls.ast_back) : nullptr;
     const ::Declaration* decl = cs ? cs->owning_decl : nullptr;
     const ::Declaration* best =
         decl ? best_constructor_if_plain(*decl, given, *st, scope, reg) : nullptr;
@@ -7213,6 +7109,7 @@ Function* Lowerer::prefer_ranked_ctor_template(
         args.push_back(c.get());
     }
     if (args.size() != arg_types.size()) return crowned;
+    const Class* derived = nullptr;
     for (std::size_t i = 0; i < args.size(); ++i) {
         // A braced list has no type; the semantic picker ranks it by the
         // parameter it initializes ([over.ics.list]). Nor has `nullptr` one here.
@@ -7220,10 +7117,10 @@ Function* Lowerer::prefer_ranked_ctor_template(
             continue;
         TypePtr t = arg_types[i];
         if (t && t->kind == TypeKind::Reference) t = t->pointee;
-        if (!t || (t->kind == TypeKind::Struct
-                   && (!t->class_def || t->class_def == cls
-                       || callable_select::class_is_base_of(cls, t->class_def)))) {
-            return crowned;
+        if (!t || (t->kind == TypeKind::Struct && (!t->class_def || t->class_def == cls))) return crowned;
+        if (t->kind == TypeKind::Struct && callable_select::class_is_base_of(cls, t->class_def)) {
+            if (args.size() != 1) return crowned;
+            derived = t->class_def;
         }
     }
     const Scope* class_scope = st_.scope_for(cls->ast_back);
@@ -7235,6 +7132,13 @@ Function* Lowerer::prefer_ranked_ctor_template(
     // The ranking has decided its constraints, a requires-expression included.
     Function* tf = try_ctor_template_for_init(cls, args_holder, loc_src, allow_explicit);
     if (!tf || (!allow_explicit && tf->is_explicit)) return crowned;
+    // The semantic picker does not see the implicit copy or move constructor, which takes a base of the object:
+    // only what takes the object itself is better ([over.ics.rank]/4.4).
+    if (derived) {
+        TypePtr t = tf->params.size() > 1 && tf->params[1] ? tf->params[1]->type : TypePtr{};
+        if (t && t->kind == TypeKind::Reference) t = t->pointee;
+        if (!t || t->kind != TypeKind::Struct || t->class_def != derived) return crowned;
+    }
     // `M({})` may also make an `M` for the implicit move constructor, which the
     // semantic picker does not see: a user-defined conversion, as the one to
     // another class is ([over.ics.list]/7), and no template.
@@ -7589,6 +7493,23 @@ bool same_class_ref_binds(SameClassRefParam p, bool arg_rvalue,
 
 }  // namespace
 
+// Contract in lower_internal.h.
+Function* Lowerer::ctor_of_exact_object(const Class& cls, bool rvalue, bool is_const, bool copy_init) {
+    Function* found = nullptr;
+    for (Function* m : cls.methods) {
+        SameClassRefParam p;
+        if (!m || m->owning_class != &cls || m->is_template_instance || !same_class_ref_param(*m, &cls, p)
+            || p.rvalue_ref != rvalue || p.const_referent != is_const)
+            continue;
+        // An implicit `C(C&)` is written down as `C(const C&)`.
+        if (found || m->implicitly_declared || m->constraint_satisfied || m->constraint_dependent || (copy_init && m->is_explicit)
+            || callable_select::is_deleted_function(m))
+            return nullptr;
+        found = m;
+    }
+    return found;
+}
+
 // #2938 — contract in lower_internal.h.
 Function* Lowerer::prefer_const_rvalue_ctor(Class* cls, Function* crowned,
                                             bool allow_explicit) {
@@ -7728,6 +7649,29 @@ Function* Lowerer::prefer_same_class_ctor_template(
 }
 
 // Contract in lower_internal.h.
+Lowerer::InitCtorPick Lowerer::constructor_of_new(Class* cls, const std::vector<TypePtr>& types,
+                                                  const std::vector<IrNodePtr>& operands, const Node& initializer,
+                                                  const Node& loc_src) {
+    // The elements of a `std::initializer_list` are for no constructor ([dcl.init.list]/3.7).
+    if (callable_select::is_initializer_list_type(module_->types.struct_of(cls))) return {};
+    // The object of `new C{C(1)}` is the one that the argument makes: it needs no constructor ([dcl.init.general]/16.6.1).
+    const bool made = same_class_prvalue(operands, cls);
+    const auto select = [&](const Node& arguments) {
+        return select_init_ctor(cls, types, operands_of(operands), arguments, loc_src, ConvInit::Direct,
+                                /*forwarding_tiebreak=*/true, /*check_access=*/!made, /*quiet=*/made);
+    };
+    if (initializer.kind == NodeKind::ArgList || initializer.kind == NodeKind::ParenExpr
+        || initializer.kind == NodeKind::InitList)
+        return select(initializer);
+    Node one;
+    one.kind = NodeKind::ArgList;
+    one.start_loc = initializer.start_loc;
+    one.end_loc = initializer.end_loc;
+    one.children.push_back(deep_copy(initializer));
+    return select(one);
+}
+
+// Contract in lower_internal.h.
 Function* Lowerer::list_ctor_of_the_argument(Class* cls, Function* picked, const std::vector<const Node*>& args,
                                              bool nested) {
     if (args.size() != 1 || !args[0] || args[0]->kind != NodeKind::InitList) return picked;
@@ -7751,6 +7695,15 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         const std::vector<IrNodePtr>& arg_irs, const Node& args_holder,
         const Node& loc_src, ConvInit init_ctx, bool forwarding_tiebreak,
         bool check_access) {
+    return select_init_ctor(cls, arg_types, operands_of(arg_irs), args_holder, loc_src, init_ctx,
+                            forwarding_tiebreak, check_access, /*quiet=*/false);
+}
+
+Lowerer::InitCtorPick Lowerer::select_init_ctor(
+        Class* cls, const std::vector<TypePtr>& arg_types,
+        const std::vector<const IrNode*>& arg_irs, const Node& args_holder,
+        const Node& loc_src, ConvInit init_ctx, bool forwarding_tiebreak,
+        bool check_access, bool quiet) {
     InitCtorPick out;
     // `{{…}}` of an aggregate is a clause for its first element ([dcl.init.list]/3.3), never
     // an object of the class for its copy constructor.
@@ -7828,7 +7781,7 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         std::vector<const IrNode*> veto_irs;
         for (std::size_t k = 0; k < holder_args.size(); ++k) {
             veto_args.push_back(holder_args[k]);
-            veto_irs.push_back(k < arg_irs.size() ? arg_irs[k].get()
+            veto_irs.push_back(k < arg_irs.size() ? arg_irs[k]
                                                   : nullptr);
         }
         veto_store = binding_veto(veto_args, veto_irs);
@@ -7913,7 +7866,7 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
     // template rescue below, whose #2024 gate asks the same question.
     if (out.ctor && arg_irs.size() == 1) {
         out.ctor = prefer_same_class_ctor_template(
-            cls, out.ctor, args_holder, arg_irs[0].get(), loc_src,
+            cls, out.ctor, args_holder, arg_irs[0], loc_src,
             allow_explicit);
     }
     // #1944 — a better-matching constructor TEMPLATE beats the crowned
@@ -8020,7 +7973,7 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
     if (out.ctor && holder_args.size() == 1 && arg_types.size() == 1
         && holder_args[0]->kind != NodeKind::InitList) {
         const auto route = constructor_against_conversion(cls, arg_types[0], *holder_args[0], init_ctx);
-        if (route == CopyRoute::Tie) report_tied_conversion(cls, arg_types[0], *holder_args[0]);
+        if (route == CopyRoute::Tie && !quiet) report_tied_conversion(cls, arg_types[0], *holder_args[0]);
         if (route == CopyRoute::Function) {
             out.ctor = nullptr;
             out.needs_conversion = false;
@@ -8044,7 +7997,7 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
             brace1_kinds);
         if (unfiltered && unfiltered->is_explicit) {
             out.ctor = copy_init_ctor_template_only(cls, args_holder,
-                                                    arg_irs[0].get(), loc_src,
+                                                    arg_irs[0], loc_src,
                                                     InitCategory::AsWritten);
         }
     }
@@ -8132,7 +8085,7 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
             }
             if (rt->kind == TypeKind::Struct) has_class_conversion = true;
         }
-        if (two_udc && !has_class_conversion
+        if (!quiet && two_udc && !has_class_conversion
             && !callable_select::class_declares_conversion_template(
                    u->class_def)
             && !deleted_call_reported_.count(NodeKey{&loc_src})) {
@@ -8170,7 +8123,7 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         return facts.known && ((facts.implicit_copy_declared && !facts.implicit_copy_deleted) || facts.implicit_move_usable);
     };
     // Not for an argument without a type, `X(new M(t))` where the constructor of `M` is defined elsewhere.
-    if (!out.ctor && cls->has_unsatisfied_constructor
+    if (!quiet && !out.ctor && cls->has_unsatisfied_constructor
         && std::find(arg_types.begin(), arg_types.end(), nullptr) == arg_types.end() && !copied_implicitly()) {
         report_lowering_error(diag_loc(loc_src),
             "no viable constructor: associated constraints are not satisfied");
@@ -8182,12 +8135,12 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
     // P0960 member-wise reading or a forced wrong call. Of braces, where an
     // initializer_list constructor sees the ELEMENTS ([over.match.list]), the
     // semantic side says it; copy-initialisation has its own diagnoses above.
-    if (!out.ctor && !out.blocked_explicit && init_ctx == ConvInit::Direct
+    if (!quiet && !out.ctor && !out.blocked_explicit && init_ctx == ConvInit::Direct
         && args_holder.kind != NodeKind::InitList
         && holder_args.size() == arg_irs.size()) {
         report_no_viable_ctor(cls, arg_irs, holder_args, loc_src);
     }
-    if (!out.ctor && !out.blocked_explicit && args_holder.kind == NodeKind::InitList && !holder_args.empty())
+    if (!quiet && !out.ctor && !out.blocked_explicit && args_holder.kind == NodeKind::InitList && !holder_args.empty())
         report_list_initialization_error(cls, args_holder);
     // #2940 — access is checked on the constructor overload resolution
     // selected ([over.match]/3), here for every route that shares this
@@ -8589,7 +8542,7 @@ static bool element_provably_not(const TypePtr& e, const Node& elem, const TypeP
 }
 
 bool Lowerer::no_ctor_provably_viable(Class* cls,
-                                      const std::vector<IrNodePtr>& arg_irs,
+                                      const std::vector<const IrNode*>& arg_irs,
                                       const std::vector<const Node*>& arg_asts) {
     if (!cls || !class_has_declared_ctor(cls) || arg_irs.empty()
         || arg_asts.size() != arg_irs.size()
@@ -8621,9 +8574,7 @@ bool Lowerer::no_ctor_provably_viable(Class* cls,
             return false;
         }
     }
-    std::vector<const IrNode*> irs;
-    for (const auto& a : arg_irs) irs.push_back(a.get());
-    const SemanticBindingVeto veto = binding_veto(arg_asts, irs);
+    const SemanticBindingVeto veto = binding_veto(arg_asts, arg_irs);
     for (const Function* m : cls->methods) {
         if (!m || !m->is_constructor || m->owning_class != cls) continue;
         if (!callable_select::ctor_accepts_arity(*m, arg_irs.size())) continue;
@@ -8673,7 +8624,7 @@ bool Lowerer::lowering_template_instance_body() const {
 }
 
 bool Lowerer::report_no_viable_ctor(Class* cls,
-                                    const std::vector<IrNodePtr>& arg_irs,
+                                    const std::vector<const IrNode*>& arg_irs,
                                     const std::vector<const Node*>& arg_asts,
                                     const Node& site) {
     if (deleted_call_reported_.count(NodeKey{&site})) return true;

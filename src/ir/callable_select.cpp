@@ -2825,6 +2825,18 @@ static bool special_ctor_may_be_missing(const Class* cls,
     return !move && copy->implicitly_declared;
 }
 
+// May the missing one beat `ctor` or tie with it? Not where `ctor` takes a derived class that the argument is of.
+static bool missing_special_ctor_matters(const Function& ctor, const Class* cls,
+                                         const std::vector<TypePtr>& arg_types) {
+    if (!special_ctor_may_be_missing(cls, arg_types)) return false;
+    const auto class_of = [](TypePtr t) -> const Class* {
+        if (t && t->kind == TypeKind::Reference) t = t->pointee;
+        return t && t->kind == TypeKind::Struct ? t->class_def : nullptr;
+    };
+    const Class* const given = class_of(arg_types[0]);
+    return given == cls || ctor.params.size() < 2 || !ctor.params[1] || class_of(ctor.params[1]->type) != given;
+}
+
 // #2941 — the missing implicitly declared copy constructor as a
 // CANDIDATE, not only as a tie-breaker's excuse. A trivial implicit copy
 // / move constructor keeps no `Function` (the synthesis discards a
@@ -3410,8 +3422,8 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
         for (const Scored& c : viable) {
             if (c.sum == best_score) tied.push_back(&c);
         }
-        const bool standard_orderings =
-            !special_ctor_may_be_missing(cls, arg_types);
+        const bool standard_orderings = std::none_of(tied.begin(), tied.end(), [&](const Scored* c) {
+            return missing_special_ctor_matters(*c->fn, cls, arg_types); });
         // #3223 r2 — [over.match.best.general]/2.7: otherwise equal, a
         // constructor of `cls` itself (a written or implicit one) beats a
         // constructor inherited from a base (`using B::B;`,
@@ -3528,7 +3540,7 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
         const bool all_declared = std::all_of(viable.begin(), viable.end(), [](const Scored& c) {
             const Node* const d = c.fn->ast_back;
             return d && (d->kind == NodeKind::CtorDecl || d->kind == NodeKind::CtorDef); });
-        if (crossed || (all_declared && !special_ctor_may_be_missing(cls, arg_types)))
+        if (crossed || (all_declared && !missing_special_ctor_matters(*best, cls, arg_types)))
             for (const Scored& c : viable)
                 if (veto->selects(*c.fn, allow_explicit)) return c.fn;
     }
@@ -3538,7 +3550,7 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
         // would break (`T(B&)` vs `T(const B&)` from a `T`, #2283 r2) is
         // the caller's copy route, not an ambiguous call.
         if (ambiguous_out) {
-            *ambiguous_out = !special_ctor_may_be_missing(cls, arg_types);
+            *ambiguous_out = !best || !missing_special_ctor_matters(*best, cls, arg_types);
         }
         return nullptr;
     }

@@ -1,0 +1,59 @@
+// A `D` initializes its base class `C`: the constructor template of `C` that takes only a `C` is no candidate, for `U` is `D`.
+// The template for every class but `C` is one, and it is better than the copy of the base.
+#include <type_traits>
+#include <utility>
+struct C {
+    int v;
+    C(int n) : v(n) {}
+    C(const C&) = default;
+    template <class U> requires std::is_same_v<std::remove_cvref_t<U>, C> C(U&&) : v(8) {}
+};
+struct D : C { D() : C(6) {} };
+struct Any {
+    int v = 1;
+    Any() {}
+    Any(const Any&) = default;
+    template <class U> requires (!std::is_same_v<std::remove_cvref_t<U>, Any>) Any(U&&) : v(9) {}
+};
+struct E : Any {};
+struct Two {                            // no template: a constant object is not moved from
+    int v = 0;
+    Two() {}
+    Two(const Two&&) : v(2) {}
+    Two(Two&&) : v(3) {}
+};
+struct F : Two { F() {} F(const F&) : Two() {} };
+int taken(Two t) { return t.v; }
+struct Member { C c; template <class U> Member(U&& u) : c(std::forward<U>(u)) {} };
+
+int value(C c) { return c.v; }
+C back(D& d) { return d; }
+template <class U> int forwarded(U&& u) { C x(std::forward<U>(u)); return x.v; }
+
+int main() {
+    D d;
+    const D cd;
+    C a = d, b(d), c(cd), e(std::move(d));
+    if (a.v != 6 || b.v != 6 || c.v != 6 || e.v != 6) return 50;
+    if (value(d) != 6 || value(std::move(d)) != 6 || back(d).v != 6) return 51;
+    if (forwarded(d) != 6 || forwarded(std::move(d)) != 6) return 52;
+    if (Member(d).c.v != 6 || Member(std::move(d)).c.v != 6) return 53;
+    C* p = new C(d);
+    if (p->v != 6) return 54;
+    delete p;
+    C own(3);
+    C same(own);                        // a `C` itself: the template is the better one
+    if (same.v != 8) return 55;
+    E x;
+    Any y(x), z = std::move(x);
+    if (y.v != 9 || z.v != 9) return 56;
+    Any w(y);
+    if (w.v != 9) return 57;
+    const F cf;
+    Two t = std::move(cf), u(std::move(cf));
+    if (t.v != 2 || u.v != 2 || taken(std::move(cf)) != 2) return 58;
+    F f;
+    Two g = std::move(f);
+    if (g.v != 3) return 59;
+    return 42;
+}

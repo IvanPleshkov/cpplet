@@ -1,0 +1,22 @@
+// A cast to a class makes an object ([expr.static.cast]/4): of a base the part of a moved object, of a derived
+// class what its constructor makes.
+struct P { int k; P(int i) : k(i) {} };
+struct S : P { S() : P(7) {} };
+struct T { int k = 3; };
+struct U : T {};
+struct Base { int b = 5; };
+struct Derived : Base { int d; Derived(const Base& x) : d(x.b + 1) {} Derived(const Derived&) : d(100) {} };
+struct Wide : Base { int d; explicit Wide(Base&& x) : d(x.b + 2) {} explicit Wide(const Base& x) : d(x.b + 3) {} };
+
+int main() {
+    S s;
+    U u;
+    if (static_cast<P>(static_cast<S&&>(s)).k != 7 || P(static_cast<S&&>(s)).k != 7) return 50;
+    if (((P)static_cast<S&&>(s)).k != 7 || static_cast<T>(static_cast<U&&>(u)).k != 3) return 51;
+    const P& c = static_cast<P>(static_cast<S&&>(s));
+    if (c.k != 7) return 52;
+    Base b;
+    if (static_cast<Derived>(b).d != 6 || Derived(b).d != 6 || ((Derived)b).d != 6) return 53;
+    if (static_cast<Wide>(b).d != 8 || static_cast<Wide>(Base()).d != 7) return 54;
+    return 42;
+}

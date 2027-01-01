@@ -2190,10 +2190,21 @@ static void reduce_leading_member_type(NodePtr& type, SymbolTable& st) {
     *core = std::move(name);
 }
 
-// [class.copy.ctor]/5: a constructor template of `X` is never instantiated to make `X(X)`.
-static bool makes_a_constructor_by_value(const Declaration& cand, const Node& fn, const Node& params,
-                                         const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
-                                         SymbolTable& st, const Scope* scope) {
+// `decltype(x)`, `decltype(x)*` with a function parameter `x`.
+bool names_parameter_in_decltype(const Node& n, bool operand = false) {
+    if (operand && n.kind == NodeKind::NameRef && n.resolved_decl && n.resolved_decl->ast_node
+        && n.resolved_decl->ast_node->kind == NodeKind::ParamDecl) return true;
+    operand = operand || n.kind == NodeKind::DecltypeExpr;
+    return std::any_of(n.children.begin(), n.children.end(),
+                       [&](const NodePtr& c) { return c && names_parameter_in_decltype(*c, operand); });
+}
+
+}  // namespace
+
+// Contract in overload_internal.h.
+bool makes_a_constructor_by_value(const Declaration& cand, const Node& fn, const Node& params,
+                                  const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
+                                  SymbolTable& st, const Scope* scope) {
     if (!semantics::is_ctor_node(fn) || params.children.empty() || !params.children[0]
         || params.children[0]->children.empty() || !params.children[0]->children[0]
         || !cand.owning_scope || !callable_with_one_arg(cand)) return false;
@@ -2213,17 +2224,6 @@ static bool makes_a_constructor_by_value(const Declaration& cand, const Node& fn
     return owner && owner->owning_decl
         && class_decl_for_type(*made, st, scope, st.instance_registry()) == owner->owning_decl;
 }
-
-// `decltype(x)`, `decltype(x)*` with a function parameter `x`.
-bool names_parameter_in_decltype(const Node& n, bool operand = false) {
-    if (operand && n.kind == NodeKind::NameRef && n.resolved_decl && n.resolved_decl->ast_node
-        && n.resolved_decl->ast_node->kind == NodeKind::ParamDecl) return true;
-    operand = operand || n.kind == NodeKind::DecltypeExpr;
-    return std::any_of(n.children.begin(), n.children.end(),
-                       [&](const NodePtr& c) { return c && names_parameter_in_decltype(*c, operand); });
-}
-
-}  // namespace
 
 int rank_template_candidate(const Declaration& cand,
                              const std::vector<const Node*>& args,

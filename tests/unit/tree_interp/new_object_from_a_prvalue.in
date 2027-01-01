@@ -1,0 +1,29 @@
+// The object of `new C(C(1))` and `new C{C(1)}` is the one that the argument makes ([dcl.init.general]/16.6.1): no
+// constructor is chosen for it, whether none, two or a deleted one could copy.
+#include <new>
+
+struct Kept { int k; Kept(int i) : k(i) {} private: Kept(const Kept&) = default; };
+struct Fixed { int k; Fixed(int i) : k(i) {} Fixed(const Fixed&) = delete; };
+struct Any { int k; Any(int i) : k(i) {} template <class U> Any(U&&) : k(90) {} };
+struct Two { int k; Two(int i) : k(i) {} explicit Two(const Two&) = default; Two(const Two& o, int = 0) : k(o.k + 50) {} };
+
+template <class T> int made(int i) {
+    alignas(T) unsigned char room[sizeof(T)];
+    T* a = new T(T(i));
+    T* b = new T{T(i)};
+    T* c = ::new (room) T(T(i));
+    int sum = a->k * 100 + b->k * 10 + c->k;
+    c = ::new (room) T{T(i)};
+    if (c->k != i) sum = 0;
+    delete a;
+    delete b;
+    return sum;
+}
+
+int main() {
+    if (made<Kept>(1) != 111) return 50;
+    if (made<Fixed>(2) != 222) return 51;
+    if (made<Any>(3) != 333) return 52;
+    if (made<Two>(4) != 444) return 53;
+    return 42;
+}

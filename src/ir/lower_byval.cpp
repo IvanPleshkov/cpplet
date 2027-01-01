@@ -1214,11 +1214,15 @@ struct OwnTraits {
 // candidates. A declared object is copy-initialised unless its
 // initializer is parenthesised or braced (the same Direct / Copy
 // reading of the form `lower_var_decl` and the namespace-scope route
-// take); every other row — an element (also the whole-object
-// `P(t)` / `P{t}` prvalue), an assignment RHS (a mem-initializer
+// take), and so is an element of an aggregate or array
+// ([dcl.init.aggr]/4.2), but not what a closure captures (`direct_init`
+// of `own_into`). Every other row — the whole-object
+// `P(t)` / `P{t}` prvalue, an assignment RHS (a mem-initializer
 // too), a new-initializer — keeps the full set.
-bool consumer_copy_initialises(ConsumerKind kind, const Variable* into) {
+bool consumer_copy_initialises(ConsumerKind kind, const Variable* into, SlotPolicy policy) {
     switch (kind) {
+        case ConsumerKind::AggregateElement:
+            return policy == SlotPolicy::ConsumerOwns;
         case ConsumerKind::ByValueParam:
         case ConsumerKind::ReturnValue:
         case ConsumerKind::ThrowObject:
@@ -1757,7 +1761,7 @@ static const Node& lone_element(const Node& e, bool all) {
 
 OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& written,
                              ConsumerKind kind, SlotPolicy policy,
-                             InitCategory cat, Variable* into) {
+                             InitCategory cat, Variable* into, bool direct_init) {
     // `take({x})`: the object `x` itself arrives here, for a list that builds an object is
     // lowered before. Its constructor is called with `x` ([dcl.init.list]/3.7), an lvalue.
     const Node& src = raw && classify_arg(*raw) != ArgShape::Prvalue ? lone_element(written, false) : written;
@@ -1788,7 +1792,7 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& written,
     const OwnTraits tr = traits_for(kind);
     // #2962 — whether this consumer COPY-initialises (explicit
     // constructors are no candidates then).
-    const bool copy_init = consumer_copy_initialises(kind, into);
+    const bool copy_init = !direct_init && consumer_copy_initialises(kind, into, policy);
     // Not a class-typed slot: nothing to own. The raw node goes back
     // untouched and the accessor decides whether it decays.
     if (!raw || !target || target->kind != TypeKind::Struct
@@ -2145,7 +2149,7 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& written,
     // already narrowed, and the peeled reference type still decides the
     // category (`copy_or_move_into_slot` re-expresses it over the
     // slot's own class, so `B(B&&)` is what a `D&&` moves through).
-    if (tr.slice_to_base && !tr.peel_early && peeled_ref_t) {
+    if (tr.slice_to_base && !tr.peel_early && peeled_ref_t && !keep_derived) {
         slice_to_base_subobject(raw, target, src);
     }
     // #1023 / #1044 — no type at all is never an honest image of a
@@ -3001,11 +3005,103 @@ Function* Lowerer::copy_ctor_by_source_constness(
     return c == RefConst::NonConst ? of_nonconst : of_const;
 }
 
+// Contract in lower_internal.h.
+Lowerer::InitCtorPick Lowerer::constructor_for_object(Class* cls, TypePtr probe, const IrNode& arg, const Node& argument,
+                                                      bool copy_init, bool as_xvalue) {
+    const bool ordinary = !class_has_ctor_template_candidates(cls)
+        && std::all_of(cls->methods.begin(), cls->methods.end(), [&](const Function* m) {
+               if (!m || !m->is_constructor || !callable_select::ctor_accepts_arity(*m, 1)) return true;
+               const TypePtr p = m->params.size() > 1 && m->params[1] ? m->params[1]->type : TypePtr{};
+               return p && p->kind == TypeKind::Reference && p->pointee && p->pointee->kind == TypeKind::Struct
+                   && p->pointee->class_def == cls && !m->is_explicit
+                   && object_type_constness(declared_type_node(m->params[1]->ast_back))
+                          != (p->ref_is_rvalue ? RefConst::Const : RefConst::NonConst);
+           });
+    if (ordinary) return {};
+    Node given;
+    given.kind = NodeKind::ArgList;
+    given.start_loc = argument.start_loc;
+    given.end_loc = argument.end_loc;
+    const TypePtr lowered = arg.type && arg.type->kind == TypeKind::Reference ? arg.type->pointee : arg.type;
+    const Scope* const scope = st_.scope_for(cls->ast_back);
+    NodePtr type = infer_type(argument, st_, current_scope_, &reg_);
+    const bool base_taken_out = lowered && lowered->kind == TypeKind::Struct && lowered->class_def == cls && type
+        && scope && scope->owning_decl && class_decl_for_type(*type, st_, current_scope_, &reg_) != scope->owning_decl;
+    const auto category = as_xvalue ? refbind::Category::XValue
+                                    : argument_value_category(argument, type.get(), st_, current_scope_);
+    if (!base_taken_out && type && lowered && lowered->class_def == cls && category != refbind::Category::Unknown) {
+        const bool rvalue = category != refbind::Category::LValue;
+        InitCtorPick exact;
+        if (source_constness(argument) == (rvalue ? RefConst::NonConst : RefConst::Const))
+            exact.ctor = ctor_of_exact_object(*cls, rvalue, !rvalue, copy_init);
+        if (exact.ctor) return exact;
+    }
+    // (The types here do not say `const`: a `C(C&&)` takes no `const D`.)
+    const auto moves_const_object = [&](const InitCtorPick& pick) {
+        const TypePtr p = pick.ctor && pick.ctor->params.size() > 1 && pick.ctor->params[1] ? pick.ctor->params[1]->type : TypePtr{};
+        return p && p->kind == TypeKind::Reference && p->ref_is_rvalue && source_constness(argument) == RefConst::Const
+            && object_type_constness(declared_type_node(pick.ctor->params[1]->ast_back)) == RefConst::NonConst;
+    };
+    if (base_taken_out && !class_has_ctor_template_candidates(cls)) {
+        // What takes no `C` has been asked before the `C` was taken out of the `D`: the argument is a `C` as `const` as it.
+        NodePtr base = std::make_unique<Node>();
+        base->kind = NodeKind::NameRef;
+        base->text = scope->owning_decl->name;
+        base->resolved_decl = scope->owning_decl;
+        if (object_type_constness(type.get()) == RefConst::Const) {
+            auto cv = std::make_unique<Node>();
+            cv->kind = NodeKind::QualifiedType;
+            cv->keyword_id = KeywordId::Const;
+            cv->children.push_back(std::move(base));
+            base = std::move(cv);
+        }
+        if (category == refbind::Category::LValue) {
+            auto ref = std::make_unique<Node>();
+            ref->kind = NodeKind::ReferenceType;
+            ref->punct_id = PunctuatorId::Amp;
+            ref->children.push_back(std::move(base));
+            base = std::move(ref);
+        }
+        given.children.push_back(declval_expression(*base));
+    } else if (base_taken_out) {
+        // A template takes the object that is written, a `D`, and not the `C` in it.
+        const TypePtr whole = lower_type(*type);
+        const TypePtr object = whole && whole->kind == TypeKind::Reference ? whole->pointee : whole;
+        if (!object || object->kind != TypeKind::Struct) return {};
+        if (as_xvalue) given.children.push_back(declval_expression(*type));
+        else given.children.push_back(deep_copy(argument));
+        const InitCtorPick chosen = select_init_ctor(
+            cls, std::vector<TypePtr>{as_xvalue || category == refbind::Category::XValue
+                                          ? module_->types.reference_to(object, RefKind::RValue)
+                                      : probe && probe->kind == TypeKind::Reference
+                                          ? module_->types.reference_to(object, probe->ref_is_rvalue ? RefKind::RValue : RefKind::LValue) : object},
+            std::vector<const IrNode*>{&arg}, given, argument, copy_init ? ConvInit::Copy : ConvInit::Direct,
+            /*forwarding_tiebreak=*/true, /*check_access=*/false, /*quiet=*/true);
+        const TypePtr p = chosen.ctor && chosen.ctor->params.size() > 1 && chosen.ctor->params[1] ? chosen.ctor->params[1]->type : TypePtr{};
+        const TypePtr taken = p && p->kind == TypeKind::Reference ? p->pointee : p;
+        if (!taken || taken->kind != TypeKind::Struct || taken->class_def != cls || chosen.ctor->is_template_instance) return {};
+        return moves_const_object(chosen) ? InitCtorPick{} : chosen;
+    } else if (as_xvalue) {
+        if (!type) return {};
+        given.children.push_back(declval_expression(*type));
+    } else {
+        given.children.push_back(deep_copy(argument));
+    }
+    InitCtorPick chosen = select_init_ctor(cls, std::vector<TypePtr>{probe}, std::vector<const IrNode*>{&arg}, given, argument,
+                                           copy_init ? ConvInit::Copy : ConvInit::Direct, /*forwarding_tiebreak=*/true,
+                                           /*check_access=*/false, /*quiet=*/true);
+    if (base_taken_out && moves_const_object(chosen)) {
+        chosen = InitCtorPick{};
+        chosen.ctor = ctor_of_exact_object(*cls, /*rvalue=*/true, /*is_const=*/true, copy_init);
+    }
+    return chosen;
+}
+
 Function* Lowerer::pick_copy_or_move_ctor(const IrNode& arg, TypePtr param_t,
                                           const Node& written, int shape_i,
                                           TypePtr peeled_ref_t,
                                           InitCategory cat, bool copy_init,
-                                          bool const_xvalue_cat) {
+                                          bool const_xvalue_cat, bool* converts) {
     Class* cls = param_t->class_def;
     // `{x}` is an argument of its own for the constructors, but it means `x`.
     const Node& src = lone_element(written, true);
@@ -3106,7 +3202,9 @@ Function* Lowerer::pick_copy_or_move_ctor(const IrNode& arg, TypePtr param_t,
                      ? peeled_ref_t->pointee
                      : nullptr;
         }
-        if (dc && callable_select::class_is_base_of(cls, dc->class_def)) {
+        // (`slice_to_base_subobject` has taken the `C` out of the `D` already, for a constructor that takes a `C`.)
+        const bool narrowed = ac && ac->kind == TypeKind::Struct && ac->class_def == cls;
+        if (dc && !narrowed && callable_select::class_is_base_of(cls, dc->class_def)) {
             derived_probe =
                 probe->kind == TypeKind::Reference
                     ? module_->types.reference_to(
@@ -3130,7 +3228,34 @@ Function* Lowerer::pick_copy_or_move_ctor(const IrNode& arg, TypePtr param_t,
                         : param_t;
         }
     }
-    Function* ctor = pick_constructor(cls, std::vector<TypePtr>{probe});
+    // The resolution that `C c(e);` asks: with the argument as it is written, for the scorer knows neither the
+    // `const` of an object nor its category where a parameter is a base of the class: of `C(C&)` and `C(B)` only
+    // the second takes a `const C` ([over.match.ctor]).
+    const Node* argument = &src;
+    while (argument->children.size() == 1 && argument->children[0]
+           && (argument->kind == NodeKind::ParenExpr || argument->kind == NodeKind::InitList
+               || argument->kind == NodeKind::ReturnStmt || argument->kind == NodeKind::CoReturnStmt
+               || argument->kind == NodeKind::ThrowExpr))
+        argument = argument->children[0].get();
+    // (Of `C c{{e}}` the argument is a list, which no template takes.)
+    if (!force_copy && written.kind != NodeKind::InitList && (cat != InitCategory::Lvalue || const_xvalue_cat)) {
+        const InitCtorPick chosen = constructor_for_object(cls, derived_probe ? derived_probe : probe, arg, *argument,
+                                                           copy_init, cat == InitCategory::Rvalue || const_xvalue_cat);
+        if (chosen.ctor) {
+            if (converts) *converts = chosen.needs_conversion;
+            return chosen.ctor;
+        }
+    }
+    const SemanticBindingVeto veto = force_copy ? SemanticBindingVeto{}
+        : binding_veto(std::vector<const Node*>{argument}, std::vector<const IrNode*>{&arg}, cat);
+    const auto pick = [&](TypePtr of, bool allow_explicit) {
+        return callable_select::pick_constructor_by_types(
+            module_->target.info, cls, std::vector<TypePtr>{of}, /*allow_udc=*/false, allow_explicit,
+            /*arg_is_null=*/nullptr, /*arg_brace_elems=*/nullptr, /*arg_is_const=*/nullptr,
+            force_copy || cat == InitCategory::Lvalue ? nullptr : &veto);
+    };
+    Function* ctor = pick(derived_probe ? derived_probe : probe, /*allow_explicit=*/true);
+    if (!ctor) ctor = pick_constructor(cls, std::vector<TypePtr>{probe});
     // #1400 — `C(C&)` beside `C(const C&)`, one IR parameter type.
     // An rvalue binds only the second. `cat == Lvalue` is a source with no
     // argument AST, so nothing is known of its cv.
@@ -3160,11 +3285,11 @@ Function* Lowerer::pick_copy_or_move_ctor(const IrNode& arg, TypePtr param_t,
     // or the template is guarded; neither is decided here).
     bool explicit_excluded = false;
     if (copy_init && ctor && ctor->is_explicit && !force_copy) {
-        Function* conv = callable_select::pick_constructor_by_types(
-            module_->target.info, cls, std::vector<TypePtr>{probe},
-            /*allow_udc=*/false, /*allow_explicit=*/false);
+        Function* const conv = pick(derived_probe ? derived_probe : probe, /*allow_explicit=*/false);
         if (conv) {
             ctor = conv;
+        } else if (!ctor_is_own_copy_or_move(ctor, cls)) {
+            ctor = nullptr;   // `explicit C(const D&)`: the implicit copy, a trivial one, takes the `C` out of the `D`
         } else if (cat != InitCategory::Lvalue) {
             Node holder;
             holder.kind = NodeKind::ArgList;
@@ -3228,45 +3353,6 @@ Function* Lowerer::pick_copy_or_move_ctor(const IrNode& arg, TypePtr param_t,
         TypePtr dc = derived_probe->kind == TypeKind::Reference
                          ? derived_probe->pointee
                          : derived_probe;
-        // With the argument's own [dcl.init.ref]/5 veto, as the
-        // direct-initialisation pick has it: the scorer orders two
-        // derived-to-base bindings by the nearer base ([over.ics.rank]
-        // /4.4.4 — `B(const D&)` over `B(const B&)` for a `D2 : D`) only
-        // between PROVEN bindings (`ics_rank_position`), and without a
-        // veto none is proven, so the tie went to the first declared.
-        const Node* arg_ast = &src;
-        for (int hop = 0; arg_ast && hop < 8; ++hop) {
-            const NodeKind k = arg_ast->kind;
-            if ((k == NodeKind::ParenExpr || k == NodeKind::InitList
-                 || k == NodeKind::ReturnStmt || k == NodeKind::CoReturnStmt
-                 || k == NodeKind::ThrowExpr)
-                && arg_ast->children.size() == 1) {
-                arg_ast = arg_ast->children[0].get();
-                continue;
-            }
-            break;
-        }
-        const SemanticBindingVeto veto =
-            binding_veto(std::vector<const Node*>{arg_ast},
-                         std::vector<const IrNode*>{&arg}, cat);
-        Function* dp = callable_select::pick_constructor_by_types(
-            module_->target.info, cls, std::vector<TypePtr>{derived_probe},
-            /*allow_udc=*/false, /*allow_explicit=*/true,
-            /*arg_is_null=*/nullptr, /*arg_brace_elems=*/nullptr,
-            /*arg_is_const=*/nullptr, &veto);
-        if (dp && dp != ctor && !dp->is_template_instance
-            && !(copy_init && dp->is_explicit) && dp->params.size() > 1
-            && dp->params[1] && dp->params[1]->type) {
-            TypePtr q = dp->params[1]->type;
-            if (q->kind == TypeKind::Reference) q = q->pointee;
-            if (q && q->kind == TypeKind::Struct && q->class_def
-                && q->class_def != cls
-                && (q->class_def == dc->class_def
-                    || callable_select::class_is_base_of(q->class_def,
-                                                         dc->class_def))) {
-                ctor = dp;
-            }
-        }
         if (callable_select::class_declares_ctor_template(cls)) {
             Node holder;
             holder.kind = NodeKind::ArgList;
@@ -3319,9 +3405,10 @@ IrNodePtr Lowerer::copy_or_move_into_slot(IrNodePtr& arg, TypePtr param_t,
     // value settles what the source AST cannot (a static or a
     // reference member vs an ordinary one). See `member_proof_of`.
     const value_category::MemberProof mproof = member_proof_of(arg.get(), src);
+    bool converts = false;
     Function* ctor = pick_copy_or_move_ctor(*arg, param_t, src, shape_i,
                                             peeled_ref_t, cat, copy_init,
-                                            const_xvalue_cat);
+                                            const_xvalue_cat, &converts);
     // #1050 B5 — the declared object keeps the C8 / P2573 diagnostic the
     // ctor-call route used to emit for it: a DELETED copy/move ctor is
     // reported at the declaration. The report is one-sided by
@@ -3425,6 +3512,7 @@ IrNodePtr Lowerer::copy_or_move_into_slot(IrNodePtr& arg, TypePtr param_t,
     TypePtr ctor_param_t = ctor->params.size() > 1 && ctor->params[1]
                                ? ctor->params[1]->type
                                : TypePtr{};
+    if (converts) convert_arg_for_udc_ctor(arg, ctor_param_t, src, &src, ctor, 1);
     cn->children.push_back(pass_arg(std::move(arg), ctor_param_t, src));
     append_ctor_default_args(*cn, *ctor, /*supplied=*/1);
     return cn;
@@ -3452,10 +3540,11 @@ IrNodePtr Lowerer::own_conditional_arm(IrNodePtr val, TypePtr target,
 // destroys the slot behind it. Takes the RAW `lower_expr` result;
 // `as_value` decays every pass-through path itself.
 IrNodePtr Lowerer::own_aggregate_element(IrNodePtr val, TypePtr target,
-                                         const Node& src) {
+                                         const Node& src, bool direct_init) {
     OwnedValue owned = own_into(std::move(val), target, src,
                                 ConsumerKind::AggregateElement,
-                                SlotPolicy::ConsumerOwns);
+                                SlotPolicy::ConsumerOwns,
+                                InitCategory::AsWritten, /*into=*/nullptr, direct_init);
     return owned.as_value(*this, src);
 }
 

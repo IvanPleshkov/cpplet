@@ -1375,6 +1375,11 @@ const Declaration* probe_resolve_class_decl(const Node& name_node,
                                              SymbolTable& st,
                                              const Scope* scope);
 bool probe_inaccessible(const Declaration& d);
+// [class.copy.ctor]/5: a constructor template of `X` is never instantiated to make `X(X)`. Would `cand`, of the
+// declaration `fn` with the parameters `params`, be that for these arguments?
+bool makes_a_constructor_by_value(const Declaration& cand, const Node& fn, const Node& params,
+                                  const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
+                                  SymbolTable& st, const Scope* scope);
 NodePtr probe_argument_expression(const Node& type);
 bool defaulted_without_exception_spec(const Node& fn);
 bool inherited_constructor_deleted(const Declaration& ctor, const Declaration& cls, SymbolTable& st, bool* undecided);

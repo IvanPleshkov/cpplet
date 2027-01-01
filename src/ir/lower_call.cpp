@@ -1424,49 +1424,11 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                     arg_irs.push_back(std::move(ir));
                 }
             }
-            Function* ctor = ok
-                ? pick_constructor(cls, arg_types, arg_asts, arg_irs)
-                : nullptr;
-            if (ok && args_holder)
-                ctor = list_ctor_of_the_argument(cls, ctor, arg_asts,
-                                                 args_holder->kind == NodeKind::InitList);
-            // #1265 — the placement form is a THIRD copy of the
-            // ctor-pick chain, and it was missing the same leg the
-            // temporary route was: `::new ((void*)p) T(static_cast<
-            // Args&&>(args)...)` in `allocator_traits::construct`
-            // crowned `pair(const T1&, const T2&)` over the forwarding
-            // `pair(U1&&, U2&&)`, so `vector<pair<int,
-            // unique_ptr<N>>>::emplace_back` trapped inside pair's own
-            // ctor with "no callable copy constructor". Only the
-            // [over.ics.rank]/3.2.3 leg is shared here, NOT the whole
-            // of `select_init_ctor`: this route's own fallbacks
-            // (implicit copy, aggregate brace, #493's ctor-template,
-            // #544) run below in an order their comments pin, and
-            // reordering them is a separate change.
-            if (ok && ctor && args_holder) {
-                ctor = prefer_forwarding_ctor_template(
-                    cls, ctor, arg_types, &arg_asts, *args_holder, n,
-                    /*allow_explicit=*/true);
-            }
-            // #2179 — and the same-class leg `select_init_ctor` runs
-            // (`::new (p) C(a)` beside `template<class T> C(T&&)`).
-            if (ok && ctor && args_holder && arg_irs.size() == 1 && arg_irs[0]
-                && (args_holder->kind == NodeKind::ArgList
-                    || args_holder->kind == NodeKind::InitList)) {
-                ctor = prefer_same_class_ctor_template(
-                    cls, ctor, *args_holder, arg_irs[0].get(), n,
-                    /*allow_explicit=*/true);
-            }
-            // wave-d10 — and its #1944 leg: a better-matching constructor
-            // TEMPLATE beats the crowned concrete one ([over.match.best]
-            // /2.1 before /2.4) — `::new (p) C(ch)` beside `template<class
-            // T> C(T)` and `C(int)`.
-            if (ok && ctor && args_holder
-                && (args_holder->kind == NodeKind::ArgList
-                    || args_holder->kind == NodeKind::InitList)) {
-                ctor = prefer_better_ctor_template_for_args(
-                    cls, ctor, arg_types, arg_asts, arg_irs, *args_holder, n);
-            }
+            // The constructor is the one that every other direct initialization takes ([expr.new]/25).
+            InitCtorPick pick;
+            if (ok && !empty_init) pick = constructor_of_new(cls, arg_types, arg_irs, *args_holder, n);
+            Function* ctor = pick.ctor;
+            bool needs_conversion = pick.needs_conversion;
             // #1106 (route 2) / #1102 — a DECLARED-ONLY ctor (defined in
             // another TU, or never) picked for `::new (p) T(args)`: the
             // mode-4 call would reach `start_new_ctor` with a body-less
@@ -1684,54 +1646,6 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                     return placement_store(std::move(init_rv));
                 }
             }
-            // An ellipsis ranks below a template and every conversion ([over.ics.rank]/2.1): they are asked.
-            if (callable_select::ctor_ellipsis_takes_one_of(ctor, arg_types.size())) ctor = nullptr;
-            // #493 — constructor-TEMPLATE fallback. `pick_constructor`
-            // only ranks ctors already materialised as Functions, so a
-            // class whose only viable ctor is a member template
-            // (`template<class... A> T(A...)` — std::thread, and every
-            // user type reached through `emplace_back`) matched nothing
-            // and the whole placement-new lowered to a Placeholder.
-            // The non-placement `new T(args)` path (line ~548) and the
-            // var-decl path already fall back to on-demand ctor-template
-            // instantiation; do the same here. Runs AFTER the
-            // implicit-copy / aggregate-brace fallbacks so their
-            // established shapes keep priority.
-            if (ok && !ctor && !empty_init && args_holder && cls->ast_back
-                && (args_holder->kind == NodeKind::ArgList
-                     || args_holder->kind == NodeKind::InitList)) {
-                ctor = try_instantiate_ctor_template(cls, *args_holder, n);
-            }
-            // #544 / #983 — last resort, the same one
-            // `build_class_ctor_call_block` and the ctor-`Construct`
-            // site run: a ctor whose class-typed parameter the
-            // argument only reaches through that class's own
-            // converting ctor (`::new (p) Phase(std::move(v),
-            // "name")` — `string_view` param, `const char[N]`
-            // argument). Runs after every direct / deduced pick so
-            // those always win; the arg loop below performs the
-            // conversion.
-            bool needs_conversion = false;
-            if (ok && !ctor && !empty_init && !arg_irs.empty()) {
-                ctor = pick_constructor_via_conversion(cls, arg_types,
-                                                       &arg_asts);
-                needs_conversion = ctor != nullptr;
-            }
-            // #3124 r2 — a deduced ctor-template instance's
-            // non-deduced class parameter (`select_init_ctor`'s tail);
-            // r3 — ranked against the non-template the conversion pick
-            // above crowns, which never ran because it had one.
-            if (!needs_conversion
-                && ctor_args_need_udc(ctor, arg_types, &arg_asts)) {
-                needs_conversion = true;
-                Function* concrete = pick_constructor_via_conversion(
-                    cls, arg_types, &arg_asts);
-                if (concrete && concrete != ctor
-                    && !concrete->is_template_instance) {
-                    ctor = rank_udc_template_against_concrete(
-                        ctor, concrete, arg_types, nullptr);
-                }
-            }
             // #1488's direct-init leg, which `T(e)` / `T t(e)` already
             // take: when no constructor accepts the one operand, the
             // operand's own conversion function makes the object
@@ -1741,8 +1655,6 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             // `variant<B, D>(X{})`. The converted prvalue IS the object
             // at `p` (the funnel elides it, as the implicit-copy route
             // above does for a same-class prvalue).
-            // So it does where it is better than the constructor.
-            if (ok && ctor && conversion_makes_the_object(cls, arg_types, arg_asts)) ctor = nullptr;
             if (ok && !ctor && arg_irs.size() == 1 && args_holder
                 && direct_init_reaches_conversion_fn(cls, *args_holder)
                 && convert_via_source_conversion_fn(
@@ -1773,9 +1685,6 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 }
             }
             if (ok && ctor) {
-                // #2940 — the selected constructor's access.
-                report_inaccessible_ctor_pick(n, *ctor, cls);
-                report_ambiguous_inherited_ctor_pick(n, *ctor, arg_irs.size());
                 if (callable_select::is_deleted_function(ctor)) {   // #1337 landing (see the heap twin)
                     report_deleted_ctor_pick(n, *ctor);
                     if (!lowering_error_defers()) {
@@ -2536,81 +2445,15 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 arg_asts.push_back(c.get());
                 arg_irs.push_back(std::move(ir));
             }
-            // #1731 — [over.ics.list]/10 for a braced argument (the
-            // probe above lowered it to a Placeholder), and the list is
-            // built against the picked ctor's parameter below.
-            bool ctor_tied = false;   // #2593
-            Function* ctor = ok
-                ? pick_constructor(cls, arg_types, arg_asts, arg_irs,
-                                   &ctor_tied)
-                : nullptr;
-            if (ok) {
-                ctor = list_ctor_of_the_argument(cls, ctor, arg_asts,
-                                                 args_holder->kind == NodeKind::InitList);
-                if (ctor) ctor_tied = false;
-            }
-            // #1265 — see the placement twin above; the heap form
-            // (`new T(a, B(7))`) had the same missing leg.
-            if (ok && ctor) {
-                ctor = prefer_forwarding_ctor_template(
-                    cls, ctor, arg_types, &arg_asts, *args_holder, n,
-                    /*allow_explicit=*/true);
-            }
-            // #2179 — see the placement twin above (`new C(a)`).
-            if (ok && ctor && arg_irs.size() == 1 && arg_irs[0]) {
-                ctor = prefer_same_class_ctor_template(
-                    cls, ctor, *args_holder, arg_irs[0].get(), n,
-                    /*allow_explicit=*/true);
-            }
-            // wave-d10 — see the placement twin above (`new C(ch)`).
-            if (ok && ctor) {
-                ctor = prefer_better_ctor_template_for_args(
-                    cls, ctor, arg_types, arg_asts, arg_irs, *args_holder, n);
-            }
+            // See the placement twin.
+            InitCtorPick pick;
+            if (ok) pick = constructor_of_new(cls, arg_types, arg_irs, *args_holder, n);
+            Function* ctor = pick.ctor;
+            bool needs_conversion = pick.needs_conversion;
             // #1106 (route 2) / #1102 — see the placement twin above.
             if (ok && callable_select::ctor_is_declared_only(ctor)) {
                 return hard_placeholder(
                     n, callable_select::declared_only_ctor_reason(cls, ctor));
-            }
-            // An ellipsis ranks below a template and every conversion ([over.ics.rank]/2.1): they are asked.
-            if (callable_select::ctor_ellipsis_takes_one_of(ctor, arg_types.size())) ctor = nullptr;
-            if (!ctor && ok && cls->ast_back) {
-                ctor = try_instantiate_ctor_template(
-                    cls, *args_holder, n);
-            }
-            // #544 / #983 — last resort, mirroring
-            // `build_class_ctor_call_block`: a ctor whose class-typed
-            // parameter the argument only reaches through that
-            // class's own converting ctor. This is the
-            // `make_unique<RuleFixpointPhase>(rules, "main-fixpoint")`
-            // shape (`string_view` param, `const char[N]` argument):
-            // before this the pick failed and the whole expression
-            // fell through to a BARE `(New)` — allocation without a
-            // ctor, silently — which is what kept the parser rung
-            // (#964) trapping after #977. Ranked below every direct
-            // or deduced match by running only after both picks
-            // above failed; the arg loop below performs the
-            // conversion.
-            bool needs_conversion = false;
-            if (!ctor && ok) {
-                ctor = pick_constructor_via_conversion(cls, arg_types,
-                                                       &arg_asts);
-                needs_conversion = ctor != nullptr;
-            }
-            // #3124 r2 — a deduced ctor-template instance's
-            // non-deduced class parameter (`select_init_ctor`'s tail);
-            // r3 — ranked against the non-template the conversion pick
-            // above crowns, which never ran because it had one.
-            if (!needs_conversion
-                && ctor_args_need_udc(ctor, arg_types, &arg_asts)) {
-                needs_conversion = true;
-                Function* concrete = pick_constructor_via_conversion(
-                    cls, arg_types, &arg_asts);
-                if (concrete && concrete != ctor
-                    && !concrete->is_template_instance) {
-                    ctor = rank_udc_template_against_concrete(
-                        ctor, concrete, arg_types, nullptr);
-                }
             }
             // #859 — [over.match.list]/1 for the heap spelling
             // `new T{a, b, …}`. It outranks the per-element ctor
@@ -2709,7 +2552,6 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             // reading below, which applies only when no constructor is
             // viable ([dcl.init]/17.6.2.2), and D's copy/move is, through
             // the conversion function.
-            if (ok && ctor && conversion_makes_the_object(cls, arg_types, arg_asts)) ctor = nullptr;
             if (!ctor && ok && arg_irs.size() == 1
                 && direct_init_reaches_conversion_fn(cls, *args_holder)
                 && convert_via_source_conversion_fn(
@@ -2753,16 +2595,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                     return apply_class_operator_new(std::move(out), n);
                 }
             }
-            // #2283 / #2081 — every route above declined: a heap
-            // `new X(y)` of a non-aggregate with no viable constructor is
-            // ill-formed, not a bare allocation that constructs nothing.
-            if (!ctor && ok && args_holder->kind != NodeKind::InitList) {
-                report_no_viable_ctor(cls, arg_irs, arg_asts, n);
-            }
             if (ctor) {
-                // #2940 — the selected constructor's access.
-                report_inaccessible_ctor_pick(n, *ctor, cls);
-                report_ambiguous_inherited_ctor_pick(n, *ctor, arg_irs.size());
                 // #1337 landing — a DELETED constructor is never called:
                 // with the implicit copy/move constructors now RECORDED
                 // as deleted (a body-less Function), this arm would hand
@@ -2869,7 +2702,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 // lesser failure than refusing to run.
                 return placeholder(n, "new: no matching constructor for "
                                       + std::string(cls->name));
-            } else if (ok && ctor_tied) {
+            } else if (ok && pick.ambiguous) {
                 // #2593 — the concrete pick TIED (two or more viable
                 // constructors no rule orders: an ambiguous call) and no
                 // later leg found one. The bare mode-0 `New` below would

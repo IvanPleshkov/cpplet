@@ -2610,6 +2610,25 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 }
                 if (expr.punct_id != PunctuatorId::LogicalNot && expr.punct_id != PunctuatorId::Amp)
                     (void)class_operands_converted(expr, {&o}, st, scope, registry);
+                // `*h.a`, `+h.a`: an element of an array in a constant object is constant ([expr.ref]/6.2).
+                if (expr.punct_id == PunctuatorId::Star || expr.punct_id == PunctuatorId::Plus) {
+                    const auto array_in = [&](const NodePtr& type, StrippedCv& cv) {
+                        const Node* const a = strip_wrappers_and_aliases(type.get(), st, scope, registry, &cv);
+                        return a && a->kind == NodeKind::ArrayType && !a->children.empty() && a->children[0] ? a : nullptr;
+                    };
+                    StrippedCv cv;
+                    if (array_in(o, cv)) {
+                        o = qualify_member_expression_type(std::move(o), *expr.children[0],
+                                                           DecltypeCategoryContext{&st, scope, registry});
+                        cv = {};
+                        if (const Node* const a = o ? array_in(o, cv) : nullptr) {
+                            NodePtr array = deep_copy(*a);
+                            add_object_cv(array->children[0], cv.is_const, cv.is_volatile);
+                            o = std::move(array);
+                        }
+                        if (!o) return nullptr;
+                    }
+                }
                 // [expr.pre.incr]/1-2: a built-in prefix `++` / `--`
                 // yields its UPDATED OPERAND, an lvalue of the operand's
                 // own type — not promoted like unary `+` / `-` / `~`

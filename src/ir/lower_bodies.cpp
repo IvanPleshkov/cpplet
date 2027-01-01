@@ -1617,7 +1617,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         // #2283 — `: B(y)` with no viable constructor of a non-aggregate
         // base is ill-formed; the call below would silently drop it.
         if (!base_ctor && written && written->kind != NodeKind::InitList) {
-            report_no_viable_ctor(base, arg_irs, arg_asts, *mem_init);
+            report_no_viable_ctor(base, operands_of(arg_irs), arg_asts, *mem_init);
         }
         // #2300 T7c — `: B()` / `: B{}` VALUE-initialises the base
         // ([dcl.init]/9): with no user-provided default constructor that

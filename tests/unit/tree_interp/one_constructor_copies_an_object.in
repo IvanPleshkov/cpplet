@@ -1,0 +1,84 @@
+// #3535: a declaration, an argument by value, an element of an array or of an aggregate, a member, a returned
+// object and `new` initialize an object by the same choice of a constructor.
+struct B { int b = 0; };
+// A `C&` binds no const object: the constructor from the base takes it.
+struct C1 : B { int k = 0; C1() {} C1(C1&) : k(1) {} C1(B) : k(2) {} };
+// The same, declared in the other order.
+struct C2 : B { int k = 0; C2() {} C2(B) : k(2) {} C2(C2&) : k(1) {} };
+// `C3` is nearer to `D3` than `B` is.
+struct C3 : B { int k = 0; C3() {} C3(B&&) : k(2) {} C3(const C3&) : k(3) {} };
+struct D3 : C3 {};
+struct C4 : B { int k = 0; C4() {} C4(const C4&, int = 0) : k(1) {} C4(const B&&) : k(2) {} };
+struct D4 : C4 {};
+// No constructor is written that copies a `C5`: the implicit one is worse for a `D5`.
+struct D5;
+struct C5 : B { int k = 0; C5() {} C5(D5&) : k(1) {} C5(const D5&) : k(2) {} C5(B) : k(3) {} };
+struct D5 : C5 {};
+// The template makes no `C6(C6)`, and it takes a `D6` better than the copy does.
+struct C6 { int k = 0; C6() {} C6(C6&) : k(1) {} template <class T> C6(T) : k(2) {} };
+struct D6 { D6(int) {} };
+// A list of one object is that object: an implicit copy is better than the explicit constructor from the base.
+struct C7 : B { int k = 0; C7() {} explicit C7(B) : k(1) {} };
+
+template <class C> struct Aggregate { C c; };
+template <class C> int by_value(C c) { return c.k; }
+template <class C> C returned(const C& c) { return c; }
+template <class C> struct Member { C c; Member(const C& x) : c(x) {} };
+template <class C> struct Moved { C c; template <class D> Moved(D&& x, int) : c(static_cast<D&&>(x)) {} };
+
+template <class C> int of_const(int k) {
+    const C cc;
+    C a(cc), b = cc, c{cc}, d = {cc};
+    if (a.k != k || b.k != k || c.k != k || d.k != k) return 1;
+    if (by_value<C>(cc) != k || returned<C>(cc).k != k || Member<C>(cc).c.k != k) return 2;
+    Aggregate<C> g{cc};
+    C one[1] = {cc}, two[2] = {{cc}, cc};
+    if (g.c.k != k || one[0].k != k || two[0].k != k || two[1].k != k) return 3;
+    C* n = new C(cc);
+    C* l = new C{cc};
+    C* m = new C[1]{cc};
+    if (n->k != k || l->k != k || m[0].k != k) return 4;
+    if (static_cast<C>(cc).k != k || C(cc).k != k || (a.k ? cc : C()).k != k) return 5;
+    delete n;
+    delete l;
+    delete[] m;
+    return 0;
+}
+
+template <class C, class D> int of_moved(int k) {
+    D s;
+    C a(static_cast<D&&>(s)), b = static_cast<D&&>(s), c{static_cast<D&&>(s)};
+    if (a.k != k || b.k != k || c.k != k) return 1;
+    if (by_value<C>(static_cast<D&&>(s)) != k || Moved<C>(static_cast<D&&>(s), 0).c.k != k) return 2;
+    Aggregate<C> g{static_cast<D&&>(s)};
+    C one[1] = {static_cast<D&&>(s)};
+    if (g.c.k != k || one[0].k != k) return 3;
+    C* n = new C(static_cast<D&&>(s));
+    if (n->k != k || static_cast<C>(static_cast<D&&>(s)).k != k) return 4;
+    delete n;
+    return 0;
+}
+
+int main() {
+    if (of_const<C1>(2)) return 50;
+    if (of_const<C2>(2)) return 51;
+    if (of_moved<C3, D3>(3)) return 52;
+    if (of_moved<C4, D4>(1)) return 53;
+    D5 s;
+    const D5 t;
+    C5 a(s), b = s, c(t);
+    C5* p = new C5(s);
+    C5* q = new C5(t);
+    C5 r[2] = {s, t};
+    if (a.k != 1 || b.k != 1 || c.k != 2) return 54;
+    if (p->k != 1 || q->k != 2 || r[0].k != 1 || r[1].k != 2) return 55;
+    C6 e;
+    C6* f = new C6(D6(0));
+    C6* g = new C6(e);
+    if (f->k != 2 || g->k != 1 || C6(D6(0)).k != 2 || by_value<C6>(D6(0)) != 2) return 56;
+    C7 h;
+    C7 i = {h};
+    C7 j = h;
+    if (i.k != 0 || j.k != 0 || C7(B()).k != 1) return 57;
+    return 42;
+}

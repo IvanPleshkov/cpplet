@@ -2488,11 +2488,12 @@ ListConversion list_conversion(const Node& list, const Node& target,
             }), ctors.end());
         if (ctors.empty()) return ListConversion{};
         // An object of the class, or what converts to one.
-        if (const NodePtr source = direct && args.size() == 1 && args[0]
+        if (const NodePtr source = (direct || holds_object_of_class()) && args.size() == 1 && args[0]
                 ? probed_operand_type(*args[0], st, scope, nullptr) : nullptr) {
             const ConstructorChoice made = choose_constructor(*t, *cls, ctors, {source.get()}, st, scope,
                                                               /*copy_init=*/false, nullptr);
-            if (made.result == ConstructorChoice::Result::Found && (!made.constructor || made.converted)) {
+            if (made.result == ConstructorChoice::Result::Found && (!made.constructor || (direct && made.converted))) {
+                if (copy_refused) return *copy_refused;
                 ListConversion copied;
                 copied.rank = kRankUserConversion;
                 return copied;

@@ -1313,6 +1313,16 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                         }
                         inner = std::move(arg_irs[0]);
                     }
+                    // A trivial copy of the base object of what the xvalue names.
+                    if (inner->type && inner->type->kind == TypeKind::Reference) {
+                        auto base = make_node(IrKind::Convert, n);
+                        base->type = module_->types.reference_to(target_type, RefKind::RValue);
+                        base->children.push_back(std::move(inner));
+                        auto image = make_node(IrKind::LValueToRValue, n);
+                        image->type = target_type;
+                        image->children.push_back(std::move(base));
+                        return image;
+                    }
                 }
             }
             // #2501 — `__builtin_bit_cast` reads its operand's OBJECT
@@ -1681,24 +1691,22 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             //
             // Both directions run, in the order `lower_var_decl` runs
             // them: the source's conversion OPERATOR first (CB-159),
-            // then the target's converting CTOR (#649). A base/derived
-            // pair is claimed by neither helper, so slicing keeps the
-            // restamp path it has today.
+            // then the target's converting CTOR (#649). Slicing to a base
+            // is claimed by neither helper, so it keeps the restamp path
+            // it has today.
             if (target_type->kind == TypeKind::Struct
                 && target_type->class_def
                 && inner_struct_t
                 && inner_struct_t->kind == TypeKind::Struct
                 && inner_struct_t->class_def
                 && inner_struct_t->class_def != target_type->class_def) {
-                const bool unrelated =
+                const bool constructs =
                     n.keyword_id != KeywordId::ReinterpretCast
                     && n.keyword_id != KeywordId::ConstCast
                     && !callable_select::class_is_base_of(
-                           target_type->class_def, inner_struct_t->class_def)
-                    && !callable_select::class_is_base_of(
-                           inner_struct_t->class_def, target_type->class_def);
-                // `static_cast<T>(e)` / `(T)e` over an operand of an
-                // UNRELATED class is `T t(e);` ([expr.static.cast]/4,
+                           target_type->class_def, inner_struct_t->class_def);
+                // `static_cast<T>(e)` / `(T)e` over an operand of another
+                // class, a base of T too, is `T t(e);` ([expr.static.cast]/4,
                 // [expr.cast]/4): T's constructors are the candidates
                 // ([over.match.ctor]), and the source's conversion
                 // function takes part only through T's copy / move
@@ -1715,7 +1723,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 // [over.match.ctor] does, so it runs first; a null answer
                 // (no viable constructor, e.g. a template SFINAE'd out
                 // for the operand) keeps the two helpers below.
-                if (unrelated) {
+                if (constructs) {
                     auto holder = std::make_unique<Node>();
                     holder->kind = NodeKind::ArgList;
                     holder->start_loc = n.children[1]->start_loc;
@@ -1761,19 +1769,16 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                                                   ConvInit::Direct)) {
                     return conv;
                 }
-                // #2283 — neither conversion claimed an UNRELATED class
-                // operand (a base / derived pair keeps the restamp
-                // below): with no viable constructor of the target the
-                // cast is ill-formed, not a relabel of the operand.
-                if (conv && unrelated) {
-                    std::vector<IrNodePtr> one;
-                    one.push_back(std::move(conv));
-                    if (report_no_viable_ctor(target_type->class_def, one,
+                // #2283 — neither conversion claimed the operand (one of
+                // a derived class keeps the restamp below): with no viable
+                // constructor of the target the cast is ill-formed, not a
+                // relabel of the operand.
+                if (conv && constructs) {
+                    if (report_no_viable_ctor(target_type->class_def, {conv.get()},
                                               {n.children[1].get()}, n)) {
                         return placeholder(n, "cast to class: no viable "
                                               "constructor for the operand");
                     }
-                    conv = std::move(one[0]);
                 }
             }
             // #2024 — a NON-class operand cast to a class:
@@ -2072,7 +2077,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 own_array_elements = [&](const std::function<IrNodePtr()>& place,
                                          TypePtr t, const Node& src) -> IrNodePtr {
                     if (!t || t->kind != TypeKind::Array)
-                        return own_aggregate_element(place(), t, src);
+                        return own_aggregate_element(place(), t, src, /*direct_init=*/true);
                     auto agg = make_node(IrKind::Construct, n);
                     agg->type = t;
                     TypePtr idx_t = module_->types.int_t(::target::IntKind::Int);
@@ -2100,7 +2105,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     return t && t->kind == TypeKind::Array && t->array.size > 0;
                 };
                 auto own_capture_value =
-                    [&](IrNodePtr v, const Node& src) -> IrNodePtr {
+                    [&](IrNodePtr v, const Node& src, bool direct_init = true) -> IrNodePtr {
                     TypePtr ft = own_field_type_at(out->children.size());
                     // #3134 — an array captured by copy is copied element
                     // by element ([expr.prim.lambda.capture]/15) from
@@ -2138,7 +2143,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                         };
                         return own_array_elements(place, ft, src);
                     }
-                    return own_aggregate_element(std::move(v), ft, src);
+                    return own_aggregate_element(std::move(v), ft, src, direct_init);
                 };
                 // #1283 C2 (b) — the closure `Field` declaration route.
                 // A by-ref capture has no `ReferenceType` node of its
@@ -2263,7 +2268,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                                                  cap,
                                                  ConsumerKind::AggregateElement,
                                                  SlotPolicy::ConsumerOwns,
-                                                 InitCategory::Lvalue)
+                                                 InitCategory::Lvalue, /*into=*/nullptr, /*direct_init=*/true)
                                             .as_value(*this, cap));
                                 } else if (outer_holds_object) {
                                     auto addr = make_node(IrKind::UnaryOp, n);
@@ -2316,7 +2321,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                                              cap,
                                              ConsumerKind::AggregateElement,
                                              SlotPolicy::ConsumerOwns,
-                                             InitCategory::Lvalue)
+                                             InitCategory::Lvalue, /*into=*/nullptr, /*direct_init=*/true)
                                         .as_value(*this, cap));
                             } else {
                                 out->children.push_back(
@@ -2375,7 +2380,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                         // decides copy vs move vs elision.
                         out->children.push_back(
                             own_capture_value(std::move(init_ir),
-                                              *cap.children[1]));
+                                              *cap.children[1], !cap.is_init_assign));
                         ++filled;
                         continue;
                     }

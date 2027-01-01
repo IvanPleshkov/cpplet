@@ -843,6 +843,12 @@ enum class BuiltinOperand {
     Pointer,
 };
 
+inline std::vector<const IrNode*> operands_of(const std::vector<IrNodePtr>& owned) {
+    std::vector<const IrNode*> out;
+    for (const IrNodePtr& o : owned) out.push_back(o.get());
+    return out;
+}
+
 // refbind S5 (#2275) — the [dcl.init.ref]/5 veto the constructor
 // pickers ask (`callable_select::BindingVeto`): per argument, the
 // argument EXPRESSION, the shape of its lowered operand, and its value
@@ -2741,19 +2747,6 @@ private:
     // overload applies the default-arg window + per-arg scoring.
     Function* pick_constructor(Class* cls, std::size_t arg_count);
     Function* pick_constructor(Class* cls, const std::vector<TypePtr>& arg_types);
-    Function* pick_constructor(Class* cls, const std::vector<TypePtr>& arg_types,
-                               const std::vector<const Node*>& arg_asts);
-    // #2283 — the same pick, with the refbind S5 [dcl.init.ref]/5 veto
-    // built from the lowered arguments (`arg_irs` lines up with
-    // `arg_asts`; a braced or null slot vetoes nothing), exactly as
-    // `select_init_ctor` builds it — so a heap `new T(…)` and a member
-    // constructor call order a `T(int&)` / `T(const int&)` tie by
-    // [over.ics.rank]/3.2.6 like a declared object does.
-    // `ambiguous` (#2593): see `pick_constructor_by_types`.
-    Function* pick_constructor(Class* cls, const std::vector<TypePtr>& arg_types,
-                               const std::vector<const Node*>& arg_asts,
-                               const std::vector<IrNodePtr>& arg_irs,
-                               bool* ambiguous = nullptr);
     // The reference that `decl` declares, `ref_t`, binds what a conversion function of the class
     // of `init` returns, if one gives such an lvalue ([dcl.init.ref]/5.1.2,
     // `conversion_to_reference`): the call of it, or `init`. `written`: the type, not from `decl`.
@@ -2826,32 +2819,6 @@ private:
     // type as declared, null when it is not known.
     IrNodePtr reference_list_temporary(const Node& init, TypePtr ref_t, const Node* decl_type,
                                        const Node& decl);
-    // wave-d10 — the #1944 leg (`prefer_better_ctor_template`) for a
-    // route that picked through the four-argument `pick_constructor`
-    // above, with the same [dcl.init.ref]/5 veto: `new C(ch)` and
-    // `::new (p) C(ch)` beside `template<class T> C(T)` and `C(int)`.
-    // `args_holder` is the ArgList / InitList the arguments came from.
-    Function* prefer_better_ctor_template_for_args(
-        Class* cls, Function* crowned, const std::vector<TypePtr>& arg_types,
-        const std::vector<const Node*>& arg_asts,
-        const std::vector<IrNodePtr>& arg_irs, const Node& args_holder,
-        const Node& loc_src);
-    static std::vector<std::size_t> brace_elem_counts(
-        const std::vector<const Node*>& arg_asts);
-
-    // #544 — last-resort retry of the type-scored pick that also
-    // accepts a class-typed parameter reachable through ONE
-    // user-defined conversion (`istringstream is("ab")` — the ctor
-    // takes `const string&`, the argument is a `const char*`). Only
-    // for callers that then run `maybe_convert_arg_via_ctor` over the
-    // arguments; run it AFTER the plain pick and the template-ctor
-    // fallback, so a direct or deduced match always wins.
-    // #2160 r3 — `arg_asts` (parallel to `arg_types`, may be shorter)
-    // gives each argument's constness to the UDC tier
-    // (`ast_receiver_is_const`, the emitter's own reading).
-    Function* pick_constructor_via_conversion(
-        Class* cls, const std::vector<TypePtr>& arg_types,
-        const std::vector<const Node*>* arg_asts = nullptr);
     std::vector<bool> arg_constness(const std::vector<const Node*>& arg_asts);
     // #2631 r2 — what the SPELLING of a one-element braced argument's
     // clause proves for `callable_select::brace1_aggregate_initialises_
@@ -3802,6 +3769,20 @@ private:
                                   ConvInit init_ctx,
                                   bool forwarding_tiebreak = true,
                                   bool check_access = true);
+    // The same of operands that are only looked at. `quiet`: nobody constructs yet, so nothing is reported.
+    InitCtorPick select_init_ctor(Class* cls,
+                                  const std::vector<TypePtr>& arg_types,
+                                  const std::vector<const IrNode*>& operands,
+                                  const Node& args_holder,
+                                  const Node& loc_src,
+                                  ConvInit init_ctx,
+                                  bool forwarding_tiebreak,
+                                  bool check_access,
+                                  bool quiet);
+    // That of `new T(args)` and `::new (p) T(args)`: `initializer` holds the arguments, or is the one.
+    InitCtorPick constructor_of_new(Class* cls, const std::vector<TypePtr>& types,
+                                    const std::vector<IrNodePtr>& operands, const Node& initializer,
+                                    const Node& loc_src);
     // #1128 / #1265 — [over.ics.rank]/3.2.3: an rvalue argument binds
     // an rvalue reference BETTER than an lvalue reference, so a
     // forwarding constructor TEMPLATE outranks a concrete
@@ -3934,6 +3915,11 @@ private:
         Class* cls, Function* crowned, const Node& args_holder,
         const IrNode* arg_ir, const Node& loc_src, bool allow_explicit,
         InitCategory first_arg_cat = InitCategory::AsWritten);
+    // The one constructor whose parameter is exactly what an object of `cls` itself is, `C&&` for an rvalue and
+    // `const C&` for a constant lvalue: another one or a template can only tie with it, and loses then
+    // ([over.match.best]/2.4). Null where that is not so simple: two of them, a deleted one, one with a
+    // `requires` or, with `copy_init`, an `explicit` one.
+    static Function* ctor_of_exact_object(const Class& cls, bool rvalue, bool is_const, bool copy_init);
     // #2938 — [over.ics.rank]/3.2.3 for an xvalue of `const C`: a
     // declared `C(const C&&)` binds it directly with the same cv as the
     // copy constructor's `const C&` and binds an rvalue to an rvalue
@@ -4051,7 +4037,7 @@ private:
     // deferred to the driver, so a body [temp.inst]/3 never
     // instantiates is not blamed. Returns whether it reported.
     bool report_no_viable_ctor(Class* cls,
-                               const std::vector<IrNodePtr>& arg_irs,
+                               const std::vector<const IrNode*>& arg_irs,
                                const std::vector<const Node*>& arg_asts,
                                const Node& site);
     bool report_no_viable_copy_init(Class* cls, const IrNode& arg,
@@ -4064,7 +4050,7 @@ private:
                                 InitCategory cat, bool allow_explicit);
     bool lowering_template_instance_body() const;
     bool no_ctor_provably_viable(Class* cls,
-                                 const std::vector<IrNodePtr>& arg_irs,
+                                 const std::vector<const IrNode*>& arg_irs,
                                  const std::vector<const Node*>& arg_asts);
     // #1337 — the assignment twin of `report_deleted_ctor_pick`: report
     // the use of a deleted `operator=` (user `= delete` or the
@@ -4945,7 +4931,7 @@ private:
     OwnedValue own_into(IrNodePtr raw, TypePtr target, const Node& src,
                         ConsumerKind kind, SlotPolicy policy,
                         InitCategory cat = InitCategory::AsWritten,
-                        Variable* into = nullptr);
+                        Variable* into = nullptr, bool direct_init = false);
     // Final binding of one lowered argument to the parameter type it
     // initialises. `src` is the argument's AST — its value category
     // ([expr.call]/7: lvalue → copy, xvalue → move) is read there.
@@ -5008,8 +4994,10 @@ private:
     // Takes the RAW `lower_expr` result and decays it itself. #1050
     // B2 — an adapter: `own_into(.., ConsumerKind::AggregateElement,
     // SlotPolicy::ConsumerOwns)` asked for `as_value`.
+    // An element is copy-initialized ([dcl.init.aggr]/4.2); a capture `[a]` or `[v(a)]` of a closure is not,
+    // `direct_init` ([expr.prim.lambda.capture]/15, /6).
     IrNodePtr own_aggregate_element(IrNodePtr val, TypePtr target,
-                                    const Node& src);
+                                    const Node& src, bool direct_init = false);
     // #1042 — the CONVERTING entry to the element funnel, and the one
     // an aggregate ELEMENT site should call. A non-class element at a
     // class-typed slot (`Pair p{1, 2}` with `struct Pair { T a[2]; }`
@@ -5410,7 +5398,14 @@ private:
                                      const Node& src, int shape_i,
                                      TypePtr peeled_ref_t,
                                      InitCategory cat, bool copy_init = false,
-                                     bool const_xvalue_cat = false);
+                                     bool const_xvalue_cat = false,
+                                     bool* converts = nullptr);
+    // The constructor that `C c(e);` selects, or `C c = e;` with `copy_init`, for the object `argument`, lowered
+    // to `arg`, of the class or of one derived from it. Only for a class with a constructor for one argument that
+    // is not its ordinary copy or move constructor: these two are told apart without the whole resolution. A null
+    // one leaves the choice to the caller. `as_xvalue`: `m` of `return m;`.
+    InitCtorPick constructor_for_object(Class* cls, TypePtr probe, const IrNode& arg, const Node& argument,
+                                        bool copy_init, bool as_xvalue);
     // wave-d10 — `raw` is a GLVALUE of a class derived from `target`'s
     // and the constructor its initialisation selects takes it as what it
     // is (`B(const D&)`, `template<class T> B(T&&)` with T = D&) rather
@@ -5758,13 +5753,6 @@ private:
     std::optional<ObjectBinding> conversion_function_yielding(const Class* cls, TypePtr source, const Node& e, ConvInit init);
     // The error for `T x = e;` with a constructor and a conversion function that tie.
     void report_tied_conversion(const Class* cls, TypePtr source, const Node& e);
-    // `new T(e)`: does the conversion function of `e` win?
-    bool conversion_makes_the_object(const Class* cls, const std::vector<TypePtr>& types,
-                                     const std::vector<const Node*>& args) {
-        return types.size() == 1 && args.size() == 1 && args[0] && args[0]->kind != NodeKind::InitList
-            && constructor_against_conversion(cls, types[0], *args[0], ConvInit::Direct) == CopyRoute::Function;
-    }
-
     // Is the type that `t` declares, a type or a variable, known to be no reference?
     static bool declares_a_value(const Node* t);
     // The conversion function of `from` that gives the reference `to`, written `declared`,

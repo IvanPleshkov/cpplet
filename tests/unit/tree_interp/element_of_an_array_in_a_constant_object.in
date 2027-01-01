@@ -1,0 +1,19 @@
+// [expr.ref]/6.2: an element of an array in a constant object is constant, by `*h.a` and `+h.a` as by `h.a[0]`.
+struct C { int i; };
+struct H { C c[2]; int a[2]; int m[2][2]; mutable int free[2]; };
+template <class T> int chosen(T&) { return 1; }
+template <class T> int chosen(const T&) { return 2; }
+
+int main() {
+    const H h{};
+    const H* p = &h;
+    H n{};
+    if (!__is_same(decltype((*h.c)), const C&) || !__is_same(decltype((*h.a)), const int&)) return 50;
+    if (!__is_same(decltype((*p->c)), const C&) || !__is_same(decltype((**h.m)), const int&)) return 51;
+    if (!__is_same(decltype((*h.m)), const int (&)[2]) || !__is_same(decltype(+h.a), const int*)) return 52;
+    if (!__is_same(decltype((*n.c)), C&) || !__is_same(decltype(+n.a), int*) || !__is_same(decltype((*h.free)), int&)) return 53;
+    auto in_a_closure = [h] { return __is_same(decltype((*h.c)), const C&); };
+    if (!in_a_closure()) return 54;
+    if (chosen(*h.a) != 2 || chosen(*p->c) != 2 || chosen(*n.a) != 1 || chosen(*h.free) != 1) return 55;
+    return 42;
+}

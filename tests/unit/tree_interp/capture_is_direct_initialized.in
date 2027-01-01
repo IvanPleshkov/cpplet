@@ -1,0 +1,39 @@
+// `[a]` and `[v(a)]` direct-initialize the member of the closure ([expr.prim.lambda.capture]/15 and /6), where an
+// `explicit` constructor is a candidate; `[v = a]` copy-initializes it.
+struct B { int b = 1; };
+struct C : B {
+    int k = 0;
+    C() {}
+    explicit C(const C& o) : k(o.k + 1) {}
+    C(const B&) : k(50) {}
+    int of_this() { auto l = [*this] { return k; }; return l(); }
+};
+struct Node {
+    C c;
+    int of_member() { return [*this] { return c.k; }(); }
+    Node() {}
+    explicit Node(const Node& o) : c(o.c) { c.k += 10; }
+};
+
+int main() {
+    C a;
+    const C e(a);
+    if (e.k != 1) return 50;
+    auto by_name = [a, e] { return a.k * 10 + e.k; };
+    if (by_name() != 12) return 51;
+    auto in_parentheses = [v(a), w(e)] { return v.k * 10 + w.k; };
+    if (in_parentheses() != 12) return 52;
+    auto in_braces = [v{a}] { return v.k; };
+    if (in_braces() != 1) return 53;
+    auto with_equals = [v = a] { return v.k; };
+    if (with_equals() != 50) return 54;
+    auto by_default = [=] { return a.k + e.k; };
+    if (by_default() != 3) return 55;
+    if (a.of_this() != 1) return 56;
+    Node n;
+    if (n.of_member() != 11) return 57;
+    C pair[2];
+    auto of_array = [pair] { return pair[0].k + pair[1].k; };
+    if (of_array() != 2) return 58;
+    return 42;
+}

@@ -1,0 +1,64 @@
+// An `explicit` constructor that takes an object of a derived class is no candidate of a copy-initialization
+// ([over.match.copy]/1.1, [dcl.init.general]/16.6.2): there the implicit copy takes the base out of the object.
+#include <utility>
+
+struct Der;
+struct Shape { int k = 3; Shape() = default; explicit Shape(const Der& d, int scale = 2); };
+struct Der : Shape { int w = 4; };
+Shape::Shape(const Der& d, int scale) : k(d.w * scale) {}
+
+struct Row;
+struct Cell { int k = 3; Cell() {} explicit Cell(Row&&); ~Cell() { k = 0; } };
+struct Row : Cell {};
+Cell::Cell(Row&&) : k(9) {}
+
+struct Left;
+struct Own { int k = 3; Own() {} Own(const Own& o) : k(o.k + 1) {} explicit Own(Left&); };
+struct Left : Own {};
+Own::Own(Left&) : k(9) {}
+
+struct Holder { Shape s; int z = 0; };
+struct Pair { Holder h; Shape t; };
+struct Member { Shape s = Der(); };
+struct Direct { Shape s; Direct(const Der& d) : s(d) {} };
+
+Shape cut(const Der& d) { return d; }
+Shape moved(Der& d) { return std::move(d); }
+Cell own(Row r) { return r; }
+Own counted(Left& l) { return l; }
+int by(Shape s) { return s.k; }
+int cell(Cell c) { return c.k; }
+int usual(Shape s = Der()) { return s.k; }
+template <class T, class U> T pass(U&& u) { return std::forward<U>(u); }
+
+int main() {
+    Der d;
+    const Der e{};
+    Row r;
+    Left l;
+    if (cut(d).k != 3 || moved(d).k != 3 || own(r).k != 3 || counted(l).k != 4) return 50;
+    if (by(d) != 3 || by(e) != 3 || by(std::move(d)) != 3 || by(Der()) != 3 || usual() != 3) return 51;
+    if (cell(Row()) != 3 || cell(std::move(r)) != 3 || pass<Shape>(d).k != 3 || pass<Cell>(Row()).k != 3) return 52;
+    Shape x = d, y = e, z = Der();
+    Own o = l;
+    if (x.k != 3 || y.k != 3 || z.k != 3 || o.k != 4) return 53;
+    Shape a[3] = {d, e, Der()};
+    if (a[0].k != 3 || a[1].k != 3 || a[2].k != 3) return 54;
+    Holder h{d}, g = {e}, f{.s = d};
+    Pair p{{d}, e};
+    Member m;
+    if (h.s.k != 3 || g.s.k != 3 || f.s.k != 3 || p.h.s.k != 3 || p.t.k != 3 || m.s.k != 3) return 55;
+    Shape* n = new Shape[2]{d, Der()};
+    Holder* q = new Holder{d};
+    if (n[0].k != 3 || n[1].k != 3 || q->s.k != 3) return 56;
+    delete[] n;
+    delete q;
+    try { throw d; } catch (Shape c) { if (c.k != 3) return 57; }
+    // A direct-initialization takes it.
+    if (Shape(d).k != 8 || static_cast<Shape>(e).k != 8 || Direct(d).s.k != 8 || Cell(std::move(r)).k != 9 || Own(l).k != 9) return 58;
+    Shape w(d), v{e};
+    Shape* u = new Shape(d);
+    if (w.k != 8 || v.k != 8 || u->k != 8) return 59;
+    delete u;
+    return 42;
+}

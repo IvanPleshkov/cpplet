@@ -422,6 +422,7 @@ public:
             // The initializer of `v = e`; a braced one is marked as it is in a declaration.
             const auto push_copy_init = [&](const Node& init) {
                 cap->children.push_back(deep_copy(init));
+                cap->is_init_assign = true;
                 if (init.kind == NodeKind::InitList) cap->children.back()->punct_id = PunctuatorId::Assign;
             };
             // `v{e}` / `q(e)` and their by-ref `&r{e}` spelling (#2805).

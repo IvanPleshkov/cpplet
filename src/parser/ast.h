@@ -1543,6 +1543,7 @@ struct NodePayload {
     // is constructed by that store, never by the frame's implicit default
     // constructor (ir `Field::constructed_by_owner`, class members only).
     // On the operand of the ramp's `return`: the local IS the result.
+    // On a `Capture`: `[v = e]` or `[v = {e}]`, not `[v(e)]` or `[v{e}]`.
     bool is_init_assign = false;
     // On a `BinaryOp =` that was written `x.operator=(y)`: `x` is evaluated
     // before `y`, as in any call.
