@@ -396,8 +396,8 @@ NodePtr infer_through_auto_init(const Declaration& d, SymbolTable& st, const Sco
     }
     const unsigned long question = DecltypeAnswersKept::question();
     if (t_auto_types.question != question || t_auto_types.instances != instances()) {
-        // (`clear()` would write all the buckets that a large question has left.)
-        if (!t_auto_types.of_question.empty()) decltype(t_auto_types.of_question)().swap(t_auto_types.of_question);
+        // (`clear()` would write all the buckets that a large question has left. cpplet does not parse `decltype(m)().swap(m);`.)
+        if (!t_auto_types.of_question.empty()) std::unordered_map<std::uint64_t, AutoTypes::Answer>().swap(t_auto_types.of_question);
         t_auto_types.question = question;
         t_auto_types.instances = instances();
     }
